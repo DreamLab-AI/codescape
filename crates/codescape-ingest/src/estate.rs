@@ -99,7 +99,12 @@ impl Tree {
             let (from, to) = (top(&by.dir), top(&on.dir));
             if from != to && !from.is_empty() && !to.is_empty() && !by.foreign {
                 out.entry((from, to)).or_default().insert(PackageUse {
-                    by: by.name.clone(),
+                    by: if by.name.is_empty() {
+                        &by.dir
+                    } else {
+                        &by.name
+                    }
+                    .clone(),
                     package: on.name.clone(),
                 });
             }

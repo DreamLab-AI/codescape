@@ -12,7 +12,7 @@
 //! [`Packages::allows`] then judges the engine's links: between repositories,
 //! and between Rust crates, a link needs a dependency that leads there.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// Largest manifest read.
@@ -30,7 +30,7 @@ pub(crate) enum Ecosystem {
 /// A package whose source is in the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Package {
-    /// Name in its manifest.
+    /// Name in its manifest; empty for an app that has dependencies and no name.
     pub(crate) name: String,
     /// Directory of the manifest, relative to the root (`""` for the root itself).
     pub(crate) dir: String,
@@ -113,7 +113,7 @@ impl Packages {
             let found = if cargo {
                 cargo_manifest(&path, &dir, &mut shared)
             } else {
-                npm_manifest(&path)
+                npm_manifest(&path, &dir)
             };
             if let Some((name, deps)) = found {
                 let ecosystem = if cargo {
@@ -137,7 +137,11 @@ impl Packages {
             .map(|(i, p)| ((p.ecosystem, p.dir.clone()), i))
             .collect();
         let mut by_name: HashMap<(Ecosystem, &str), Vec<usize>> = HashMap::new();
-        for (i, p) in packages.iter().enumerate() {
+        for (i, p) in packages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.name.is_empty())
+        {
             by_name.entry((p.ecosystem, &p.name)).or_default().push(i);
         }
         let member = |dir: &str| members.get(top(dir));
@@ -335,33 +339,35 @@ fn cargo_manifest(
     Some((name, deps))
 }
 
-fn npm_manifest(path: &Path) -> Option<(String, Vec<Wanted>)> {
+fn npm_manifest(path: &Path, dir: &str) -> Option<(String, Vec<Wanted>)> {
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let name = doc
-        .get("name")?
-        .as_str()
-        .filter(|n| !n.is_empty())?
-        .to_string();
-    let mut names = BTreeMap::new();
+    let name = doc.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let mut deps = Vec::new();
     for t in [
         "dependencies",
         "devDependencies",
         "peerDependencies",
         "optionalDependencies",
     ] {
-        for (k, _) in doc.get(t).and_then(|d| d.as_object()).into_iter().flatten() {
-            names.insert(k.clone(), ());
+        for (k, v) in doc.get(t).and_then(|d| d.as_object()).into_iter().flatten() {
+            let spec = v.as_str().unwrap_or("");
+            let at = ["file:", "link:", "portal:"]
+                .iter()
+                .find_map(|kind| spec.strip_prefix(kind));
+            // `"net": "npm:@org/net@^2"` is `@org/net` under another name.
+            let real = spec.strip_prefix("npm:").map(|s| match s.rfind('@') {
+                Some(i) if i > 0 => &s[..i],
+                _ => s,
+            });
+            deps.push(Wanted {
+                name: real.unwrap_or(k).to_string(),
+                dir: at.and_then(|p| inside(dir, p)),
+                inherited: false,
+            });
         }
     }
-    let deps = names
-        .into_keys()
-        .map(|name| Wanted {
-            name,
-            dir: None,
-            inherited: false,
-        })
-        .collect();
-    Some((name, deps))
+    // One with neither only sets options for the files beside it.
+    (!name.is_empty() || !deps.is_empty()).then(|| (name.to_string(), deps))
 }
 
 #[cfg(test)]
@@ -502,5 +508,42 @@ mod tests {
             );
         }
         assert!(!p.allows("src/tool/tests/it.rs", "src/tool/benches/b.rs"));
+    }
+
+    #[test]
+    fn npm_dependencies_by_folder_by_another_name_and_from_an_unnamed_app() {
+        let (p, deps) = found(
+            &[
+                (
+                    "app/package.json",
+                    r#"{"private":true,"dependencies":{"ui":"file:../lib/ui"}}"#,
+                ),
+                ("app/esm/package.json", r#"{"type":"module"}"#),
+                (
+                    "lib/net/package.json",
+                    r#"{"name":"@org/net","peerDependencies":{"@org/ui":"*"}}"#,
+                ),
+                ("lib/ui/package.json", r#"{"name":"@org/ui"}"#),
+                (
+                    "out/package.json",
+                    r#"{"name":"out","dependencies":{"q":"link:../../lib/ui","r":"1"}}"#,
+                ),
+                (
+                    "web/package.json",
+                    r#"{"name":"web","devDependencies":{"net":"npm:@org/net@^2"}}"#,
+                ),
+            ],
+            &["app", "lib", "out", "web"],
+        );
+        assert_eq!(
+            deps,
+            [
+                pair("app", "lib/ui"),
+                pair("lib/net", "lib/ui"),
+                pair("web", "lib/net")
+            ]
+        );
+        assert!(p.allows("app/esm/a.js", "lib/ui/index.js"));
+        assert!(p.allows("web/a.ts", "lib/ui/index.ts"), "through net");
     }
 }
