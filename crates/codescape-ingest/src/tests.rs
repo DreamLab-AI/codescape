@@ -794,6 +794,41 @@ fn a_godot_client_is_mapped_and_follows_edits() {
     assert_eq!(edge_keys(&again), live);
 }
 
+/// git keeps two ignore lists graphicle does not read: a repository's own
+/// `info/exclude`, for files that stay on one machine.
+#[test]
+fn what_git_excludes_locally_is_not_mapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("estate"), tmp.path().join("out"));
+    write(&root, "a/.git/info/exclude", "local.toml\n/private/\n");
+    write(&root, "a/local.toml", "x = 1\n");
+    write(&root, "a/private/notes.rs", "pub fn notes() {}\n");
+    write(&root, "a/src/lib.rs", "pub fn kept() {}\n");
+    // Another repository's list does not reach here.
+    write(&root, "b/.git/HEAD", "ref: refs/heads/main\n");
+    write(&root, "b/local.toml", "x = 1\n");
+
+    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let paths = |ing: &Ingestor| -> BTreeSet<String> {
+        ing.snapshot()
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::File)
+            .filter_map(|n| n.path.as_deref().map(str::to_string))
+            .collect()
+    };
+    assert_eq!(
+        paths(&ing),
+        BTreeSet::from(["a/src/lib.rs".to_string(), "b/local.toml".to_string()])
+    );
+    // Nor on a live edit.
+    write(&root, "a/local.toml", "x = 2\n");
+    write(&root, "a/private/more.rs", "pub fn more() {}\n");
+    ing.apply_changed(&[root.join("a/local.toml"), root.join("a/private/more.rs")])
+        .unwrap();
+    assert_eq!(paths(&ing).len(), 2);
+}
+
 #[test]
 fn open_rejects_bad_configuration() {
     let tmp = tempfile::tempdir().unwrap();

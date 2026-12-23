@@ -780,6 +780,7 @@ dependencies = [
  "codescape-model",
  "crossbeam-channel",
  "graphicle",
+ "ignore",
  "notify 7.0.0",
  "parking_lot",
  "rayon",

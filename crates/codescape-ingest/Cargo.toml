@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 codescape-model = { workspace = true }
 graphicle = { workspace = true }
+ignore = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-gdscript = { workspace = true }
 serde = { workspace = true }

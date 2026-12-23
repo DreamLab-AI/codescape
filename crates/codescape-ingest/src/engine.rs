@@ -13,7 +13,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -227,6 +230,78 @@ fn visible(rel: &Path) -> bool {
     true
 }
 
+/// An `info/exclude` and when it had been written.
+type ReadExclude = (Option<SystemTime>, Arc<Gitignore>);
+
+/// The exclude lists git reads that graphicle does not: each repository's
+/// `info/exclude` and the user's global one. They name files that are meant to
+/// stay on one machine.
+struct LocalExcludes {
+    global: Gitignore,
+    /// Repository directory → its `info/exclude`, as last read.
+    repos: Mutex<HashMap<PathBuf, ReadExclude>>,
+}
+
+impl Default for LocalExcludes {
+    fn default() -> Self {
+        Self {
+            global: Gitignore::global().0,
+            repos: Mutex::default(),
+        }
+    }
+}
+
+impl LocalExcludes {
+    fn excludes(&self, path: &Path) -> bool {
+        // The repository holding the file, which may be above the mapped root.
+        let Some(top) = path.ancestors().skip(1).find(|d| d.join(".git").exists()) else {
+            return false;
+        };
+        let file = git_dir(top).join("info/exclude");
+        let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let rules = {
+            let mut repos = self.repos.lock();
+            match repos.get(top) {
+                Some((at, rules)) if *at == written => Arc::clone(rules),
+                _ => {
+                    let mut builder = GitignoreBuilder::new(top);
+                    builder.add(&file);
+                    let rules = Arc::new(builder.build().unwrap_or_else(|_| Gitignore::empty()));
+                    repos.insert(top.to_path_buf(), (written, Arc::clone(&rules)));
+                    rules
+                }
+            }
+        };
+        // Nothing below an excluded directory can be brought back.
+        path.ancestors()
+            .take_while(|p| *p != top)
+            .enumerate()
+            .any(|(depth, p)| {
+                let dir = depth > 0 || p.is_dir();
+                rules
+                    .matched(p, dir)
+                    .or(self.global.matched(p, dir))
+                    .is_ignore()
+            })
+    }
+}
+
+/// Where a repository's `info/` is: `.git`, or what a `.git` file of a linked
+/// worktree or submodule points to.
+fn git_dir(top: &Path) -> PathBuf {
+    let dot = top.join(".git");
+    let Some(own) = std::fs::read_to_string(&dot)
+        .ok()
+        .and_then(|t| Some(top.join(t.strip_prefix("gitdir:")?.trim())))
+    else {
+        return dot;
+    };
+    match std::fs::read_to_string(own.join("commondir")) {
+        Ok(common) => own.join(common.trim()),
+        Err(_) => own,
+    }
+}
+
 /// Decides which paths belong in the code graph, with graphicle's own ignore
 /// semantics (nested `.gitignore`, `.graphicleignore`, noise directories) plus
 /// the configured excludes.
@@ -235,6 +310,7 @@ pub(crate) struct PathFilter {
     out: PathBuf,
     include_docs: bool,
     ignore: Mutex<graphicle::detect::IgnoreState>,
+    local: LocalExcludes,
 }
 
 impl PathFilter {
@@ -264,6 +340,7 @@ impl PathFilter {
             out: out.to_path_buf(),
             include_docs,
             ignore: Mutex::new(state),
+            local: LocalExcludes::default(),
         })
     }
 
@@ -320,8 +397,12 @@ impl PathFilter {
         !self.ignored(path)
     }
 
-    /// Whether the ignore rules or the configured excludes leave `path` out.
+    /// Whether the ignore rules, git's local excludes or the configured
+    /// excludes leave `path` out.
     fn ignored(&self, path: &Path) -> bool {
+        if self.local.excludes(path) {
+            return true;
+        }
         self.ignore
             .lock()
             .predicate(path, &mut graphicle::detect::EncodingWarnings::default())
