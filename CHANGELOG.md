@@ -21,6 +21,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - The client's Vite cache moves from `node_modules/.vite` to `client/.vite` (override `CODESCAPE_VITE_CACHE`); the bundle is written to `target/codescape-dist` (override `CODESCAPE_DIST`).
 - The `dogfood` ingest smoke test reads this repository's own `crates/`.
 - `focus`, `explain`, `callers`, `callees`, `affected` and `path` select and fly to their answer whenever there is one, with the candidates as alternatives. A name that matches nothing exactly is said to be inexact ("No exact match for X; nearest is Y"), and `callers`, `callees` and `affected` then return no nodes until one is chosen. The same holds for spoken commands.
+- A typed or spoken view command changes the page once, from the server's parsed command, instead of once on the page and again on the answer (`back` went two steps, `zoom in` never acted when spoken). The command box shows the words used, not JSON; the voice socket sends its final caption ahead of the answer for this. `reset view`, `home`, `resume` and `docs` join the shared grammar, and spoken `this` follows the page's selection.
 
 ### Fixed
 - A scene link (`?repo=`) passes its repository to every REST call as well as the sockets, and a page whose snapshot and streams name different repositories says so and applies nothing.

@@ -3,14 +3,14 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { HELP_TEXT, parseLocalCommand, type LocalCommand } from './commands';
+import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
 import { resolveEndpoints, backoffDelay, isDemo, newSessionKey, withQuery, type Endpoints } from './net/config';
 import { EventsSocket } from './net/EventsSocket';
 import { FramePipeline, type Applied } from './net/FramePipeline';
 import { PositionsSocket } from './net/PositionsSocket';
-import type { ClientEvent, ServerEvent, Tier } from './protocol';
+import type { ClientEvent, QueryResult, ServerEvent, Tier } from './protocol';
 import { createStore, initialState, installStore, type Store } from './store';
 
 export interface LiveStats {
@@ -38,6 +38,10 @@ export class Session {
   private snapshotAttempts = 0;
   private lastResync = 0;
   private lastView = '';
+  /** Commands sent on the events socket and not yet answered, oldest first. */
+  private unanswered: string[] = [];
+  /** The last utterance heard on the voice socket. */
+  private heard = '';
   readonly name: string;
   /** Links this page's sockets server-side (`?session=`). */
   readonly sessionKey = newSessionKey();
@@ -142,7 +146,7 @@ export class Session {
       (status, attempts, detail) => this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } }),
       () => this.onEventsOpen(),
     );
-    this.events.onAny((e) => this.onServerEvent(e));
+    this.events.onAny((e) => this.onEventsEvent(e));
     this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status: 'idle', url: this.endpoints.positions, detail: 'waiting for snapshot' } });
     this.loadSnapshot();
     this.events.start();
@@ -151,6 +155,7 @@ export class Session {
   /** Every (re)connect of /ws/events re-identifies and restates this client's View and Focus. */
   private onEventsOpen(): ClientEvent[] {
     const s = this.store.getState();
+    this.unanswered = []; // answers to the old connection's commands will not come
     const view = this.currentView();
     this.lastView = `${view.tier}:${view.focus_files.join(',')}`;
     return [{ type: 'hello', name: this.name, kind: 'human' }, view, { type: 'focus', node_id: s.selection ?? 0 }];
@@ -206,7 +211,28 @@ export class Session {
     return wrong;
   }
 
-  private onServerEvent(e: ServerEvent): void {
+  /** Events socket: the server answers one command at a time, in order, and refuses extra ones at once. */
+  private onEventsEvent(e: ServerEvent): void {
+    let asked: string | undefined;
+    if (e.type === 'query') asked = this.unanswered.shift();
+    else if (e.type === 'error') {
+      if (e.message.startsWith('busy')) this.unanswered.pop();
+      else this.unanswered.shift();
+    }
+    this.onServerEvent(e, asked);
+  }
+
+  /** Voice socket: the final caption precedes the answer to it. */
+  onVoiceEvent(e: ServerEvent): void {
+    if (e.type === 'caption' && !e.partial) this.heard = e.text;
+    this.onServerEvent(e, e.type === 'query' ? this.heard : undefined);
+  }
+
+  private onServerEvent(e: ServerEvent, asked?: string): void {
+    if (e.type === 'query') {
+      this.onAnswer(e, asked);
+      return;
+    }
     const prevEpoch = this.store.getState().hello?.epoch;
     if (e.type === 'delta' && this.store.getState().fault) return;
     this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
@@ -216,6 +242,30 @@ export class Session {
     }
     // A new interner epoch invalidates every id: refetch the snapshot.
     if (e.type === 'hello' && prevEpoch !== undefined && prevEpoch !== e.epoch && !this.demo) this.loadSnapshot();
+  }
+
+  /**
+   * An answer from either socket or REST. This is the only place a server command
+   * changes the view, so typed, spoken and model-parsed commands act alike and once.
+   */
+  private onAnswer(e: Extract<ServerEvent, { type: 'query' }>, asked?: string): void {
+    const view = viewCommandOf(e.command);
+    const before = this.store.getState();
+    if (view?.kind !== 'back') {
+      this.store.dispatch({ type: 'server', event: e, nowMs: Date.now(), asked });
+      if (view) this.applyLocal(view);
+      return;
+    }
+    // This page's history also has clicks and followed actors the server's does not:
+    // go back in ours, and say where that led.
+    const prev = e.node_ids[0];
+    if (!before.history.length && prev !== undefined && prev !== before.selection && before.model?.index.has(prev)) {
+      this.store.dispatch({ type: 'select', id: prev, fly: true });
+    } else if (before.history.length) this.applyLocal(view);
+    const { selection, model } = this.store.getState();
+    const i = selection !== before.selection && selection !== null ? model?.index.get(selection) : undefined;
+    const answer = i === undefined ? 'Nothing to go back to.' : `Back to ${model!.snapshot.nodes[i].label}.`;
+    this.store.dispatch({ type: 'server', event: { ...e, answer }, nowMs: Date.now(), asked });
   }
 
   private onApplied(r: Applied): void {
@@ -276,29 +326,38 @@ export class Session {
     this.send(v);
   }
 
-  /** Run a typed command: view commands apply locally; everything is forwarded. */
+  /**
+   * Run a typed command. With a server, it parses and its answer drives the view
+   * (`onAnswer`); without one, the local grammar does. Never both, or relative
+   * commands (zoom, rewind, back) would run twice.
+   */
   command(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
     const local = parseLocalCommand(trimmed);
-    if (local) {
+    if (local && CLIENT_ONLY.has(local.kind)) {
       this.applyLocal(local);
-      if (local.kind === 'pick' || local.kind === 'help' || local.kind === 'clear') return;
-    }
-    if (this.demo) {
-      if (local) return;
-      const m = this.store.getState().model;
-      if (m) this.onServerEvent({ type: 'query', ...demoQuery(m, trimmed) });
       return;
     }
-    if (this.events && this.store.getState().events.status === 'open') {
+    if (!this.demo && this.events && this.store.getState().events.status === 'open') {
+      this.unanswered.push(trimmed);
       this.send({ type: 'command', text: trimmed });
-    } else if (!local) {
-      this.api
-        .query(trimmed)
-        .then((q) => this.onServerEvent({ type: 'query', ...q }))
-        .catch((err: unknown) => this.store.dispatch({ type: 'error', message: `query failed: ${String(err)}`, nowMs: Date.now() }));
+      return;
     }
+    if (local) {
+      this.applyLocal(local);
+      return;
+    }
+    const answer = (q: QueryResult) => this.onServerEvent({ type: 'query', ...q }, trimmed);
+    if (this.demo) {
+      const m = this.store.getState().model;
+      if (m) answer(demoQuery(m, trimmed));
+      return;
+    }
+    this.api
+      .query(trimmed)
+      .then(answer)
+      .catch((err: unknown) => this.store.dispatch({ type: 'error', message: `query failed: ${String(err)}`, nowMs: Date.now() }));
   }
 
   applyLocal(c: LocalCommand): void {
@@ -325,7 +384,7 @@ export class Session {
         d({ type: 'filter', patch: { hideTests: true } });
         return;
       case 'show_only':
-        d({ type: 'filter', patch: c.lang ? { langs: [c.lang], community: null } : { community: c.community, langs: [] } });
+        d({ type: 'filter', patch: { langs: c.lang ? [c.lang] : [], community: c.community } });
         return;
       case 'isolate': {
         let comm = c.community;

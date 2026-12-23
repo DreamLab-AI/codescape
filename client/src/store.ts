@@ -4,6 +4,7 @@
  * (positions, heat) never goes through here; it lives in the shared buffers.
  */
 import { useSyncExternalStore } from 'react';
+import { describeCommand, viewCommandOf } from './commands';
 import { applyDelta, buildModel, type GraphModel } from './graph';
 import {
   captionOf,
@@ -106,6 +107,8 @@ export interface CsState {
   /** Node wire id → unix ms it first appeared in a delta this session (timeline topology). */
   addedAt: Record<number, number>;
   query: QueryResult | null;
+  /** What the user typed or said to get `query`. */
+  asked: string;
   follow: number | null;
   hud: Hud;
   errors: { ts: number; message: string }[];
@@ -143,6 +146,7 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
     timeline: { mode: 'live', t: null, speed: 4 },
     addedAt: {},
     query: null,
+    asked: '',
     follow: null,
     hud: { fps: 0, framesApplied: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
     errors: [],
@@ -155,7 +159,8 @@ export type Action =
   | { type: 'snapshot'; snapshot: GraphModel['snapshot'] }
   | { type: 'snapshot_error'; message: string }
   | { type: 'fault'; message: string | null }
-  | { type: 'server'; event: ServerEvent; nowMs: number }
+  /** `asked`: the utterance a `query` event answers, when this page knows it. */
+  | { type: 'server'; event: ServerEvent; nowMs: number; asked?: string }
   | { type: 'select'; id: number | null; fly?: boolean }
   | { type: 'hover'; id: number | null }
   | { type: 'back' }
@@ -247,7 +252,12 @@ export function reduce(s: CsState, a: Action): CsState {
               : q.candidates.length
                 ? null
                 : s.highlight;
-          let next: CsState = { ...s, query: q, highlight };
+          let next: CsState = { ...s, query: q, asked: a.asked || describeCommand(q.command), highlight };
+          // A view command changes the view itself (Session applies it); its nodes are
+          // what it concerns, not a place to go.
+          if (viewCommandOf(q.command)) {
+            return viewCommandOf(q.command)?.kind === 'rewind' ? next : { ...next, highlight: s.highlight };
+          }
           // The server lists the chosen node among the candidates too, so they are alternatives, not a reason to wait.
           const first = q.path[0] ?? q.node_ids[0];
           if (first !== undefined && s.model?.index.has(first)) {

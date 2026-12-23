@@ -349,7 +349,15 @@ async fn voice_loop(
                             continue;
                         }
                         let done = InFlight(in_flight.clone());
-                        let focus = ctx.lock().focus;
+                        // Ahead of the answer on this same socket, so the page can show the words
+                        // that were heard beside it (the broadcast caption may arrive after).
+                        let heard = CaptionEvent { actor, text: text.clone(), partial: false, ts_ms: now_ms() };
+                        if let Ok(t) = serde_json::to_string(&ServerEvent::Caption(heard)) {
+                            let _ = session.text(t).await;
+                        }
+                        // "this" is what the page has selected, however it was selected.
+                        let focus = view.get().0.focus;
+                        ctx.lock().focus = focus;
                         repo.record_presence(PresenceEvent { actor, actor_label: label.clone(), actor_kind: "human".into(), kind: PresenceKind::Say, node_ids: focus.into_iter().collect(), paths: vec![], text: Some(text.clone()), ts_ms: now_ms() });
                         let (st2, repo2, ctx2, view2, mut sess2) = (st.clone(), repo.clone(), ctx.clone(), view.clone(), session.clone());
                         tokio::spawn(async move {

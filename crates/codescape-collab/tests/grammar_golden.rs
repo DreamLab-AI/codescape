@@ -233,6 +233,8 @@ const GOLDEN: &[Case] = &[
     ("Zoom out.", || Command::ZoomOut),
     ("overview", || Command::Overview),
     ("zoom all the way out", || Command::Overview),
+    ("reset view", || Command::Overview),
+    ("home", || Command::Overview),
     ("back", || Command::Back),
     ("go back", || Command::Back),
     // Time
@@ -246,6 +248,7 @@ const GOLDEN: &[Case] = &[
     ("replay last session", || Command::Replay),
     ("live", || Command::Live),
     ("go live", || Command::Live),
+    ("resume", || Command::Live),
     // Presence
     ("what is claude doing", || Command::WhatIsDoing {
         actor: Some("claude".into()),

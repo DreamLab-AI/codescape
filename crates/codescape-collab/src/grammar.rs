@@ -604,7 +604,7 @@ fn parse_lang(s: &str) -> Option<Lang> {
         "cuda" => Lang::Cuda,
         "shell" | "bash" | "shell script" | "shell scripts" => Lang::Shell,
         "nix" => Lang::Nix,
-        "markdown" => Lang::Markdown,
+        "markdown" | "docs" => Lang::Markdown,
         _ => return None,
     })
 }
@@ -698,7 +698,7 @@ fn rule_fixed(s: &str) -> Option<Command> {
             Command::StopFollowing
         }
         "live" | "go live" | "back to live" | "resume live" | "return to live" | "jump to live"
-        | "go to live" | "live view" | "show live" | "now" => Command::Live,
+        | "go to live" | "live view" | "show live" | "now" | "resume" => Command::Live,
         "overview"
         | "show overview"
         | "zoom all the way out"
@@ -709,7 +709,9 @@ fn rule_fixed(s: &str) -> Option<Command> {
         | "show the whole graph"
         | "whole graph"
         | "bird's eye view"
-        | "birds eye view" => Command::Overview,
+        | "birds eye view"
+        | "reset view"
+        | "home" => Command::Overview,
         "zoom in" | "zoom closer" | "closer" | "zoom in a bit" | "zoom in more" => Command::ZoomIn,
         "zoom out" | "further" | "zoom back" | "zoom out a bit" | "zoom out more" => {
             Command::ZoomOut

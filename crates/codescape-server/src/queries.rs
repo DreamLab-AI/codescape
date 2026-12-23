@@ -777,6 +777,89 @@ mod tests {
         assert_client_fixture("query_results.json", &fresh);
     }
 
+    /// Every [`Command`] variant as the client receives it. A new variant does not
+    /// compile here until it is named, and then fails until it has an utterance.
+    #[test]
+    fn client_command_fixture_covers_every_command() {
+        fn variant(c: &Command) -> &'static str {
+            match c {
+                Command::Focus(_) => "focus",
+                Command::Explain(_) => "explain",
+                Command::Callers { .. } => "callers",
+                Command::Callees { .. } => "callees",
+                Command::Affected { .. } => "affected",
+                Command::Path { .. } => "path",
+                Command::ShowOnly { .. } => "show_only",
+                Command::ShowAll => "show_all",
+                Command::HideTests => "hide_tests",
+                Command::IsolateCommunity(_) => "isolate_community",
+                Command::ZoomIn => "zoom_in",
+                Command::ZoomOut => "zoom_out",
+                Command::Overview => "overview",
+                Command::Back => "back",
+                Command::Rewind { .. } => "rewind",
+                Command::Replay => "replay",
+                Command::Live => "live",
+                Command::WhatIsDoing { .. } => "what_is_doing",
+                Command::Follow { .. } => "follow",
+                Command::StopFollowing => "stop_following",
+                Command::Ask { .. } => "ask",
+                Command::Help => "help",
+            }
+        }
+        const COMMANDS: usize = 22;
+        const TEXTS: [&str; 26] = [
+            "focus encode_frame",
+            "focus this",
+            "focus number 2",
+            "explain this",
+            "callers of encode_frame",
+            "callees of encode_frame depth 2",
+            "affected by encode_frame",
+            "path from encode_frame to apply_decision",
+            "show only rust",
+            "show only community 1",
+            "show all",
+            "hide tests",
+            "isolate",
+            "isolate community 1",
+            "zoom in",
+            "zoom out",
+            "overview",
+            "back",
+            "rewind 5 minutes",
+            "replay",
+            "live",
+            "what is everyone doing",
+            "follow claude",
+            "stop following",
+            "ask claude to fix the build",
+            "help",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let id = |text: &str| run(&repo, text).0.node_ids[0];
+        let (first, second) = (id("focus apply_decision"), id("focus encode_frame"));
+        let mut seen = HashSet::new();
+        let list: Vec<serde_json::Value> = TEXTS
+            .iter()
+            .map(|text| {
+                let cmd = parse_command(text).unwrap();
+                let mut ctx = CommandCtx {
+                    actor: 9,
+                    focus: Some(second),
+                    candidates: vec![second, first],
+                    history: vec![first, second],
+                };
+                seen.insert(variant(&cmd));
+                let (r, _) = execute(&repo, &cmd, &mut ctx, 1_000_000);
+                serde_json::json!({ "variant": variant(&cmd), "text": text, "result": r })
+            })
+            .collect();
+        assert_eq!(seen.len(), COMMANDS, "an utterance for every variant");
+        assert_client_fixture("commands.json", &serde_json::json!(list));
+    }
+
     /// Compare `fresh` with a committed client fixture (rewriting it first when asked).
     fn assert_client_fixture(name: &str, fresh: &serde_json::Value) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
