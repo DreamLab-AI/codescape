@@ -162,7 +162,8 @@ pub enum ServerEvent {
         /// Total when known.
         total: Option<u64>,
     },
-    /// Sent once on connect: the agents here now, as their recent events.
+    /// Sent on connect, and to a client that missed events: the agents here
+    /// now, as their recent events.
     Roster {
         /// Recent events of every agent present, oldest first.
         agents: Vec<PresenceEvent>,

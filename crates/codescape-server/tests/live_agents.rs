@@ -226,8 +226,11 @@ async fn a_late_browser_sees_the_agents_and_departures_remove_them() {
     sub["ts_ms"] = json!(1);
     s.post(sub);
     assert_eq!(labels(&s.client("").await.roster().await), ["claude-bbbb"]);
+    // So does one from a background hook that overlapped the last.
+    s.post(event("claude-aaaa", "stop", "", None));
+    assert_eq!(labels(&s.client("").await.roster().await), ["claude-bbbb"]);
     // A resumed session comes back.
-    std::thread::sleep(Duration::from_millis(20));
+    s.post(event("claude-aaaa", "session_start", "", None));
     s.post(event(
         "claude-aaaa",
         "post_tool_use",

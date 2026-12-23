@@ -75,7 +75,7 @@ Other frames: `0x23` agent action with the existing `AgentActionType` values; `0
 
 ## Agents
 
-Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest listener (ADR-0002). Ingest is the only source of the `agent` kind. A session and its subagents are separate actors with per-boot ids; `leave` removes a session with its subagents, and ten minutes of silence removes anyone. A connecting browser receives a `roster`. `/api/health` reports `agent_feed` and `last_activity_ms`. Viewing needs no sign-in (owner decision, 2026-12-23), so the sender's allowlist is the privacy boundary.
+Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest listener (ADR-0002). Ingest is the only source of the `agent` kind. A session and its subagents are separate actors with per-boot ids; `leave` removes a session with its subagents, and ten minutes of silence removes anyone. At most 512 agents are here at once, so people always have room, and ids are reused. A browser that connects or has missed events receives a `roster`. `/api/health` reports `agent_feed` and `last_activity_ms`. Viewing needs no sign-in (owner decision, 2026-12-23), so the sender's allowlist is the privacy boundary.
 
 ## Invariants
 
@@ -95,7 +95,7 @@ Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest li
 | I9 | `client/**` reaches no file outside `client/` and only allowlisted packages | `client/src/__tests__/isolation.test.ts:19` (allowlist), `:71` (walk), `:111`, `:118` | enforced, no exceptions (the VisionClaw `binaryProtocol.ts` exception was replaced by the committed byte fixture at import) |
 | I10 | No dependency on the VisionClaw repository: no `git+` source naming VisionClaw (or its former name AR-AI-Knowledge-Graph), and no path package outside this repository | `isolation.rs` `no_dependency_comes_from_the_visionclaw_repository` `:215` (both feature sets; exactly the six members are path packages); matcher control `the_visionclaw_repo_matcher_catches_known_urls` `:254` | **enforced** |
 | I11 | A permissively licensed crate ships with no AGPL or GPL-3.0 crate (normal and build dependencies, transitively) | `isolation.rs` `no_permissive_crate_depends_on_an_agpl_crate` `:324` (both feature sets; at least two permissive members checked) | **enforced** |
-| I12 | A browser cannot pass itself off as an agent: names registered through ingest and the `agent` kind are refused to network clients | `crates/codescape-server/src/agents.rs`; `crates/codescape-server/tests/live_agents.rs` `a_network_client_cannot_pass_itself_off_as_an_agent` | enforced for names seen since boot |
+| I12 | A browser cannot pass itself off as an agent: names registered through ingest and the `agent` kind are refused to network clients | `crates/codescape-server/src/agents.rs`; `crates/codescape-server/tests/live_agents.rs` `a_network_client_cannot_pass_itself_off_as_an_agent` | enforced for the 4,096 most recent agents since boot |
 | I13 | The agent hook sends only a label, an action kind and the paths of existing files inside mapped repositories, never ignored or secret-looking ones | `crates/codescape-hook/tests/sender.rs` | enforced |
 
 Not invariants yet (recorded so nobody cites them as enforced):

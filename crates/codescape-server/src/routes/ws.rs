@@ -496,6 +496,16 @@ async fn send_event(session: &mut Session, ev: &ServerEvent) -> bool {
     }
 }
 
+/// Who is here, for a client that has just connected or has missed events.
+fn roster(st: &AppState, repo: &RepoEngine) -> ServerEvent {
+    let present = st.agents.present();
+    ServerEvent::Roster {
+        agents: repo.agent_roster(now_ms(), |id| present.contains(&id)),
+        feed: st.cfg.ingest_token_file.is_some(),
+        last_activity_ms: st.agents.last_activity_ms(),
+    }
+}
+
 /// What a client is told when it asks to be an agent.
 pub const AGENT_REFUSAL: &str =
     "that name or kind belongs to an agent; agents join only through the activity feed";
@@ -537,14 +547,7 @@ async fn events_loop(
     // Bind first: a temporary guard would be held across the await.
     let floor = st.floor.lock().state();
     let _ = send_event(&mut session, &ServerEvent::Floor(floor)).await;
-    let feed = st.cfg.ingest_token_file.is_some();
-    let present = |id| st.agents.is_present(id);
-    let roster = ServerEvent::Roster {
-        agents: repo.agent_roster(now_ms(), present),
-        feed,
-        last_activity_ms: st.agents.last_activity_ms(),
-    };
-    let _ = send_event(&mut session, &roster).await;
+    let _ = send_event(&mut session, &roster(&st, &repo)).await;
     let mut label = name;
     if st.agents.is_agent_name(&label) {
         let _ = send_event(
@@ -687,6 +690,8 @@ async fn events_loop(
                     // A dropped event may have been a delta. The current revision lets the
                     // client tell now, rather than at the next change.
                     if !send_event(&mut session, &hello(&st, &repo)).await { break }
+                    // Or a departure, which nothing would repeat.
+                    if !send_event(&mut session, &roster(&st, &repo)).await { break }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },

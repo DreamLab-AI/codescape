@@ -29,16 +29,16 @@ hook in another product. The map is readable by anyone on the local network.
 - The sixth crate defines no Codescape wire format: it speaks the ingest JSON.
 - Ingest gains, additively, the events `pre_tool_use`, `session_start`, `leave`
   and the field `parent`; presence events gain `agent`; `/ws/events` gains a
-  `roster` message on connect; `/api/health` gains `agent_feed` and
+  `roster` message on connect and after lag; `/api/health` gains `agent_feed` and
   `last_activity_ms`. The V3/V5 records and `0x23` are unchanged.
 - Only ingest registers agent names. Network clients are refused those names and
   the `agent` kind.
-- Agent ids are per boot. Browsers are told only about files in the graph.
+- Agent ids are per boot and reused; at most 512 agents are present at once. Browsers are told only about files in the graph.
 - No sign-in is added. Authentication stays as BASELINE P6 describes.
 
 ## Consequences
 Anyone who can open the map can watch which files agents touch. The token holder
-can impersonate any agent. A name a person already holds when an agent first
+can impersonate any agent and fill the agent places, but not shut people out. A name a person already holds when an agent first
 reports it stays theirs as a separate, human actor. The agent kind, not the
 name, is what a viewer can trust. Departures and reserved names are forgotten on
 restart. The workspace needs a route to `:4101`, which the deployment does not

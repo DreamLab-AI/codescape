@@ -408,9 +408,9 @@ impl AppState {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Actor id for an ingest agent. Sessions and subagents come and go all
-    /// day, so their ids are per boot, under keys no client's name can reach.
-    pub fn agent_id(&self, label: &str) -> Result<u32, ActorError> {
+    /// The actor id of the `n`th agent. Agents come and go all day, so their ids
+    /// are per boot and reused, under keys no client's name can reach.
+    pub fn agent_id(&self, n: u32) -> Option<u32> {
         let max_len = self
             .repos
             .iter()
@@ -419,8 +419,7 @@ impl AppState {
             .unwrap_or(0);
         self.ephemeral_ids
             .lock()
-            .get_or_alloc(&format!("\u{1}agent:{label}"), max_len)
-            .ok_or(ActorError::Exhausted)
+            .get_or_alloc(&format!("\u{1}agent:{n}"), max_len)
     }
 
     /// The id already assigned to `label`, without allocating.

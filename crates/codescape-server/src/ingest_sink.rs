@@ -14,6 +14,7 @@ use actix_web::web;
 use codescape_collab::resolve_paths;
 use codescape_model::events::{AgentState, PresenceEvent, PresenceKind};
 use codescape_model::wire::agent_action_frame;
+use codescape_server::agents::Admission;
 use codescape_server::ingest_api::{presence_text, AcceptReport, ActivityBody, ActivitySink};
 use codescape_server::now_ms;
 use codescape_server::xr::action_for;
@@ -215,21 +216,32 @@ impl ActivitySink for EngineSink {
             return AcceptReport::default();
         }
         self.st.agents.heard(now);
-        let actor = match self.st.agent_id(&body.actor) {
-            Ok(a) => a,
-            Err(e) => {
-                tracing::warn!(error = %e, "activity dropped");
+        let starts = matches!(body.event.as_str(), "session_start" | "user_prompt");
+        let admission =
+            self.st
+                .agents
+                .admit(&body.actor, body.parent.as_deref(), ts, now, starts, |n| {
+                    self.st.agent_id(n)
+                });
+        let actor = match admission {
+            Admission::Here { id, reused } => {
+                if reused {
+                    // The forgotten agent's history is not the new one's.
+                    for repo in &self.st.repos {
+                        repo.forget_actor(id);
+                    }
+                }
+                id
+            }
+            Admission::Late => {
+                tracing::debug!(actor = %body.actor, "activity from before the agent left; dropped");
+                return AcceptReport::default();
+            }
+            Admission::Full => {
+                tracing::warn!("too many agents at once; activity dropped");
                 return AcceptReport::default();
             }
         };
-        if !self
-            .st
-            .agents
-            .admit(&body.actor, actor, body.parent.as_deref(), ts)
-        {
-            tracing::debug!(actor = %body.actor, "activity from before the agent left; dropped");
-            return AcceptReport::default();
-        }
         let mapped: Vec<String> = body
             .paths
             .iter()

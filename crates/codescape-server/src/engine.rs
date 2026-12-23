@@ -110,7 +110,7 @@ pub const MAX_ACTORS: usize = 1024;
 /// Compaction evicts down to this many actors.
 pub const EVICT_TO: usize = 768;
 /// Only actors unseen for this long may be evicted.
-pub const STALE_ACTOR_MS: u64 = 10 * 60 * 1000;
+pub const STALE_ACTOR_MS: u64 = codescape_server::agents::STALE_MS;
 /// Broadcast channel depth for JSON events.
 const EVENT_CHANNEL: usize = 1024;
 /// Events per agent replayed to a browser on connect (enough for its trail).
@@ -473,6 +473,11 @@ impl RepoEngine {
             c.timeline.push_presence(ev.clone());
         }
         self.emit(ServerEvent::Presence(ev));
+    }
+
+    /// Drop an actor and its history without a word.
+    pub fn forget_actor(&self, id: u32) {
+        self.collab.lock().registry.remove(id);
     }
 
     /// The recent events of every agent `present` allows, oldest first, so a
