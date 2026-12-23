@@ -2,7 +2,10 @@
 import { createRoot } from '@react-three/fiber';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
 import { mapOf } from '../map/estate';
+import { FramePipeline } from '../net/FramePipeline';
+import { initialState, reduce } from '../store';
 import { CameraRig, mapBox } from '../scene/Camera';
 import { SceneContext } from '../scene/context';
 import { FrameState } from '../scene/frameState';
@@ -20,6 +23,28 @@ function renderer(canvas: HTMLCanvasElement) {
   return { domElement: canvas, render: () => undefined, setSize: () => undefined, setPixelRatio: () => undefined, shadowMap: {}, xr: { enabled: false, setAnimationLoop: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined } };
 }
 const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 300)));
+
+describe('the graph view once its layout has stopped', () => {
+  it('knows where the layout ended up, and says so with one more frame', () => {
+    const s = [{ type: 'snapshot', snapshot: estate([['src/a.rs', 3], ['src/b.rs', 2]], []) } as const, { type: 'view', mode: 'graph' } as const].reduce(reduce, initialState({ demo: false, server: 'x', self: 'me' }));
+    const pipe = new FramePipeline(() => undefined);
+    pipe.setModel(s.model!);
+    pipe.buffers.positions.fill(0);
+    const frame = new FrameState();
+    const step = () => frame.update(s, pipe.buffers, new THREE.PerspectiveCamera(), 800, 0.5, new THREE.Vector3());
+    step();
+    // The layout arrives: two ends, far from where everything started.
+    pipe.buffers.positions.fill(500);
+    pipe.buffers.positions[0] = 900;
+    pipe.buffers.header[0]++;
+    let drawn = 0;
+    do step();
+    while (frame.animating && ++drawn < 500);
+    let sum = 0;
+    for (let i = 0; i < frame.n; i++) sum += frame.smooth[i * 3];
+    expect(frame.centre.x).toBeCloseTo(sum / frame.n, 0);
+  });
+});
 
 describe('a small repository that never moves', () => {
   it('is still brought into view once it arrives', async () => {

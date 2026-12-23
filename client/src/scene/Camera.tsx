@@ -97,7 +97,8 @@ export function CameraRig() {
   const subject = () => {
     if (frame.map) return `${size.width}x${size.height} ${Object.values(mapBox(frame.map)).map(Math.round).join()}`;
     // Steps of a fifth: a layout that is settling should not drag the camera about.
-    return `${size.width}x${size.height} ${Math.round(Math.log(frame.extent) / Math.log(1.2))}`;
+    const off = frame.centre.toArray().map((v) => Math.round(v / (frame.extent / 2)));
+    return `${size.width}x${size.height} ${Math.round(Math.log(frame.extent) / Math.log(1.2))} ${off.join()}`;
   };
   const overview = (c: View): View => {
     if (frame.map) return lookDown(fitBox(mapBox(frame.map), fov, screen, free()));

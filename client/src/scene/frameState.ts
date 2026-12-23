@@ -273,6 +273,7 @@ export class FrameState {
       if (map) changed = true;
       else this.converging = true;
     }
+    let arrived = false;
     if (this.converging) {
       const f = springFactor(dt, 0.07);
       const tgt = map ? map.pos : buffers.positions;
@@ -284,11 +285,16 @@ export class FrameState {
         const ad = d < 0 ? -d : d;
         if (ad > maxd) maxd = ad;
       }
-      if (maxd < this.sceneRadius * 1e-5) this.converging = false;
+      if (maxd < this.sceneRadius * 1e-5) {
+        this.converging = false;
+        arrived = !map;
+      }
       changed = true;
     }
-    this.animating = this.converging;
-    if (!map && this.frameNo % 60 === 1) this.computeExtent();
+    // Where a layout came to rest is measured at once, and drawn once more: the
+    // camera runs before this and no later frame may come to tell it.
+    this.animating = this.converging || arrived;
+    if (!map && (arrived || this.frameNo % 60 === 1)) this.computeExtent();
 
     // 2. Focus / filters / timeline: recompute only when their inputs change.
     const sel = s.selection !== null ? (model.index.get(s.selection) ?? -1) : -1;
