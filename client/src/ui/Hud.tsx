@@ -46,7 +46,7 @@ export function Hud({ session }: { session: Session }) {
         <dt>edges</dt>
         <dd>{edges.toLocaleString()}</dd>
         <dt>revision</dt>
-        <dd>{hello?.revision ?? model?.snapshot.revision ?? '–'}</dd>
+        <dd>{model?.snapshot.revision ?? hello?.revision ?? '–'}</dd>
         <dt>engine</dt>
         <dd>
           {hello?.engine ?? '–'}

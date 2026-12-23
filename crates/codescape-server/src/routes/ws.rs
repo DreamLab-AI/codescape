@@ -421,7 +421,7 @@ async fn position_loop(
             },
             e = events.recv(), if is_xr => match e {
                 Ok(ev) => {
-                    if matches!(ev.as_ref(), ServerEvent::Delta(_)) {
+                    if matches!(ev.as_ref(), ServerEvent::Delta(d) if !d.is_empty()) {
                         topology_dirty = true;
                     }
                 }
@@ -651,6 +651,9 @@ async fn events_loop(
                 Ok(ev) => { if !send_event(&mut session, &ev).await { break } }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     if !send_event(&mut session, &ServerEvent::Lag { behind: n.min(u64::from(u32::MAX)) as u32 }).await { break }
+                    // A dropped event may have been a delta. The current revision lets the
+                    // client tell now, rather than at the next change.
+                    if !send_event(&mut session, &hello(&st, &repo)).await { break }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },

@@ -226,12 +226,14 @@ export function reduce(s: CsState, a: Action): CsState {
           if (!s.model) return s;
           const d = deltaOf(e);
           const snap = applyDelta(s.model.snapshot, d);
+          // An analytics pass that changed nothing still takes a revision, without moving the layout.
+          const moved = [d.added_nodes, d.changed_nodes, d.removed_nodes, d.added_edges, d.removed_edges].some((l) => l.length > 0);
           const model = buildModel(snap);
           const addedAt = { ...s.addedAt };
           for (const nd of d.added_nodes) if (addedAt[nd.id] === undefined) addedAt[nd.id] = d.generated_at_ms || a.nowMs;
           const selection = s.selection !== null && model.index.has(s.selection) ? s.selection : null;
           const hello = s.hello ? { ...s.hello, revision: d.to_revision, nodes: snap.nodes.length, edges: snap.edges.length } : s.hello;
-          return { ...s, model, modelVersion: s.modelVersion + 1, addedAt, selection, hello, hud: { ...s.hud, settled: false } };
+          return { ...s, model, modelVersion: s.modelVersion + 1, addedAt, selection, hello, hud: { ...s.hud, settled: s.hud.settled && !moved } };
         }
         case 'settled':
           return { ...s, hud: { ...s.hud, settled: true } };

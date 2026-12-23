@@ -21,6 +21,9 @@ export interface LiveStats {
   lastFrameAt: number;
 }
 
+/** Deltas held while a snapshot loads; past this the oldest go, and the gap they leave reloads again. */
+const PENDING_CAP = 256;
+
 export class Session {
   readonly store: Store;
   readonly endpoints: Endpoints;
@@ -36,6 +39,15 @@ export class Session {
   private timers: ReturnType<typeof setInterval>[] = [];
   private unsub: (() => void) | null = null;
   private snapshotAttempts = 0;
+  /** A snapshot request (or its retry) is outstanding; there is never more than one. */
+  private loading = false;
+  private loadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by stop(), so a request from before it is ignored when it lands. */
+  private run = 0;
+  /** The server restarted while a snapshot was in flight: what lands is the old graph. */
+  private staleLoad = false;
+  /** Deltas that arrived while no snapshot could take them. */
+  private pending: Extract<ServerEvent, { type: 'delta' }>[] = [];
   private lastResync = 0;
   private lastView = '';
   /** Commands sent on the events socket and not yet answered, oldest first. */
@@ -95,6 +107,12 @@ export class Session {
     this.events?.stop();
     this.feed?.stop();
     this.timers = [];
+    if (this.loadTimer) clearTimeout(this.loadTimer);
+    this.loadTimer = null;
+    this.run++;
+    this.loading = false;
+    this.staleLoad = false;
+    this.pending = [];
     this.lastView = '';
     this.positions = null;
     this.events = null;
@@ -176,19 +194,80 @@ export class Session {
     this.positions.start();
   }
 
+  /** Fetch the graph afresh, unless a request is already on its way. */
   private loadSnapshot(): void {
+    if (this.loading) return;
+    this.loading = true;
+    this.fetchSnapshot();
+  }
+
+  private fetchSnapshot(): void {
+    const run = this.run;
     this.api
       .snapshot('l2')
       .then((snap) => {
+        if (run !== this.run) return;
         this.snapshotAttempts = 0;
+        if (this.staleLoad) {
+          this.staleLoad = false;
+          this.fetchSnapshot();
+          return;
+        }
+        this.loading = false;
         // The store subscription adopts the model into the pipeline synchronously.
         this.store.dispatch({ type: 'snapshot', snapshot: snap });
-        if (!this.demo && !this.checkRepo()) this.startPositions();
+        const held = this.pending;
+        this.pending = [];
+        held.forEach((d) => this.onDelta(d));
+        if (!this.checkRepo()) this.startPositions();
       })
       .catch((err: unknown) => {
+        if (run !== this.run) return;
         this.store.dispatch({ type: 'snapshot_error', message: String(err instanceof Error ? err.message : err) });
-        setTimeout(() => this.loadSnapshot(), backoffDelay(this.snapshotAttempts++));
+        this.loadTimer = setTimeout(() => this.fetchSnapshot(), backoffDelay(this.snapshotAttempts++));
       });
+  }
+
+  /**
+   * Apply a delta only to the revision it was made for (as `GraphDelta::apply`
+   * does). One the graph already includes is ignored; a gap means an earlier one
+   * was lost, so the whole graph is reloaded and later deltas wait for it.
+   */
+  private onDelta(e: Extract<ServerEvent, { type: 'delta' }>): void {
+    const s = this.store.getState();
+    if (s.fault) return;
+    const held = s.model?.snapshot.revision;
+    if (this.loading || held === undefined) {
+      this.pending.push(e);
+      if (this.pending.length > PENDING_CAP) this.pending.shift();
+      return;
+    }
+    if (e.to_revision <= held) return;
+    if (e.from_revision === held) {
+      this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+      return;
+    }
+    this.pending.push(e);
+    this.loadSnapshot();
+  }
+
+  /** `hello` opens every connection, and follows a report that events were dropped. */
+  private onHello(e: Extract<ServerEvent, { type: 'hello' }>): void {
+    const { hello: prev } = this.store.getState();
+    this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+    const had = this.positions !== null;
+    if (this.checkRepo() || this.demo) return;
+    // A restarted server counts revisions from 1 again, and may have re-issued every id.
+    const restarted = prev !== null && (prev.epoch !== e.epoch || e.revision < prev.revision);
+    if (restarted) this.pending = [];
+    if (this.loading) {
+      this.staleLoad ||= restarted;
+      return;
+    }
+    const held = this.store.getState().model?.snapshot;
+    if (!held) return;
+    if (restarted || held.epoch !== e.epoch || e.revision > held.revision) this.loadSnapshot();
+    else if (!had) this.startPositions();
   }
 
   /**
@@ -233,15 +312,9 @@ export class Session {
       this.onAnswer(e, asked);
       return;
     }
-    const prevEpoch = this.store.getState().hello?.epoch;
-    if (e.type === 'delta' && this.store.getState().fault) return;
-    this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
-    if (e.type === 'hello') {
-      const had = this.positions !== null;
-      if (!this.checkRepo() && !had && !this.demo && this.store.getState().model) this.startPositions();
-    }
-    // A new interner epoch invalidates every id: refetch the snapshot.
-    if (e.type === 'hello' && prevEpoch !== undefined && prevEpoch !== e.epoch && !this.demo) this.loadSnapshot();
+    if (e.type === 'delta') this.onDelta(e);
+    else if (e.type === 'hello') this.onHello(e);
+    else this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
   }
 
   /**

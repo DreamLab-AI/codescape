@@ -566,7 +566,12 @@ impl RepoEngine {
         match res {
             Ok((delta, retained, snapshot)) => {
                 tracing::info!(repo = %self.label, changed = delta.changed_nodes.len(), retained, "analytics recomputed");
-                if !delta.is_empty() {
+                if delta.is_empty() {
+                    // The pass took a revision all the same. Clients follow revisions one
+                    // by one, so leaving it out would read as a lost delta at the next edit.
+                    self.publish(snapshot, &[]);
+                    self.emit(ServerEvent::Delta(delta));
+                } else {
                     self.after_change(snapshot, delta, false);
                 }
             }
@@ -1041,6 +1046,45 @@ mod tests {
     use codescape_model::events::PresenceKind;
 
     use super::*;
+
+    /// Every revision the ingestor takes reaches the clients, including an analytics
+    /// pass that changed nothing, so consecutive deltas always chain.
+    #[test]
+    fn broadcast_deltas_chain_without_gaps() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("repo/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let repo = format!("t={}", dir.path().join("repo").display());
+        let data = dir.path().join("data");
+        let cfg = Config::try_parse_from([
+            "codescape-server",
+            "--repo",
+            repo.as_str(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .unwrap();
+        let (engine, _threads) = RepoEngine::open(&cfg, &cfg.repos[0]).unwrap();
+        let mut rx = engine.events.subscribe();
+        let mut held = engine.current().snapshot.revision;
+        engine.recompute_analytics();
+        std::fs::write(src.join("a.rs"), "fn alpha() { beta() }\nfn beta() {}\n").unwrap();
+        engine.apply_paths(&[src.join("a.rs")]).expect("a delta");
+        engine.recompute_analytics();
+        engine.recompute_analytics();
+        let mut deltas = 0;
+        while let Ok(ev) = rx.try_recv() {
+            if let ServerEvent::Delta(d) = ev.as_ref() {
+                assert_eq!(d.from_revision, held);
+                held = d.to_revision;
+                deltas += 1;
+            }
+        }
+        assert_eq!(deltas, 4);
+        assert_eq!(held, engine.current().snapshot.revision);
+    }
 
     #[test]
     fn change_queue_drops_the_oldest_batch_when_full() {
