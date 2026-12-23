@@ -16,6 +16,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - CI: fmt, clippy, tests and rustdoc with and without the `cuda` feature (the CUDA job compiles and links in a CUDA devel container, no device), the publish dry-run of the permissive crates, and the client typecheck, tests and build.
 - `docs/evidence/import-gate.txt`: raw output of the import gate.
 - `coverage` in `GET /api/health` (`indexed`, `unsupported`, `by_extension`): files the graph leaves out because the engine has no extractor for them, counted when the repository is opened. Ignored files, prose, licences, images and recordings are not counted. The legend shows them, code first. There is still no GDScript extractor.
+- The inspector lists callers, callees, imports and the containing node from `GET /api/graph/node/{id}`; every row selects and flies to its node, and `copy` takes `path:line`. The route adds `neighbours_total` and, past 200 links, cuts containment first.
 
 ### Changed
 - `deploy/codescape-entrypoint.sh` builds from a read-only checkout at `${CODESCAPE_SRC:-/app/codescape}`, takes the GPU sources from `${CODESCAPE_GPU_SRC:-/app/crates/visionclaw-gpu}`, and builds the client from a writable copy whose `node_modules` falls back to `${CODESCAPE_NODE_MODULES:-/app/client/node_modules}`. Vite loads its config with `--configLoader runner` and caches under the copy, so nothing is written into a shared `node_modules`.

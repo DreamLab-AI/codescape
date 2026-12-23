@@ -39,9 +39,16 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-led.connecting { background: var(--accent); }
 .cs-led.closed, .cs-led.error { background: var(--warn); }
 
-.cs-inspector { top: 14px; right: 14px; width: 340px; }
+/* Ends above the legend, which grows up to 52vh from 120px off the bottom. */
+.cs-inspector { top: 14px; right: 14px; width: 340px; max-height: calc(48vh - 144px); min-height: 120px; overflow: auto; }
 .cs-insp-label { font-weight: 700; font-size: 16px; word-break: break-all; }
 
+.cs-insp-path { display: flex; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
+.cs-insp-path .cs-link { flex: none; }
+.cs-links { list-style: none; margin: 0; padding: 0; }
+.cs-links button { width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: left; padding: 1px 6px; background: transparent; border-color: transparent; font-size: 13px; }
+.cs-links button:hover { border-color: var(--panel-border); }
+.cs-links .cs-dim { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; direction: rtl; }
 .cs-unmapped { margin-top: 6px; overflow-wrap: anywhere; }
 
 .cs-legend { right: 14px; bottom: 120px; width: 300px; max-height: 52vh; overflow: auto; }

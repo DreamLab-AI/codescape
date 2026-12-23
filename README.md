@@ -78,7 +78,7 @@ The command box takes the same grammar as push-to-talk ([Voice and typed command
 | ![focus resolves to whelk_blocker with ranked alternatives](docs/screenshots/05-command-focus.png) | ![callers query resolves to apply_decision and draws the call edges](docs/screenshots/07-command-callers.png) |
 
 ### Blast radius and the timeline
-`what is affected by whelk_blocker` highlights the 22 nodes within three hops. The inspector (top right) shows the symbol, its file and line span and its community, and `rewind 5 minutes` drives the timeline bar and summarises the window.
+`what is affected by whelk_blocker` highlights the 22 nodes within three hops. The inspector (top right) shows the symbol, its file and line span, its community, and its callers, callees and imports to click through, and `rewind 5 minutes` drives the timeline bar and summarises the window.
 
 ![Blast radius of whelk_blocker at L2 with the node inspector and the rewound timeline](docs/screenshots/08-blast-radius-timeline.png)
 

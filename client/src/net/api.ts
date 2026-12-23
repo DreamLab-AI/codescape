@@ -1,5 +1,5 @@
 /** REST surface of codescape-server (contracts §codescape-server). */
-import type { GraphSnapshot, QueryResult, Tier } from '../protocol';
+import type { CodeNode, GraphSnapshot, QueryResult, Tier } from '../protocol';
 
 export interface Health {
   engine: string;
@@ -20,6 +20,21 @@ export interface Coverage {
   unsupported: number;
   /** `unsupported` by extension (`.gd`), or by name for files without one. */
   by_extension: Record<string, number>;
+}
+
+/** One link of a node: `in` runs from `id` to the node asked about. */
+export interface Neighbour {
+  id: number;
+  relation: string;
+  direction: 'in' | 'out';
+}
+
+export interface NodeDetail {
+  node: CodeNode;
+  /** The server lists at most 200, containment last. */
+  neighbours: Neighbour[];
+  /** All of them; absent on older servers. */
+  neighbours_total?: number;
 }
 
 export interface SearchHit {
@@ -70,6 +85,10 @@ export class Api {
       const o = h as Partial<SearchHit> & { node?: number };
       return { id: Number(o.id ?? o.node), label: String(o.label ?? o.id), score: Number(o.score ?? 0), kind: o.kind, path: o.path };
     });
+  }
+
+  node(id: number, signal?: AbortSignal): Promise<NodeDetail> {
+    return fetch(this.url(`/api/graph/node/${id}`), { signal }).then((r) => json<NodeDetail>(r));
   }
 
   query(text: string, signal?: AbortSignal): Promise<QueryResult> {

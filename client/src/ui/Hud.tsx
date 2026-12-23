@@ -1,6 +1,4 @@
-/** Top-left stats and the selection inspector. */
-import { communitiesOf } from '../communities';
-import { kindName } from '../protocol';
+/** Top-left stats. */
 import type { Session } from '../session';
 import { useCs } from '../store';
 
@@ -80,37 +78,6 @@ export function Hud({ session }: { session: Session }) {
         </div>
       )}
       {hud.unknownRecords > 0 && <div className="cs-warn">{hud.unknownRecords} unknown ids in last frame — resyncing</div>}
-    </div>
-  );
-}
-
-export function Inspector() {
-  const model = useCs((s) => s.model);
-  const sel = useCs((s) => s.selection);
-  const follow = useCs((s) => s.follow);
-  const actors = useCs((s) => s.actors);
-  if (!model || sel === null) return null;
-  const i = model.index.get(sel);
-  if (i === undefined) return null;
-  const n = model.snapshot.nodes[i];
-  const community = communitiesOf(model).get(n.community);
-  const degree = model.adjStart[i + 1] - model.adjStart[i];
-  return (
-    <div className="cs-panel cs-inspector" aria-label="Selection">
-      <div className="cs-insp-label">{n.label}</div>
-      <div className="cs-dim">
-        {kindName(n.kind)} · {n.lang.replace('_', '')} · {n.tier.toUpperCase()}
-      </div>
-      {n.path && (
-        <div className="cs-mono">
-          {n.path}
-          {n.span ? `:${n.span.start_line}-${n.span.end_line}` : ''}
-        </div>
-      )}
-      <div className="cs-dim">
-        {community ? `${community.name} (community ${n.community})` : `community ${n.community}`} · {degree} links · importance {n.importance.toFixed(2)}
-      </div>
-      {follow !== null && <div className="cs-accent">following {actors[follow]?.label ?? follow}</div>}
     </div>
   );
 }
