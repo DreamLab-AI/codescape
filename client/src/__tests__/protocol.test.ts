@@ -4,7 +4,6 @@ import {
   applyPositionFrame,
   createNodeBuffers,
   decodeAck,
-  decodeAgentActions,
   encodeAck,
   encodeV5Frame,
   frameVersion,
@@ -191,23 +190,6 @@ describe('0x34 ack', () => {
     const ts = 1_760_000_000_123;
     const a = encodeAck(2 ** 33 + 1, 52, ts);
     expect(decodeAck(a)).toEqual({ seq: 2 ** 33 + 1, nodes: 52, timestampMs: ts });
-  });
-});
-
-describe('0x23 agent actions', () => {
-  it('decodes the batch shape written by wire::agent_action_frame', () => {
-    // [0x23][u16 count=1][u16 len=15][u32 agent|flag][u32 node][u8 type][u32 ts][u16 dur]
-    const buf = new ArrayBuffer(3 + 2 + 15);
-    const v = new DataView(buf);
-    v.setUint8(0, 0x23);
-    v.setUint16(1, 1, true);
-    v.setUint16(3, 15, true);
-    v.setUint32(5, (1 | AGENT_FLAG) >>> 0, true);
-    v.setUint32(9, 2, true);
-    v.setUint8(13, 1);
-    v.setUint32(14, 3, true);
-    v.setUint16(18, 4, true);
-    expect(decodeAgentActions(buf)).toEqual([{ agent: 1, node: 2, action: 1, ts: 3, durationMs: 4 }]);
   });
 });
 

@@ -37,14 +37,6 @@ export interface NodeDetail {
   neighbours_total?: number;
 }
 
-export interface SearchHit {
-  id: number;
-  label: string;
-  score: number;
-  kind?: string;
-  path?: string | null;
-}
-
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -74,17 +66,6 @@ export class Api {
 
   snapshot(tier: Tier, signal?: AbortSignal): Promise<GraphSnapshot> {
     return fetch(this.url('/api/graph/snapshot', { tier }), { signal }).then((r) => json<GraphSnapshot>(r));
-  }
-
-  /** Search; accepts either `[{id,label,score}]` or `[[id, score]]` server shapes. */
-  async search(q: string, limit = 20, signal?: AbortSignal): Promise<SearchHit[]> {
-    const raw = await fetch(this.url('/api/graph/search', { q, limit: String(limit) }), { signal }).then((r) => json<unknown>(r));
-    const list = Array.isArray(raw) ? raw : Array.isArray((raw as { results?: unknown }).results) ? (raw as { results: unknown[] }).results : [];
-    return list.map((h): SearchHit => {
-      if (Array.isArray(h)) return { id: Number(h[0]), score: Number(h[1] ?? 0), label: String(h[2] ?? h[0]) };
-      const o = h as Partial<SearchHit> & { node?: number };
-      return { id: Number(o.id ?? o.node), label: String(o.label ?? o.id), score: Number(o.score ?? 0), kind: o.kind, path: o.path };
-    });
   }
 
   node(id: number, signal?: AbortSignal): Promise<NodeDetail> {

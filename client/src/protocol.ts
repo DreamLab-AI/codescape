@@ -251,7 +251,6 @@ export function captionOf(e: { type: 'caption' } & CaptionEvent): CaptionEvent {
 
 export const PROTOCOL_V3 = 0x03;
 export const PROTOCOL_V5 = 0x05;
-export const OPCODE_AGENT_ACTION = 0x23;
 export const OPCODE_BROADCAST_ACK = 0x34;
 export const NODE_RECORD_BYTES = 52;
 export const V5_HEADER_BYTES = 9;
@@ -449,29 +448,6 @@ export function encodeV5Frame(seq: number, records: readonly WireRecord[]): Arra
     v.setUint32(o + OFF.community, (r.community ?? 0) >>> 0, true);
     v.setFloat32(o + OFF.centrality, r.centrality ?? 0, true);
   });
-  return out;
-}
-
-/** Decode one `0x23` agent-action batch: `[0x23][u16 count]([u16 len][u32 agent][u32 node][u8 type][u32 ts][u16 dur])*`. */
-export function decodeAgentActions(frame: ArrayBuffer): { agent: number; node: number; action: number; ts: number; durationMs: number }[] {
-  const v = new DataView(frame);
-  if (frame.byteLength < 3 || v.getUint8(0) !== OPCODE_AGENT_ACTION) return [];
-  const n = v.getUint16(1, true);
-  const out: { agent: number; node: number; action: number; ts: number; durationMs: number }[] = [];
-  let o = 3;
-  for (let k = 0; k < n && o + 2 <= frame.byteLength; k++) {
-    const len = v.getUint16(o, true);
-    o += 2;
-    if (len < 15 || o + len > frame.byteLength) break;
-    out.push({
-      agent: v.getUint32(o, true) & NODE_ID_MASK,
-      node: v.getUint32(o + 4, true),
-      action: v.getUint8(o + 8),
-      ts: v.getUint32(o + 9, true),
-      durationMs: v.getUint16(o + 13, true),
-    });
-    o += len;
-  }
   return out;
 }
 
