@@ -73,6 +73,14 @@ Codescape produces VisionClaw's frozen V3 record (52 bytes) inside V5 envelopes 
 
 Other frames: `0x23` agent action with the existing `AgentActionType` values; `0x34` acks pace the sender; `initialGraphLoad` (text) carries file-tier topology to XR; `0x43` pose frames on `/ws/presence`. Topology, selection, captions and query results are JSON on `/ws/events`.
 
+## What is mapped, and the two views
+
+(ADR-0003) A file is mapped when git does not ignore it, its name does not look like a secret, and either graphicle parses it or its kind is listed in `crates/codescape-ingest/src/plain.rs`. GDScript is parsed here (`godot.rs`). What is left out is counted in `/api/health` and shown in the legend.
+
+Vendored, minified and generated files (`origin.rs`) are mapped but belong to community 0 with no importance, so they shape neither groups nor colours. A link between two files is dropped where it cannot be real: no manifest declares the dependency between their repositories or crates, or one language cannot name the other (`packages.rs`). `GET /api/graph/estate` serves repositories, their dependencies and file origins.
+
+The desktop opens on the **map** (`client/src/map/`): positions worked out in the browser from paths and file lengths, never sent or stored. The **graph** view shows the streamed layout. Both use the same ids, selection, agents and commands. The canvas is drawn only when something it shows has changed (`client/src/scene/redraw.ts`).
+
 ## Agents
 
 Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest listener (ADR-0002). Ingest is the only source of the `agent` kind. A session and its subagents are separate actors with per-boot ids; `leave` removes a session with its subagents, and ten minutes of silence removes anyone. At most 512 agents are here at once, so people always have room, and ids are reused. A browser that connects or has missed events receives a `roster`. `/api/health` reports `agent_feed` and `last_activity_ms`. Viewing needs no sign-in (owner decision, 2026-12-23), so the sender's allowlist is the privacy boundary.
@@ -127,7 +135,7 @@ flowchart LR
 - **Presence shim gaps** (P4): `/ws/presence` speaks the XR handshake but carries no avatars between clients; the XR agent hover label is empty.
 - **XR writes** (P4): `/wss` ignores `nodePin`, `nodeUnpin` and `nodeDrag`, and there is no physics write, so the XR client greys those controls (VisionClaw ADR-2143 A6). Whether Codescape should honour drag and pin is undecided.
 - **XR actor labels**: XR actors show the 64-character pubkey; they should carry a short display label, as the desktop halo label does.
-- **Initial camera framing**: the camera is placed once, from the graph's extent on the first drawn frame, so a graph whose layout is still spreading can end up closer than intended or cut off. `overview` reframes it. (Hulls no longer add to this at L0.)
+- **Initial camera framing**: closed for the map, which fits the free part of the window (ADR-0003). In the graph view an untouched overview follows the layout as it spreads.
 - **P6 Publish and dispatch**: TLS and NIP-98 on every route, pubkey allowlist, published `:4100`, the kind-31402 relay to `/v1/voice-intent`. Until then auth is open and `:4100` stays on loopback (dev nginx waiver aside).
 - **Audit gaps** (ADR-2143 A2.5): bearer scheme match is case-sensitive beyond `Bearer`/`bearer`; the rate limiter is one shared bucket with no constructor validation.
 - **Import couplings**: closed at import (ADR-0001). `visionclaw-wire` 0.1.0 comes from crates.io, the PTX from `CODESCAPE_PTX_DIR`, the I1 negative control is an in-repo fixture, the client's wire cross-check is a committed byte fixture, and I1a, I10 and I11 are tested.

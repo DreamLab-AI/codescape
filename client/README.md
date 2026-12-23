@@ -13,7 +13,7 @@ npm run dev             # Vite dev server with COOP/COEP headers
 
 Serve a build with `codescape-server --static-dir target/codescape-dist`.
 
-Runtime addressing (`src/net/config.ts`): same origin by default; under a `/codescape` first path segment the page treats that as its prefix (served through VisionClaw's port); `?server=http://host:4100` overrides the server, but only for the page's own origin (scheme, host and port), a loopback host when the page itself is served from loopback, or a host in the build-time `VITE_CODESCAPE_SERVER_ALLOW` (comma-separated); any other value is ignored (W4COVC-F1); `?demo=1` runs without one.
+Runtime addressing (`src/net/config.ts`): same origin by default; under a `/codescape` first path segment the page treats that as its prefix (served through VisionClaw's port); `?server=http://host:4100` overrides the server, but only for the page's own origin (scheme, host and port), a loopback host when the page itself is served from loopback, or a host in the build-time `VITE_CODESCAPE_SERVER_ALLOW` (comma-separated); any other value is ignored (W4COVC-F1); `?demo=1` runs without one. `?view=graph` opens the force layout instead of the map, and `?sync=1` asks for an ordinary canvas instead of a low-latency one, should a driver tear.
 
 ## Layout
 
@@ -21,7 +21,8 @@ Runtime addressing (`src/net/config.ts`): same origin by default; under a `/code
 |---|---|
 | `src/protocol.ts` | V5 position frames, `0x34` acks, `0x23` agent actions, `/ws/events` JSON shapes |
 | `src/net/` | reconnecting sockets, the frame pipeline, REST |
-| `src/scene/` | nodes, edges, hulls, labels, picking, LOD, camera, presence |
+| `src/map/` | the map: folders packed as discs, file origins, links between folders (no three.js) |
+| `src/scene/` | nodes, folders, arrows, edges, hulls, labels, picking, LOD, camera, presence, and when to draw (`redraw.ts`) |
 | `src/ui/`, `src/audio/`, `src/input/` | HUD and palette, push-to-talk PCM, SpacePilot (WebHID) |
 | `src/workers/positions.worker.ts` | off-main-thread frame decoding |
 | `src/__tests__/` | vitest suites; `fixtures/v5_frame.bin` is the wire fixture |
