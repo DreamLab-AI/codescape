@@ -19,6 +19,7 @@ New decision: copy `docs/adr/TEMPLATE.md` to the next free `ADR-NNNN-slug.md`, f
 | `crates/codescape-ingest` | graphicle facade; the only graphicle user (AGPL-3.0-only) |
 | `crates/codescape-layout` | CPU oracle, `cuda` engine over runtime PTX (AGPL-3.0-only) |
 | `crates/codescape-server` | actix, every network adapter (AGPL-3.0-only) |
+| `crates/codescape-hook` | the Claude Code hook that reports agents; sends only what [`docs/AGENT-HOOK.md`](docs/AGENT-HOOK.md) lists (AGPL-3.0-only) |
 | `client/` | Vite root of the desktop client (AGPL-3.0-only) |
 | `deploy/` | the compose and nginx contract the host deployment implements |
 | `docs/evidence/<phase>/` | committed gate output per phase |
@@ -35,6 +36,7 @@ cargo test -p codescape-model                            # no graphicle, no GPU,
 cargo test -p codescape-collab                           # incl. grammar goldens
 cargo test -p codescape-ingest                           # compiles graphicle (slow cold)
 cargo test -p codescape-layout                           # CPU engine and ABI parsing
+cargo test -p codescape-hook                             # what the agent hook sends
 cargo test -p codescape-server                           # incl. tests/isolation.rs, tests/wire_fixture.rs
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all --check

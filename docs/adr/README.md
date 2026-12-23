@@ -9,6 +9,7 @@ See [`PREAMBLE.md`](PREAMBLE.md) for how to work against this pack. The governin
 | Why is Codescape its own repository, and how is it licensed? | ADR-0001 |
 | What must never change (wire, ids, isolation, PTX checks)? | BASELINE §Invariants |
 | How does VisionClaw deploy it? | [`../../deploy/README.md`](../../deploy/README.md) |
+| How do agents reach the map, and what may they send? | ADR-0002, [`../AGENT-HOOK.md`](../AGENT-HOOK.md) |
 | Why a separate workspace, port and isolation boundary at all? | VisionClaw ADR-2143 (history) |
 
 ## Ledger
@@ -16,3 +17,4 @@ See [`PREAMBLE.md`](PREAMBLE.md) for how to work against this pack. The governin
 | ID | Title | Decision | Implementation | Activation | Date |
 |---|---|---|---|---|---|
 | [ADR-0001](ADR-0001-extraction-from-visionclaw.md) | Codescape is extracted from VisionClaw into its own repository with a per-crate licence split | accepted | complete | live | 2026-10-18 |
+| [ADR-0002](ADR-0002-live-agents-from-claude-code-hooks.md) | Claude Code agents appear through an allowlisting hook; access stays open | accepted | complete | inactive | 2026-12-23 |

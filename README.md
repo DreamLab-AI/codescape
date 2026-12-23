@@ -6,7 +6,7 @@
 
 [![Licence](https://img.shields.io/badge/Licence-AGPL--3.0%20%2B%20MIT%2FApache--2.0%20crates-blue?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.94%2B-f74c00?style=flat-square&logo=rust)](Cargo.toml)
-[![Crates](https://img.shields.io/badge/Crates-5%20(2%20on%20crates.io)-8b5cf6?style=flat-square)](#crates)
+[![Crates](https://img.shields.io/badge/Crates-6%20(2%20on%20crates.io)-8b5cf6?style=flat-square)](#crates)
 [![Status](https://img.shields.io/badge/Status-v0.1.0%20early-10b981?style=flat-square)](#status--honesty)
 
 **Humans and agents work in the same near-real-time 3D view of a codebase, and you steer it by voice.**
@@ -124,7 +124,7 @@ flowchart LR
   end
   D[Desktop client<br/>React, three, R3F]
   X[Godot XR client<br/>unchanged, via /wss]
-  H[Agent activity hook<br/>agentbox ADR-2146]
+  H[Agent activity hook<br/>codescape-hook]
   subgraph voice[Voice stack]
     ASR[nemotron-asr]
     TTS[pocket-tts]
@@ -159,6 +159,7 @@ same position record VisionClaw’s clients decode. The shared record reduces de
 | `codescape-ingest` | The graphicle facade: extraction, incremental cache, live patching, communities, centrality, affected/path/search queries. The only crate that uses graphicle. | AGPL-3.0-only | no |
 | `codescape-layout` | CPU Barnes-Hut layout (the conformance oracle) and, behind `cuda`, a thin cust driver over runtime-loaded PTX with ABI and provenance checks. | AGPL-3.0-only | no |
 | `codescape-server` | actix-web: every network adapter, the static desktop bundle, voice adapters, `/wss` emulation for XR. | AGPL-3.0-only | no |
+| `codescape-hook` | The Claude Code hook that shows agents on the map ([install and privacy](docs/AGENT-HOOK.md)). | AGPL-3.0-only | no |
 | `client/` | Desktop browser client (Vite, React, three, React Three Fiber). | AGPL-3.0-only | no |
 
 A permissive crate never depends on an AGPL crate. See [LICENSE](LICENSE).
@@ -301,6 +302,7 @@ Wiring and fallback tests only; no measured uplift.
   expose `:4100` to a network you do not trust. Under VisionClaw the port is
   published on host loopback only; the dev nginx path `/codescape/` on `:3001`
   is a recorded dev-only owner waiver.
+- **Agents** reach the map through [`codescape-hook`](docs/AGENT-HOOK.md), which sends a label, the kind of action and paths inside mapped repositories, never prompts, commands or contents.
 - **Hook ingest** on `:4101` takes a constant-time-compared bearer token and
   is never published outside the container network.
 - **Isolation from knowledge-work systems** is enforced in layers

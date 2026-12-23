@@ -1,0 +1,156 @@
+# Showing your agents on the map
+
+`codescape-hook` is a small program that Claude Code runs as a hook. It reads
+the hook's JSON on stdin, keeps a label, the kind of action and the file paths
+inside repositories you have mapped, and posts them to the ingest listener
+(`:4101`). Everything else is discarded on the machine. Decision:
+[ADR-0002](adr/ADR-0002-live-agents-from-claude-code-hooks.md).
+
+The map is open to anyone who can reach it. Read
+[What is sent](#what-is-sent) before installing.
+
+## Before you start
+
+1. **The ingest listener must be on.** Start the server with
+   `CODESCAPE_INGEST_TOKEN_FILE`. `GET /api/health` then reports
+   `"agent_feed": true`.
+2. **The workspace must be able to reach `:4101`.** The deployment contract
+   never publishes it: it is reachable on the Codescape container network only.
+   A workspace outside that network needs a route the host operator chooses
+   (for example a loopback-only publish on the same machine). Do not expose it
+   to the LAN: the token travels in clear HTTP.
+3. **The workspace user must be able to read the token**, from a file only it
+   can read (`chmod 600`).
+
+## Install
+
+```bash
+cargo install --path crates/codescape-hook --locked   # ~/.cargo/bin/codescape-hook
+mkdir -p ~/.config/codescape-hook
+```
+
+`~/.config/codescape-hook/config.json`:
+
+```json
+{
+  "url": "http://127.0.0.1:4101",
+  "token_file": "~/.config/codescape-hook/token",
+  "label": "claude",
+  "paths": [
+    { "from": "/projects/codescape", "to": "/repos/estate/codescape" },
+    { "from": "~/workspace/wt/codescape-*", "to": "/repos/estate/codescape" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `url` | The ingest listener, plain `http://host:port` |
+| `token_file` | The file holding the bearer token |
+| `label` | First part of each agent's name (default `claude`; letters, digits, `-`, `_`) |
+| `paths[].from` | A checkout as the agent sees it. `~/` is your home. A final `*` matches the rest of one directory name, for worktrees |
+| `paths[].to` | The server's mount of that repository (the right-hand side of a `--repo label=/path`), or `""` to send paths relative to the repository root. A target under a home directory is ignored |
+| `agent_types` | `false` names every subagent `agent-xxxx` instead of by its type |
+| `report_outside` | `true` also shows sessions working outside every mapped repository (label and action only) |
+
+The longest matching `from` wins. Because the hook does the mapping, the server
+needs no `CODESCAPE_PATH_MAP` entry for it.
+
+The configuration is found at `--config <file>`, else `CODESCAPE_HOOK_CONFIG`,
+else `$XDG_CONFIG_HOME/codescape-hook/config.json`, else
+`~/.config/codescape-hook/config.json`.
+
+## Claude Code settings
+
+Merge into `~/.claude/settings.json`, with the real path to the binary. Events
+that happen during work run `async`, so the agent never waits. The two that end
+an agent run in the foreground, so they are not cancelled with the session; the
+hook gives up after 0.9 s at the very worst, inside Claude Code's 1.5 s budget
+for `SessionEnd`.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "matcher": "startup|resume|clear", "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "UserPromptSubmit": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "PreToolUse": [{ "matcher": "Bash|PowerShell|Agent", "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "PostToolUse": [{ "matcher": "*", "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "PostToolUseFailure": [{ "matcher": "*", "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "SubagentStart": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "SubagentStop": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "timeout": 2 } ] }],
+    "Stop": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "StopFailure": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
+    "Interrupt": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "timeout": 2 } ] }],
+    "SessionEnd": [{ "hooks": [
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "timeout": 2 } ] }]
+  }
+}
+```
+
+Event names and fields follow the
+[Claude Code hooks reference](https://code.claude.com/docs/en/hooks) as read on
+2026-12-23. `Interrupt` needs Claude Code 2.1.335 or later; drop that block on
+an older version.
+
+The hook always exits 0 and never writes to stdout or stderr, so it cannot
+block a tool call or add to the conversation. With no configuration it does
+nothing. Nothing is queued or retried: if the server is away, the event is lost.
+
+## What is sent
+
+One `POST /ingest/v1/activity` per event:
+
+```json
+{"actor":"claude-3f9a/Explore-7c2b","kind":"agent","event":"post_tool_use",
+ "parent":"claude-3f9a","tool":"Read",
+ "paths":["/repos/estate/codescape/client/src/store.ts"],"ts_ms":1798059156139}
+```
+
+| Field | Content |
+|---|---|
+| `actor` | your `label`, four characters of the session id; for a subagent, `/`, its type and four characters of its id |
+| `parent` | a subagent's session name |
+| `event` | `pre_tool_use`, `post_tool_use`, `user_prompt`, `session_start`, `stop` or `leave` |
+| `tool` | one of `Read`, `Search`, `Edit`, `Write`, `Bash`, `Agent`, `Web`, `Tool` |
+| `paths` | at most one file, from the file tool's own path argument, inside a mapped repository |
+| `kind`, `ts_ms` | `agent`, and the time |
+
+The token goes in the `Authorization` header to the configured address and
+nowhere else. No redirect or proxy is followed.
+
+**Never sent**: prompts, assistant answers, commands, search patterns, URLs,
+file contents, tool output, errors, environment values, working directories,
+transcript paths, real tool names (an MCP tool's name says what you are
+connected to), or any path that
+
+- is outside every mapped repository, including through `..` or a symlink;
+- has a hidden component (`.env`, `.ssh`, `.git`, `.claude`; `.github` is allowed);
+- is a directory or contains control characters.
+
+A session whose working directory and files are all outside the map sends only
+`leave` events, which name nobody the server has not already seen.
+
+Two things to weigh: **file names** inside mapped repositories are shown to
+everyone who can see the map, and a **custom subagent type** is part of its name
+(set `agent_types` to `false` if those names are private). The server
+additionally names to browsers only files that are in its graph.
+
+## What you see
+
+The **Agents** panel lists each session with its subagents, what each is doing
+and in which file, and how long ago. Press a row to follow it; choosing
+something else stops following. On the map each agent is a ring at its file with
+a name tag and a short fading trail; a subagent wears its session's colour. An
+agent silent for two minutes fades, and leaves after ten, or at once when its
+session or subagent ends. If nothing has ever arrived the panel says **No agent
+feed**, so a quiet timeline is not read as idle agents.
