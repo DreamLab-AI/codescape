@@ -149,6 +149,32 @@ async fn speak(session: &mut Session, st: &AppState, text: &str) {
     }
 }
 
+/// Run `speech` unless the speaker presses to talk again first (or the socket goes).
+/// Returns `true` when it was cut short.
+async fn cut_by_press(
+    press: &mut tokio::sync::watch::Receiver<u64>,
+    speech: impl std::future::Future<Output = ()>,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = press.changed() => true,
+        () = speech => false,
+    }
+}
+
+/// Speak an answer, giving way to a new press: the microphone would record it, and the
+/// next command waits until it ends.
+async fn speak_until_press(
+    session: &mut Session,
+    st: &AppState,
+    text: &str,
+    press: &mut tokio::sync::watch::Receiver<u64>,
+) {
+    if cut_by_press(press, speak(session, st, text)).await {
+        let _ = session.text(json!({"type":"tts_end"}).to_string()).await;
+    }
+}
+
 /// After the upgrade: allocate the actor (rate-limited), claim its floor for this
 /// connection, run the loop, and drop the claim on close.
 #[allow(clippy::too_many_arguments)]
@@ -205,6 +231,8 @@ async fn voice_loop(
     let (upd_tx, mut upd_rx) = mpsc::channel::<AsrUpdate>(64);
     let mut asr: Option<AsrSession> = None;
     let mut held = false;
+    // Bumped on every press; an answer being spoken stops when it changes.
+    let press = tokio::sync::watch::Sender::new(0u64);
     // Audio that arrives between `start` and our own `Held` echo (the ASR is not open yet).
     let mut preroll: Vec<f32> = Vec::new();
     let mut events = repo.events.subscribe();
@@ -237,6 +265,7 @@ async fn voice_loop(
                         match ty.as_str() {
                             "start" if !held => {
                                 held = true;
+                                press.send_modify(|n| *n += 1);
                                 let r = st.floor.lock().request(actor, me, now_ms());
                                 // The broadcast comes back on this socket's event subscription, which
                                 // echoes it to the client and starts the ASR once we hold the floor.
@@ -359,6 +388,7 @@ async fn voice_loop(
                         let focus = view.get().0.focus;
                         ctx.lock().focus = focus;
                         repo.record_presence(PresenceEvent { actor, actor_label: label.clone(), actor_kind: "human".into(), kind: PresenceKind::Say, node_ids: focus.into_iter().collect(), paths: vec![], text: Some(text.clone()), ts_ms: now_ms() });
+                        let mut press2 = press.subscribe();
                         let (st2, repo2, ctx2, view2, mut sess2) = (st.clone(), repo.clone(), ctx.clone(), view.clone(), session.clone());
                         tokio::spawn(async move {
                             // Held until the answer has been spoken.
@@ -377,11 +407,11 @@ async fn voice_loop(
                                     if let Ok(t) = serde_json::to_string(&ServerEvent::Query(r)) {
                                         let _ = sess2.text(t).await;
                                     }
-                                    speak(&mut sess2, &st2, &answer).await;
+                                    speak_until_press(&mut sess2, &st2, &answer, &mut press2).await;
                                 }
                                 Err(message) => {
                                     let _ = sess2.text(json!({"type":"error","message": message.clone()}).to_string()).await;
-                                    speak(&mut sess2, &st2, &message).await;
+                                    speak_until_press(&mut sess2, &st2, &message, &mut press2).await;
                                 }
                             }
                         });
@@ -427,6 +457,19 @@ mod tests {
         push_preroll(&mut b, &vec![2.0; PREROLL_SAMPLES]);
         assert_eq!(b.len(), PREROLL_SAMPLES);
         assert!(b.iter().all(|&x| x == 2.0), "oldest samples dropped first");
+    }
+
+    /// A press during an answer ends it; a press before it was asked for does not.
+    #[tokio::test]
+    async fn a_new_press_cuts_the_answer_short() {
+        let press = tokio::sync::watch::Sender::new(0u64);
+        press.send_modify(|n| *n += 1);
+        let mut rx = press.subscribe();
+        assert!(!cut_by_press(&mut rx, async {}).await);
+        let (cut, ()) = tokio::join!(cut_by_press(&mut rx, std::future::pending()), async {
+            press.send_modify(|n| *n += 1);
+        });
+        assert!(cut);
     }
 
     #[test]
