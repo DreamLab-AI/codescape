@@ -5,13 +5,14 @@
  *  - tier 2: calls inside the focus k-hop neighbourhood (≤ 20k segments) plus query highlights.
  * Tiers 1+2 share ONE LineSegments whose draw range follows the live segment count.
  */
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { GraphModel } from '../graph';
 import { useCs } from '../store';
 import { useScene } from './context';
 import { tierWeights } from './lod';
+import { Throttle } from './redraw';
 import { RIBBON_FRAGMENT, RIBBON_VERTEX, ribbonGeometry, setRibbonStep } from './ribbon';
 
 export const MAX_CALL_SEGMENTS = 20_000;
@@ -63,6 +64,12 @@ function CommunityRibbons() {
   const pairsRef = useRef<CommunityPair[]>([]);
   const lastBuild = useRef(-1);
   const lastFill = useRef(-1);
+  const { invalidate } = useThree();
+  // Centroids are dear enough to space out, but the last change has to be drawn.
+  const throttle = useMemo(() => new Throttle(60, () => invalidate()), [invalidate]);
+  useEffect(() => () => throttle.stop(), [throttle]);
+  /** The frame version the ribbons were filled from, -1 when they need filling. */
+  const filled = useRef(-1);
   const material = useMemo(
     () =>
       new THREE.ShaderMaterial({
@@ -92,6 +99,7 @@ function CommunityRibbons() {
     material.uniforms.uOpacity.value = opacity;
     if (opacity < 0.01) {
       geometry.setDrawRange(0, 0);
+      filled.current = -1;
       return;
     }
     const buffers = session.pipeline.buffers;
@@ -101,8 +109,10 @@ function CommunityRibbons() {
       lastBuild.current = frame.modelVersion;
       lastFill.current = now;
       pairsRef.current = communityPairs(m, buffers.community.subarray(0, m.n));
+      filled.current = -1;
     }
-    if (frame.version % 4 !== 0 && geometry.drawRange.count > 0) return;
+    if (frame.version === filled.current || !throttle.ready(now * 1000)) return;
+    filled.current = frame.version;
     // Community centroids from displayed positions (filters respected).
     const cent = new Map<number, [number, number, number, number]>();
     for (let i = 0; i < m.n; i++) {

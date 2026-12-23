@@ -4,13 +4,32 @@ import { createRoot, type Root } from 'react-dom/client';
 import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SceneContext } from '../scene/context';
+import { Edges } from '../scene/Edges';
 import { FrameState } from '../scene/frameState';
+import { Hulls } from '../scene/Hulls';
+import { edge, estate } from './fixtures';
 import { FrameDriver } from '../scene/Scene';
 import { createStore, initialState, installStore, type Store } from '../store';
 import { createNodeBuffers, type NodeBuffers } from '../protocol';
 import type { Session } from '../session';
 
 const r3f = vi.hoisted(() => ({ frames: [] as ((state: unknown, dt: number) => void)[], three: {} as Record<string, unknown> }));
+const drawnShapes = vi.hoisted(() => ({ ribbonSteps: 0, hulls: [] as number[] }));
+vi.mock('../scene/ribbon', async (original) => ({
+  ...(await original<typeof import('../scene/ribbon')>()),
+  setRibbonStep: () => void drawnShapes.ribbonSteps++,
+}));
+vi.mock('three/examples/jsm/geometries/ConvexGeometry.js', async () => {
+  const three = await import('three');
+  return {
+    ConvexGeometry: class extends three.BufferGeometry {
+      constructor(points: unknown[]) {
+        super();
+        drawnShapes.hulls.push(points.length);
+      }
+    },
+  };
+});
 vi.mock('@react-three/fiber', () => ({
   Canvas: () => null,
   useFrame: (fn: (state: unknown, dt: number) => void) => void r3f.frames.push(fn),
@@ -97,6 +116,71 @@ describe('a position frame on the map', () => {
     vi.advanceTimersByTime(1000);
     session.onFrame!();
     vi.advanceTimersByTime(2000);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
+/** Ten files in two communities, as the graph view holds them, at rest and seen from middle distance. */
+function graphAtRest(): void {
+  const snapshot = estate(Array.from({ length: 10 }, (_, i): [string, number] => [`src/f${i}.rs`, 10]));
+  snapshot.edges.push(edge(100, 109, 'imports'));
+  store.dispatch({ type: 'snapshot', snapshot });
+  const model = store.getState().model!;
+  const live = createNodeBuffers(model.n, false);
+  model.ids.forEach((id, i) => {
+    live.community[i] = id < 105 ? 1 : 2;
+    live.positions.set([i * 7, (i * i) % 11, (i * 3) % 5], i * 3);
+  });
+  session.pipeline.buffers = live;
+  frame.model = model;
+  frame.n = model.n;
+  frame.modelVersion = 0;
+  frame.globalZoom = 0.5;
+  frame.visible = new Uint8Array(model.n).fill(1);
+  frame.weight = new Float32Array(model.n).fill(1);
+  frame.display = live.positions.slice(0, model.n * 3);
+  frame.smooth = frame.display;
+}
+const renderFrame = (seconds: number) => r3f.frames.forEach((f) => f({ size: { width: 800, height: 600 }, clock: { elapsedTime: seconds } }, 0.016));
+
+describe('a graph layer that spares itself work', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    drawnShapes.ribbonSteps = 0;
+    drawnShapes.hulls = [];
+  });
+
+  it('still draws the community ribbons for the last change before a rest', async () => {
+    graphAtRest();
+    await show(<Edges />);
+    r3f.frames = r3f.frames.slice(-2);
+    frame.version = 4;
+    renderFrame(1);
+    const first = drawnShapes.ribbonSteps;
+    expect(first).toBeGreaterThan(0);
+    // One change (a filter, say), one frame, and then nothing moves.
+    frame.version = 5;
+    renderFrame(1.5);
+    expect(drawnShapes.ribbonSteps).toBeGreaterThan(first);
+  });
+
+  it('asks for the frame in which changed hulls are rebuilt', async () => {
+    graphAtRest();
+    await show(<Hulls />);
+    frame.version = 1;
+    renderFrame(5);
+    const first = drawnShapes.hulls.length;
+    expect(first).toBeGreaterThan(0);
+    frame.version = 2;
+    renderFrame(5.2); // too soon to rebuild
+    expect(drawnShapes.hulls).toHaveLength(first);
+    vi.advanceTimersByTime(1000);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    renderFrame(6.2);
+    expect(drawnShapes.hulls.length).toBeGreaterThan(first);
+    // And then the scene rests.
+    invalidate.mockClear();
+    vi.advanceTimersByTime(5000);
     expect(invalidate).not.toHaveBeenCalled();
   });
 });
