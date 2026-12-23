@@ -188,6 +188,29 @@ export function parseLocalCommand(raw: string): LocalCommand | null {
   return null;
 }
 
+/**
+ * A locally parsed command in words the server's grammar reads the same way. The
+ * two grammars differ in shorthand (`isolate 3`, `rewind 30s`, a bare `rewind 30`),
+ * so sending what was typed could lose the command or change its meaning.
+ * `phrases.json`, written by the server's tests, holds the server's reading of these.
+ */
+export function serverPhrase(c: LocalCommand): string {
+  switch (c.kind) {
+    case 'show_only':
+      return c.lang ? `show only ${c.lang.replace(/_/g, ' ')}` : `show only community ${c.community}`;
+    case 'isolate':
+      return c.community === null ? 'isolate' : `isolate community ${c.community}`;
+    case 'rewind':
+      return `rewind ${c.seconds} seconds`;
+    case 'follow':
+      return `follow ${c.actor}`;
+    case 'pick':
+      return `number ${c.n}`;
+    default:
+      return c.kind.replace(/_/g, ' ');
+  }
+}
+
 export const HELP_TEXT = [
   'focus <name> · find <name> · explain <name>',
   'callers of <name> [depth N] · callees of <name> · affected by <name>',

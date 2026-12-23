@@ -860,6 +860,48 @@ mod tests {
         assert_client_fixture("commands.json", &serde_json::json!(list));
     }
 
+    /// How the grammar reads each phrase the client sends for a command it parsed
+    /// itself (`serverPhrase` in `commands.ts`); its tests compare the two readings.
+    #[test]
+    fn client_phrase_fixture_is_how_the_grammar_reads_them() {
+        const PHRASES: [&str; 26] = [
+            "overview",
+            "zoom in",
+            "zoom out",
+            "back",
+            "show all",
+            "hide tests",
+            "replay",
+            "live",
+            "stop following",
+            "isolate",
+            "isolate community 3",
+            "rewind 30 seconds",
+            "rewind 120 seconds",
+            "follow claude",
+            "show only community 4",
+            "show only rust",
+            "show only type script",
+            "show only java script",
+            "show only python",
+            "show only go",
+            "show only gd script",
+            "show only cpp",
+            "show only cuda",
+            "show only shell",
+            "show only nix",
+            "show only markdown",
+        ];
+        let read: serde_json::Map<String, serde_json::Value> = PHRASES
+            .iter()
+            .map(|p| {
+                let command = serde_json::to_string(&parse_command(p).unwrap()).unwrap();
+                ((*p).to_string(), command.into())
+            })
+            .collect();
+        assert_client_fixture("phrases.json", &read.into());
+    }
+
     /// Compare `fresh` with a committed client fixture (rewriting it first when asked).
     fn assert_client_fixture(name: &str, fresh: &serde_json::Value) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

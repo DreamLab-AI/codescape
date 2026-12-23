@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { describeCommand, viewCommandOf } from '../commands';
+import { describeCommand, parseLocalCommand, serverPhrase, viewCommandOf } from '../commands';
 import type { QueryResult } from '../protocol';
 import type { CsState } from '../store';
 import { smallSnapshot } from './fixtures';
 import commands from './fixtures/commands.json';
+import phrases from './fixtures/phrases.json';
 import { flush, hello, live, type Live } from './live';
 
 const NOW = 1_700_000_000_000;
@@ -76,7 +77,7 @@ describe('server commands', () => {
       await ready();
       const before = view(state());
       l.session.command(text);
-      expect(l.events().json('command')).toEqual([{ type: 'command', text }]);
+      expect(l.events().json('command')).toEqual([{ type: 'command', text: serverPhrase(parseLocalCommand(text)!) }]);
       expect(view(state())).toEqual(before); // the server's answer is what acts
       l.events().message(answer(text));
       expect(view(state())).toEqual(effect(before));
@@ -136,6 +137,44 @@ describe('server commands', () => {
     await flush();
     expect(state().cameraCue).toEqual({ kind: 'zoom_in', n: n + 1 });
     expect(state().asked).toBe('closer');
+  });
+
+  const TYPED = [
+    'overview', 'zoom out all the way', 'show everything', 'reset view', 'home', 'zoom in', 'zoom out', 'back', 'previous', 'show all', 'clear filter',
+    'hide test', 'replay', 'live', 'resume', 'unfollow', 'isolate', 'isolate 3', 'isolate community three', 'rewind 30', 'rewind 30s', 'rewind thirty seconds',
+    'go back 2 min', 'follow claude', 'show only community 4', 'show only rust code', 'show only ts', 'show only js', 'show only py', 'show only golang',
+    'show only godot', 'show only c++', 'show only cuda', 'show only bash', 'show only nix', 'show only docs',
+  ];
+  it.each(TYPED)('the server reads “%s” as this page does', async (text) => {
+    const local = parseLocalCommand(text)!;
+    const read = (phrases as Record<string, string>)[serverPhrase(local)];
+    expect(read, serverPhrase(local)).toBeDefined();
+    expect(viewCommandOf(read)).toEqual(local);
+    await ready();
+    l.session.command(text);
+    expect(l.events().json('command')).toEqual([{ type: 'command', text: serverPhrase(local) }]);
+    l.events().message(answer('zoom in'));
+    expect(state().asked).toBe(text); // the palette still shows what was typed
+  });
+
+  it('acts here, once, while the server is still busy with a question', async () => {
+    await ready();
+    const before = view(state());
+    l.session.command('why is this slow');
+    l.session.command('hide tests');
+    expect(view(state())).toEqual(EFFECT['hide tests'](before));
+    expect(l.events().json('command')).toEqual([{ type: 'command', text: 'why is this slow' }]);
+    l.events().message({ type: 'query', command: '', node_ids: [], edge_pairs: [], path: [], candidates: [], answer: 'Because.' });
+    expect(state()).toMatchObject({ asked: 'why is this slow', query: { answer: 'Because.' } });
+    l.session.command('show all'); // answered: back to the server
+    expect(l.events().json('command').at(-1)).toEqual({ type: 'command', text: 'show all' });
+  });
+
+  it('leaves view commands in order when only view commands are waiting', async () => {
+    await ready();
+    l.session.command('show all');
+    l.session.command('hide tests');
+    expect(l.events().json('command').map((c) => c.text)).toEqual(['show all', 'hide tests']);
   });
 
   it('pairs answers with the words that asked for them', async () => {

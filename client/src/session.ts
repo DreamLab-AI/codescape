@@ -3,7 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, viewCommandOf, type LocalCommand } from './commands';
+import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
 import { resolveEndpoints, backoffDelay, isDemo, newSessionKey, withQuery, type Endpoints } from './net/config';
@@ -55,7 +55,7 @@ export class Session {
   private lastResync = 0;
   private lastView = '';
   /** Commands sent on the events socket and not yet answered, oldest first. */
-  private unanswered: string[] = [];
+  private unanswered: { text: string; view: boolean }[] = [];
   /** The last utterance heard on the voice socket. */
   private heard = '';
   readonly name: string;
@@ -314,7 +314,7 @@ export class Session {
   /** Events socket: the server answers one command at a time, in order, and refuses extra ones at once. */
   private onEventsEvent(e: ServerEvent): void {
     let asked: string | undefined;
-    if (e.type === 'query') asked = this.unanswered.shift();
+    if (e.type === 'query') asked = this.unanswered.shift()?.text;
     else if (e.type === 'error') {
       if (e.message.startsWith('busy')) this.unanswered.pop();
       else this.unanswered.shift();
@@ -424,7 +424,9 @@ export class Session {
   /**
    * Run a typed command. With a server, it parses and its answer drives the view
    * (`onAnswer`); without one, the local grammar does. Never both, or relative
-   * commands (zoom, rewind, back) would run twice.
+   * commands (zoom, rewind, back) would run twice. The server takes one command
+   * at a time, so a view command given while a question is still being answered
+   * acts here instead of being refused.
    */
   command(text: string): void {
     const trimmed = text.trim();
@@ -435,8 +437,12 @@ export class Session {
       return;
     }
     if (!this.demo && this.events && this.store.getState().events.status === 'open') {
-      this.unanswered.push(trimmed);
-      this.send({ type: 'command', text: trimmed });
+      if (local && this.unanswered.some((u) => !u.view)) {
+        this.applyLocal(local);
+        return;
+      }
+      this.unanswered.push({ text: trimmed, view: local !== null });
+      this.send({ type: 'command', text: local ? serverPhrase(local) : trimmed });
       return;
     }
     if (local) {
