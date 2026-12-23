@@ -12,10 +12,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use serde_json::{json, Map, Value};
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, ParseOptions, ParseState, Parser};
 
 use crate::engine::{attr_str, Graph};
 
@@ -26,6 +27,9 @@ pub(crate) const MARK: &str = "_codescape";
 const CLASS_ATTR: &str = "_gd_class";
 /// Largest file read for links; a bigger one is still shown as a file.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Longest a script is parsed for. A sound one of [`MAX_BYTES`] takes a few seconds.
+const PARSE_TIME: Duration = Duration::from_secs(10);
 
 type Attributes = Map<String, Value>;
 
@@ -254,7 +258,12 @@ fn script(text: &str, p: &mut Parsed) {
     {
         return;
     }
-    let Some(tree) = parser.parse(text, None) else {
+    let started = Instant::now();
+    let mut late = |_: &ParseState| started.elapsed() > PARSE_TIME;
+    let options = ParseOptions::new().progress_callback(&mut late);
+    let mut read = |at: usize, _| text.as_bytes().get(at..).unwrap_or(&[]);
+    let Some(tree) = parser.parse_with_options(&mut read, None, Some(options)) else {
+        tracing::warn!(file = %p.rel, "took too long to parse, shown without its symbols");
         return;
     };
     let me = file_key(&p.rel);
@@ -463,6 +472,39 @@ mod tests {
                 .count(),
             rels.len()
         );
+    }
+
+    /// Broken input makes the parser's error recovery quadratic: a megabyte of
+    /// quotes is minutes of work.
+    #[test]
+    fn a_script_that_takes_too_long_is_left_as_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(tmp.path(), "a.gd", &"\"".repeat(1 << 20));
+        let started = Instant::now();
+        let out = records(tmp.path(), &["a.gd".into()], &Graph::new(true, false));
+        assert!(
+            started.elapsed() < 3 * PARSE_TIME,
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(out.nodes.len(), 1);
+    }
+
+    /// The walk is recursive; a thread of the pool has two megabytes of stack.
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        let deep = format!(
+            "func f():\n\tvar a = {}1{}\nfunc g():\n\tpass\n",
+            "[".repeat(20_000),
+            "]".repeat(20_000)
+        );
+        let run = move || {
+            let mut p = Parsed::default();
+            script(&deep, &mut p);
+            p.symbols.len()
+        };
+        let thread = std::thread::Builder::new().stack_size(2 << 20);
+        assert_eq!(thread.spawn(run).unwrap().join().unwrap(), 2);
     }
 
     #[test]
