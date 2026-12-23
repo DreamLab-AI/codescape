@@ -53,8 +53,12 @@ pub struct ActivityBody {
     pub actor: String,
     /// `agent` or `human`.
     pub kind: String,
-    /// `post_tool_use`, `user_prompt` or `stop`.
+    /// `pre_tool_use`, `post_tool_use`, `user_prompt`, `session_start`,
+    /// `stop` or `leave`.
     pub event: String,
+    /// For a subagent, the label of the session that started it.
+    #[serde(default)]
+    pub parent: Option<String>,
     /// Tool name for `post_tool_use`.
     #[serde(default)]
     pub tool: Option<String>,
@@ -72,17 +76,23 @@ pub struct ActivityBody {
 impl ActivityBody {
     /// Check enumerations and bounds; truncates `text`.
     pub fn validate(mut self) -> Result<Self, String> {
-        if self.actor.trim().is_empty() || self.actor.chars().count() > 128 {
-            return Err("actor must be 1-128 characters".into());
+        let name = |n: &str| {
+            !n.trim().is_empty() && n.chars().count() <= 128 && !n.chars().any(char::is_control)
+        };
+        if !name(&self.actor) || self.parent.as_deref().is_some_and(|p| !name(p)) {
+            return Err("actor and parent must be 1-128 printable characters".into());
         }
         if !matches!(self.kind.as_str(), "agent" | "human") {
             return Err("kind must be agent or human".into());
         }
         if !matches!(
             self.event.as_str(),
-            "post_tool_use" | "user_prompt" | "stop"
+            "pre_tool_use" | "post_tool_use" | "user_prompt" | "session_start" | "stop" | "leave"
         ) {
-            return Err("event must be post_tool_use, user_prompt or stop".into());
+            return Err(
+                "event must be pre_tool_use, post_tool_use, user_prompt, session_start, stop or leave"
+                    .into(),
+            );
         }
         if self.paths.len() > MAX_PATHS {
             return Err(format!("at most {MAX_PATHS} paths"));
@@ -99,11 +109,38 @@ impl ActivityBody {
     /// downgrades it to `Update` when the file is already in the graph.
     pub fn presence_kind(&self) -> PresenceKind {
         match self.event.as_str() {
-            "user_prompt" | "stop" => PresenceKind::Say,
+            // `Say` leaves the agent where it is; an empty `Focus` takes it off the map.
+            "user_prompt" | "session_start" | "stop" => PresenceKind::Say,
+            "leave" => PresenceKind::Focus,
+            // Nothing has happened to the file yet.
+            "pre_tool_use" => PresenceKind::Query,
             _ => match self.tool.as_deref().unwrap_or("") {
                 "Edit" | "MultiEdit" | "NotebookEdit" => PresenceKind::Update,
                 "Write" => PresenceKind::Create,
                 _ => PresenceKind::Query,
+            },
+        }
+    }
+}
+
+impl ActivityBody {
+    /// The word for what the agent is doing (see
+    /// [`AgentState::action`](codescape_model::events::AgentState::action)).
+    pub fn action(&self) -> &'static str {
+        match self.event.as_str() {
+            "user_prompt" => "thinking",
+            "session_start" => "started",
+            "stop" => "idle",
+            "leave" => "left",
+            _ => match self.tool.as_deref().unwrap_or("") {
+                "Read" => "read",
+                "Grep" | "Glob" | "Search" => "search",
+                "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+                "Write" => "write",
+                "Bash" | "PowerShell" => "run",
+                "Agent" | "Task" => "delegate",
+                "WebFetch" | "WebSearch" | "Web" => "web",
+                _ => "tool",
             },
         }
     }
@@ -379,6 +416,7 @@ mod tests {
             kind: "agent".into(),
             event: event.into(),
             tool: tool.map(str::to_string),
+            parent: None,
             paths: vec![],
             text: None,
             ts_ms: None,

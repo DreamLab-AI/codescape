@@ -85,7 +85,9 @@ pub mod wire;
 
 pub use community::{stable_match, StableMatch};
 pub use delta::GraphDelta;
-pub use events::{CaptionEvent, FloorState, PresenceEvent, PresenceKind, QueryResult, ServerEvent};
+pub use events::{
+    AgentState, CaptionEvent, FloorState, PresenceEvent, PresenceKind, QueryResult, ServerEvent,
+};
 pub use graph::{
     CodeEdge, CodeNode, Confidence, GraphSnapshot, Lang, NodeKind, Relation, Span, Tier,
 };

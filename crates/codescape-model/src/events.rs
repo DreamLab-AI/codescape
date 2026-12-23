@@ -45,6 +45,20 @@ pub struct PresenceEvent {
     pub text: Option<String>,
     /// Unix milliseconds.
     pub ts_ms: u64,
+    /// What an agent is doing. Set only for events from the ingest listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentState>,
+}
+
+/// What an agent is doing, for events reported by its hook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentState {
+    /// `read`, `search`, `edit`, `write`, `run`, `delegate`, `web`, `tool`,
+    /// `thinking`, `started`, `idle` or `left`.
+    pub action: String,
+    /// For a subagent, the label of the session that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// Live caption from the voice pipeline.
@@ -147,6 +161,15 @@ pub enum ServerEvent {
         done: u64,
         /// Total when known.
         total: Option<u64>,
+    },
+    /// Sent once on connect: the agents here now, as their recent events.
+    Roster {
+        /// Recent events of every agent present, oldest first.
+        agents: Vec<PresenceEvent>,
+        /// Whether this server accepts agent activity at all.
+        feed: bool,
+        /// When the last activity arrived; `None` when none has since boot.
+        last_activity_ms: Option<u64>,
     },
     /// Something went wrong with the client's last request.
     Error {

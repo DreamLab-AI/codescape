@@ -48,6 +48,7 @@ fn announce(repo: &RepoEngine, actor: u32, label: &str) {
         paths: vec![],
         text: None,
         ts_ms: now_ms(),
+        agent: None,
     });
 }
 
@@ -138,7 +139,11 @@ async fn presence_session(
         .pubkey_hex
         .clone()
         .unwrap_or_else(|| st.anon_label("guest"));
-    let name = display_name_of(metadata.display_name.as_deref(), &label);
+    let shown = metadata
+        .display_name
+        .as_deref()
+        .filter(|n| !st.agents.is_agent_name(n));
+    let name = display_name_of(shown, &label);
     // Desktop halo; XR presence still works when the registry refuses (rate, capacity).
     let actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
         Ok(a) => Some(a),

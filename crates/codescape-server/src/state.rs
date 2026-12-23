@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use codescape_collab::{FloorArbiter, PathMap};
 use codescape_model::events::{FloorState, ServerEvent};
 use codescape_model::Tier;
+use codescape_server::agents::Agents;
 use codescape_server::auth::{AllocLimiter, Verifier};
 use codescape_server::config::Config;
 use codescape_server::egress::EgressAllowlist;
@@ -294,6 +295,8 @@ pub struct AppState {
     pub floor: Mutex<FloorGate>,
     /// Persisted actor ids (named actors), shared across repos so the floor sees one id space.
     pub actor_ids: Mutex<ActorIds>,
+    /// Agents reported by ingest: reserved names, departures, last activity.
+    pub agents: Agents,
     /// Per-boot ids for anonymous actors (`guest-*`, `voice-*`), never persisted.
     pub ephemeral_ids: Mutex<ActorIds>,
     /// New-actor allocations per source address.
@@ -345,6 +348,7 @@ impl AppState {
             path_map,
             floor: Mutex::new(FloorGate::new(codescape_collab::DEFAULT_HOLD_CAP_MS)),
             actor_ids: Mutex::new(actor_ids),
+            agents: Agents::default(),
             ephemeral_ids: Mutex::new(ActorIds::ephemeral()),
             alloc_limiter: AllocLimiter::hourly(),
             origins,
@@ -402,6 +406,21 @@ impl AppState {
     /// A process-unique connection id.
     pub fn conn_id(&self) -> u64 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Actor id for an ingest agent. Sessions and subagents come and go all
+    /// day, so their ids are per boot, under keys no client's name can reach.
+    pub fn agent_id(&self, label: &str) -> Result<u32, ActorError> {
+        let max_len = self
+            .repos
+            .iter()
+            .map(|r| r.interner_len())
+            .max()
+            .unwrap_or(0);
+        self.ephemeral_ids
+            .lock()
+            .get_or_alloc(&format!("\u{1}agent:{label}"), max_len)
+            .ok_or(ActorError::Exhausted)
     }
 
     /// The id already assigned to `label`, without allocating.

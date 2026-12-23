@@ -70,6 +70,8 @@ async fn health(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> HttpRespon
         "layout_steps": l.steps,
         "energy": l.energy,
         "auth": st.verifier.name(),
+        "agent_feed": st.cfg.ingest_token_file.is_some(),
+        "last_activity_ms": st.agents.last_activity_ms(),
         "dropped_change_batches": repo.changes.dropped(),
         "connections": st.connections(),
         "version": VERSION,

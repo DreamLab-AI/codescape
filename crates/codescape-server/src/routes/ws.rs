@@ -496,6 +496,10 @@ async fn send_event(session: &mut Session, ev: &ServerEvent) -> bool {
     }
 }
 
+/// What a client is told when it asks to be an agent.
+pub const AGENT_REFUSAL: &str =
+    "that name or kind belongs to an agent; agents join only through the activity feed";
+
 /// Allocate (rate-limited per `source`) and register an actor in this repo's registry.
 /// Call only after the WebSocket upgrade, so a refused handshake allocates nothing.
 pub fn register_actor(
@@ -505,6 +509,9 @@ pub fn register_actor(
     kind: ActorKind,
     source: Option<std::net::IpAddr>,
 ) -> Result<u32, String> {
+    if kind == ActorKind::Agent || st.agents.is_agent_name(label) {
+        return Err(AGENT_REFUSAL.into());
+    }
     let id = st.actor_id(label, source).map_err(|e| e.to_string())?;
     if !repo.admit_actor(id, label, kind, now_ms()) {
         return Err("too many active collaborators; try again later".into());
@@ -530,7 +537,25 @@ async fn events_loop(
     // Bind first: a temporary guard would be held across the await.
     let floor = st.floor.lock().state();
     let _ = send_event(&mut session, &ServerEvent::Floor(floor)).await;
+    let feed = st.cfg.ingest_token_file.is_some();
+    let present = |id| st.agents.is_present(id);
+    let roster = ServerEvent::Roster {
+        agents: repo.agent_roster(now_ms(), present),
+        feed,
+        last_activity_ms: st.agents.last_activity_ms(),
+    };
+    let _ = send_event(&mut session, &roster).await;
     let mut label = name;
+    if st.agents.is_agent_name(&label) {
+        let _ = send_event(
+            &mut session,
+            &ServerEvent::Error {
+                message: AGENT_REFUSAL.into(),
+            },
+        )
+        .await;
+        label = st.anon_label("guest");
+    }
     let mut kind = ActorKind::Human;
     let mut actor = match register_actor(&st, &repo, &label, kind, source) {
         Ok(a) => Some(a),
@@ -610,7 +635,7 @@ async fn events_loop(
                                         view.set_focus(Some(id), file_of(&repo, id));
                                         repo.focus_layout(vec![id]);
                                         if let Some(a) = actor {
-                                            repo.record_presence(PresenceEvent { actor: a, actor_label: label, actor_kind: kind.as_str().into(), kind: PresenceKind::Focus, node_ids: vec![id], paths: vec![], text: None, ts_ms: now_ms() });
+                                            repo.record_presence(PresenceEvent { actor: a, actor_label: label, actor_kind: kind.as_str().into(), kind: PresenceKind::Focus, node_ids: vec![id], paths: vec![], text: None, ts_ms: now_ms(), agent: None });
                                         }
                                     }
                                     ServerEvent::Query(r)
@@ -634,6 +659,7 @@ async fn events_loop(
                                     paths: vec![],
                                     text: None,
                                     ts_ms: now_ms(),
+                                    agent: None,
                                 });
                             }
                         }

@@ -113,6 +113,8 @@ pub const EVICT_TO: usize = 768;
 pub const STALE_ACTOR_MS: u64 = 10 * 60 * 1000;
 /// Broadcast channel depth for JSON events.
 const EVENT_CHANNEL: usize = 1024;
+/// Events per agent replayed to a browser on connect (enough for its trail).
+const ROSTER_HISTORY: usize = 12;
 
 /// An immutable published snapshot with lookup tables.
 pub struct Published {
@@ -458,6 +460,47 @@ impl RepoEngine {
             self.append_timeline(&serde_json::json!({ "presence": &ev }));
         }
         self.emit(ServerEvent::Presence(ev));
+    }
+
+    /// Take an agent out of the registry and tell everyone. A repository that
+    /// never had it says nothing.
+    pub fn record_departure(&self, ev: PresenceEvent) {
+        {
+            let mut c = self.collab.lock();
+            if c.registry.remove(ev.actor).is_none() {
+                return;
+            }
+            c.timeline.push_presence(ev.clone());
+        }
+        self.emit(ServerEvent::Presence(ev));
+    }
+
+    /// The recent events of every agent `present` allows, oldest first, so a
+    /// browser that has just connected sees who is here, where and doing what.
+    pub fn agent_roster(&self, now: u64, present: impl Fn(u32) -> bool) -> Vec<PresenceEvent> {
+        let c = self.collab.lock();
+        let mut out = Vec::new();
+        for a in c.registry.actors().filter(|a| {
+            a.kind == ActorKind::Agent
+                && now.saturating_sub(a.last_seen_ms) < STALE_ACTOR_MS
+                && present(a.id)
+        }) {
+            let history = c.registry.recent(a.id, usize::MAX);
+            let mut recent: Vec<PresenceEvent> = history
+                .iter()
+                .take(ROSTER_HISTORY)
+                .map(|&e| e.clone())
+                .collect();
+            // Where it is may be older than its last few events.
+            if recent.iter().all(|e| e.node_ids.is_empty()) {
+                if let Some(&place) = history.iter().find(|e| !e.node_ids.is_empty()) {
+                    recent.push(place.clone());
+                }
+            }
+            out.extend(recent.into_iter().rev());
+        }
+        out.sort_by_key(|e| e.ts_ms);
+        out
     }
 
     fn append_timeline(&self, line: &serde_json::Value) {
@@ -1098,6 +1141,7 @@ mod tests {
             paths: vec![],
             text: None,
             ts_ms: then,
+            agent: None,
         });
         let shown = |at: u64| engine.base_records(at).actors.len();
         assert_eq!(shown(then + STALE_ACTOR_MS - 1), 1);
@@ -1176,6 +1220,7 @@ mod tests {
             paths: vec![],
             text: None,
             ts_ms: ts,
+            agent: None,
         };
         let now = STALE_ACTOR_MS * 10;
         // EVICT_TO active actors plus three stale ones.
