@@ -32,6 +32,8 @@ export class FramePipeline {
   readonly shared: boolean;
   private worker: Worker | null = null;
   private index = new Map<number, number>();
+  /** `index` of the last model adopted (see updateModel). */
+  private adopted: GraphModel['index'] | null = null;
   private pending = 0;
 
   constructor(private readonly onApplied: (r: Applied) => void, private readonly onRejected?: (reason: string, firstByte: number) => void) {
@@ -59,6 +61,8 @@ export class FramePipeline {
    * out of it rather than popping in at the origin.
    */
   setModel(model: GraphModel, radius = 100): void {
+    if (model.index === this.adopted) return; // same nodes in the same places: nothing to carry over
+    this.adopted = model.index;
     const old = this.buffers;
     const oldIndex = this.index;
     const cap = model.n <= old.capacity && old.capacity <= nextCapacity(model.n) * 2 ? old.capacity : nextCapacity(model.n);
