@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `GET /api/health` | engine, repo, revision, counts, file coverage, settled, version |
 //! | `GET /api/graph/snapshot?tier=l0\|l1\|l2&focus_files=1,2` | projected `GraphSnapshot` |
+//! | `GET /api/graph/estate` | repositories, dependencies between them, files that are not the authors' own (ADR-0003) |
 //! | `GET /api/graph/node/{id}` | node, position, heat, neighbours |
 //! | `GET /api/graph/search?q=&limit=` | ranked matches |
 //! | `POST /api/graph/query {text}` | `QueryResult` |
@@ -139,6 +140,27 @@ async fn snapshot(st: web::Data<AppState>, q: web::Query<SnapshotQuery>) -> Http
             .content_type("application/json")
             .body(body),
         Ok(Err(e)) => HttpResponse::InternalServerError().json(json!({"error": e.to_string()})),
+        Err(e) => HttpResponse::InternalServerError().json(json!({"error": e.to_string()})),
+    }
+}
+
+/// `{revision, repositories, links, origins}` ([`codescape_ingest::Estate`]).
+async fn estate(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> HttpResponse {
+    let repo = match repo_or_404(&st, q.repo.as_deref()) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let read = web::block(move || {
+        let ing = repo.ingest.read();
+        (ing.snapshot().revision, ing.estate())
+    });
+    match read.await {
+        Ok((revision, e)) => HttpResponse::Ok().json(json!({
+            "revision": revision,
+            "repositories": e.repositories,
+            "links": e.links,
+            "origins": e.origins,
+        })),
         Err(e) => HttpResponse::InternalServerError().json(json!({"error": e.to_string()})),
     }
 }
@@ -461,6 +483,7 @@ async fn ontology_refs(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> Htt
 pub fn configure(cfg: &mut web::ServiceConfig) {
     cfg.route("/api/health", web::get().to(health))
         .route("/api/graph/snapshot", web::get().to(snapshot))
+        .route("/api/graph/estate", web::get().to(estate))
         .route("/api/graph/node/{id}", web::get().to(node))
         .route("/api/graph/search", web::get().to(search))
         .route("/api/graph/query", web::post().to(query))
