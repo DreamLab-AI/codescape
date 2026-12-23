@@ -222,12 +222,23 @@ export class Session {
         this.pending = [];
         held.forEach((d) => this.onDelta(d));
         if (!this.checkRepo()) this.startPositions();
+        this.loadCoverage(run);
       })
       .catch((err: unknown) => {
         if (run !== this.run) return;
         this.store.dispatch({ type: 'snapshot_error', message: String(err instanceof Error ? err.message : err) });
         this.loadTimer = setTimeout(() => this.fetchSnapshot(), backoffDelay(this.snapshotAttempts++));
       });
+  }
+
+  /** What the graph leaves out. Only a note in the legend, so a failure costs just that. */
+  private loadCoverage(run: number): void {
+    this.api
+      .health()
+      .then((h) => {
+        if (run === this.run) this.store.dispatch({ type: 'coverage', coverage: h.coverage ?? null });
+      })
+      .catch(() => undefined);
   }
 
   /**

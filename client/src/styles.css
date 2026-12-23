@@ -42,6 +42,8 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-inspector { top: 14px; right: 14px; width: 340px; }
 .cs-insp-label { font-weight: 700; font-size: 16px; word-break: break-all; }
 
+.cs-unmapped { margin-top: 6px; overflow-wrap: anywhere; }
+
 .cs-legend { right: 14px; bottom: 120px; width: 300px; max-height: 52vh; overflow: auto; }
 
 .cs-repos { left: 14px; bottom: 120px; width: 260px; max-height: 44vh; overflow: auto; }

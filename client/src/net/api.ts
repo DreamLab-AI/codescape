@@ -9,6 +9,17 @@ export interface Health {
   edges: number;
   settled: boolean;
   version: string;
+  /** Absent on older servers. */
+  coverage?: Coverage;
+}
+
+/** How much of the repository the graph covers, counted when the server opened it. */
+export interface Coverage {
+  indexed: number;
+  /** Files with no extractor; ignored files, prose and images are not counted. */
+  unsupported: number;
+  /** `unsupported` by extension (`.gd`), or by name for files without one. */
+  by_extension: Record<string, number>;
 }
 
 export interface SearchHit {

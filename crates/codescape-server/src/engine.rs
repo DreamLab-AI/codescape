@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use codescape_collab::{ActorKind, ActorRegistry, TimelineLog};
 use codescape_ingest::annotations::AnnotationTable;
-use codescape_ingest::{IngestConfig, Ingestor};
+use codescape_ingest::{Coverage, IngestConfig, Ingestor};
 use codescape_layout::{select_engine, LayoutEngine, LayoutParams, PositionSet};
 use codescape_model::events::{PresenceEvent, ServerEvent};
 use codescape_model::wire::{actor_record, record_for};
@@ -224,6 +224,8 @@ pub struct RepoEngine {
     pub label: String,
     /// Repository root.
     pub root: PathBuf,
+    /// Files the graph holds and leaves out, counted when the repository was opened.
+    pub coverage: Coverage,
     /// Data paths.
     pub data: DataLayout,
     /// The ingestor (graph queries go through it).
@@ -323,6 +325,8 @@ impl RepoEngine {
         tracing::info!(
             repo = %spec.label,
             files = report.files,
+            unmapped = report.coverage.unsupported,
+            unmapped_by_extension = ?report.coverage.by_extension,
             nodes = report.nodes,
             edges = report.edges,
             communities = report.communities,
@@ -362,6 +366,7 @@ impl RepoEngine {
         let engine = Arc::new(Self {
             label: spec.label.clone(),
             root: spec.root.clone(),
+            coverage: report.coverage,
             data,
             ingest: RwLock::new(ingestor),
             published: RwLock::new(Arc::new(Published::new(snapshot, annotations, 0))),

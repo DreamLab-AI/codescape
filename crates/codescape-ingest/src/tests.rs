@@ -533,6 +533,41 @@ fn golden_fixture_maps_structure_and_loads_from_cache() {
     assert!(out.join(".graphicle/.graphicle_build.json").is_file());
 }
 
+/// Files with no extractor are counted by extension; what the graph leaves out on
+/// purpose (ignored, excluded, hidden, prose, images) is not.
+#[test]
+fn coverage_counts_files_that_were_not_mapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    write(&root, "src/lib.rs", "pub fn a() {}\n");
+    write(&root, "xr/player.gd", "extends Node\nfunc go():\n\tpass\n");
+    write(&root, "xr/ui/HUD.GD", "extends Node\n");
+    write(&root, "nix/shell.nix", "{ }\n");
+    write(&root, "README.md", "# hello\n");
+    write(&root, "docs/shot.png", "png");
+    write(&root, "LICENSE-MIT", "Permission is granted\n");
+    write(&root, "gen/made.gd", "extends Node\n");
+    write(&root, "vendor/dep.gd", "extends Node\n");
+    write(&root, ".hidden/x.gd", "extends Node\n");
+    write(&root, "node_modules/p/x.nix", "{ }\n");
+    write(&root, ".gitignore", "gen/\n");
+    let mut cfg = config(&root, &tmp.path().join("out"));
+    cfg.excludes = vec!["vendor/".into()];
+    let expect = |c: &Coverage| {
+        assert_eq!(c.indexed, 1);
+        assert_eq!(
+            c.by_extension,
+            BTreeMap::from([(".gd".to_string(), 2), (".nix".to_string(), 1)])
+        );
+        assert_eq!(c.unsupported, 3);
+    };
+    let (_, report) = Ingestor::open(cfg.clone(), IdInterner::new(1)).unwrap();
+    expect(&report.coverage);
+    let (_, again) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    assert!(again.from_cache);
+    expect(&again.coverage);
+}
+
 #[test]
 fn open_rejects_bad_configuration() {
     let tmp = tempfile::tempdir().unwrap();

@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from 'react';
 import { describeCommand, viewCommandOf } from './commands';
 import { applyDelta, buildModel, type GraphModel } from './graph';
+import type { Coverage } from './net/api';
 import {
   captionOf,
   deltaOf,
@@ -87,6 +88,8 @@ export interface CsState {
   model: GraphModel | null;
   modelVersion: number;
   snapshotError: string | null;
+  /** Files the graph holds and leaves out, once the server has said. */
+  coverage: Coverage | null;
   /** Why live updates are refused (the feed is for another repository), or null. */
   fault: string | null;
   /** Selected wire id (focus), null for none. */
@@ -132,6 +135,7 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
     model: null,
     modelVersion: 0,
     snapshotError: null,
+    coverage: null,
     fault: null,
     selection: null,
     hover: null,
@@ -162,6 +166,7 @@ export type Action =
   | { type: 'snapshot'; snapshot: GraphModel['snapshot'] }
   | { type: 'snapshot_error'; message: string }
   | { type: 'fault'; message: string | null }
+  | { type: 'coverage'; coverage: Coverage | null }
   /** `asked`: the utterance a `query` event answers, when this page knows it. */
   | { type: 'server'; event: ServerEvent; nowMs: number; asked?: string }
   | { type: 'select'; id: number | null; fly?: boolean }
@@ -220,6 +225,8 @@ export function reduce(s: CsState, a: Action): CsState {
       return { ...s, snapshotError: a.message };
     case 'fault':
       return { ...s, fault: a.message };
+    case 'coverage':
+      return { ...s, coverage: a.coverage };
     case 'server': {
       const e = a.event;
       switch (e.type) {

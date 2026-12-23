@@ -1,6 +1,7 @@
 /** Community colours (click to isolate), tier legend/override, language and test filters. */
 import { useMemo } from 'react';
 import { communityCss } from '../graph';
+import type { Coverage } from '../net/api';
 import type { Lang, Tier } from '../protocol';
 import { dispatch, useCs } from '../store';
 
@@ -9,9 +10,31 @@ const LANG_LABEL: Partial<Record<Lang, string>> = {
   cpp: 'C/C++', cuda: 'CUDA', shell: 'Shell', nix: 'Nix', markdown: 'Markdown', other: 'Other',
 };
 
+/** Extensions of code, listed before data files when both are missing. */
+const CODE_EXT = new Set('.rs .ts .tsx .js .jsx .py .go .gd .gdshader .tscn .c .cc .cpp .h .hpp .cu .cuh .sh .bash .fish .zsh .nix .wgsl .glsl .hlsl .java .kt .swift .rb .lua .zig .proto .sql .vue .svelte'.split(' '));
+
+/** `.gd 205, .nix 3, …`: code first, then by count. */
+export function unmappedKinds(c: Coverage): [string, number][] {
+  const code = (e: string) => (CODE_EXT.has(e) ? 0 : 1);
+  return Object.entries(c.by_extension).sort((a, b) => code(a[0]) - code(b[0]) || b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+}
+
+function Unmapped({ coverage }: { coverage: Coverage }) {
+  const kinds = unmappedKinds(coverage);
+  const text = (l: [string, number][]) => l.map(([e, n]) => `${e} ${n.toLocaleString()}`).join(', ');
+  const rest = kinds.length - 5;
+  return (
+    <div className="cs-small cs-unmapped" title={`Codescape has no parser for these, so they are not in the graph.\n${text(kinds)}`}>
+      {coverage.unsupported.toLocaleString()} {coverage.unsupported === 1 ? 'file' : 'files'} not mapped: {text(kinds.slice(0, 5))}
+      {rest > 0 ? ` and ${rest} more ${rest === 1 ? 'kind' : 'kinds'}` : ''}
+    </div>
+  );
+}
+
 export function Legend() {
   const model = useCs((s) => s.model);
   const filter = useCs((s) => s.filter);
+  const coverage = useCs((s) => s.coverage);
   const tierMode = useCs((s) => s.tierMode);
   const current = useCs((s) => s.currentTier);
   const communities = useMemo(() => {
@@ -44,6 +67,7 @@ export function Legend() {
           </button>
         ))}
       </div>
+      {coverage && coverage.unsupported > 0 && <Unmapped coverage={coverage} />}
       <label className="cs-check">
         <input type="checkbox" checked={filter.hideTests} onChange={(e) => dispatch({ type: 'filter', patch: { hideTests: e.target.checked } })} /> hide tests
       </label>

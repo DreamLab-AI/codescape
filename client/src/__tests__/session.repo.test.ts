@@ -12,7 +12,6 @@ describe('scene links (?repo=)', () => {
   it('names the repository in every REST and socket URL', async () => {
     l = live('?repo=b%20c', () => ({}));
     await l.landSnapshot({ ...smallSnapshot(), repo: 'b c' });
-    await l.session.api.health();
     await l.session.api.search('x');
     await l.session.api.query('focus x');
     const urls = [...l.fetched.map((u) => new URL(u, 'http://cs.test:4100')), ...['events', 'positions'].map((k) => new URL(l.sockets(k)[0].url)), new URL(l.session.socketUrl('voice'))];

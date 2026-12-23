@@ -2,7 +2,7 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET /api/health` | engine, repo, revision, counts, settled, version |
+//! | `GET /api/health` | engine, repo, revision, counts, file coverage, settled, version |
 //! | `GET /api/graph/snapshot?tier=l0\|l1\|l2&focus_files=1,2` | projected `GraphSnapshot` |
 //! | `GET /api/graph/node/{id}` | node, position, heat, neighbours |
 //! | `GET /api/graph/search?q=&limit=` | ranked matches |
@@ -65,6 +65,7 @@ async fn health(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> HttpRespon
         "nodes": p.snapshot.nodes.len(),
         "edges": p.snapshot.edges.len(),
         "tiers": p.snapshot.tier_counts(),
+        "coverage": repo.coverage,
         "settled": l.settled,
         "layout_steps": l.steps,
         "energy": l.energy,
