@@ -574,6 +574,9 @@ impl RepoEngine {
             match ing.apply_changed(paths) {
                 Ok(Some(d)) => (d, Arc::new(ing.snapshot().clone())),
                 Ok(None) => {
+                    if ing.links_stale() {
+                        self.analytics_dirty.store(true, Ordering::Relaxed);
+                    }
                     drop(ing);
                     self.refresh_annotations(paths);
                     return None;

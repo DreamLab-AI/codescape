@@ -44,14 +44,19 @@
 mod analytics;
 pub mod annotations;
 mod engine;
+mod estate;
+mod godot;
 mod map;
+mod origin;
+mod packages;
+mod plain;
 mod view;
 mod watch;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,6 +67,8 @@ use codescape_model::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use estate::{Estate, EstateLink, PackageUse};
+pub use origin::Origin;
 pub use watch::{WatchHandle, DEBOUNCE, MAX_BATCH_WAIT};
 
 /// How to ingest one repository.
@@ -112,7 +119,8 @@ impl IngestConfig {
 pub struct Coverage {
     /// Files in the code graph.
     pub indexed: usize,
-    /// Files left out because the engine has no extractor for them. Ignored files,
+    /// Files left out: nothing can parse them and they are not of a kind shown as
+    /// a plain file. Ignored files,
     /// images, recordings and (unless docs are included) prose are not counted.
     pub unsupported: usize,
     /// `unsupported` by lower-cased extension with its dot, or by name for files without one.
@@ -209,8 +217,12 @@ pub struct Ingestor {
     context: engine::ContextCache,
     /// Files live-patched since the last exact rebuild.
     unsettled: BTreeSet<String>,
-    /// Line count per repository-relative file path.
+    /// A manifest changed what may link to what since then.
+    links_stale: bool,
+    /// Line count per repository-relative file path (every indexed file has an entry).
     loc: HashMap<String, u32>,
+    /// Origins of files and the packages around them.
+    tree: estate::Tree,
     snapshot: GraphSnapshot,
     view: view::View,
 }
@@ -298,22 +310,29 @@ impl Ingestor {
             &cfg.excludes,
         )?);
         let files = filter.collect()?;
+        let rels: Vec<String> = files
+            .iter()
+            .filter_map(|f| engine::rel_of(&root, f))
+            .collect();
+        let tree = estate::Tree::read(&root, &rels);
         let mut manifest = engine::Manifest::of(&root, &files, cfg.include_docs, &cfg.excludes)?;
         let (graph, unsupported, from_cache) = match engine::load_cached(&graphicle_out, &manifest)
         {
             Some((graph, unsupported)) => (graph, unsupported, true),
             None => {
-                let (graph, unsupported) =
-                    engine::extract_full(&root, &out, &files, cfg.max_workers)?;
+                let (graph, unsupported) = engine::extract_full(
+                    &root,
+                    &out,
+                    &files,
+                    &filter,
+                    &tree.packages,
+                    cfg.max_workers,
+                )?;
                 manifest.unsupported = unsupported;
                 engine::store_cached(&graphicle_out, &graph, &manifest)?;
                 (graph, unsupported, false)
             }
         };
-        let rels: Vec<String> = files
-            .iter()
-            .filter_map(|f| engine::rel_of(&root, f))
-            .collect();
         let loc = engine::line_counts(&root, rels.iter().map(String::as_str));
         let mut languages: HashMap<Lang, usize> = HashMap::new();
         for r in &rels {
@@ -328,7 +347,9 @@ impl Ingestor {
             graph,
             context: engine::ContextCache::default(),
             unsettled: BTreeSet::new(),
+            links_stale: false,
             loc,
+            tree,
             snapshot: GraphSnapshot::default(),
             view: view::View::default(),
             cfg,
@@ -370,6 +391,21 @@ impl Ingestor {
         &self.snapshot
     }
 
+    /// Repositories, the dependencies between them and the files that are not
+    /// the authors' own work, for the current snapshot.
+    pub fn estate(&self) -> Estate {
+        Estate {
+            repositories: self.tree.packages.members.iter().cloned().collect(),
+            links: self.tree.links(),
+            origins: self
+                .tree
+                .origins
+                .iter()
+                .filter_map(|(rel, &o)| Some((*self.view.files.get(rel.as_str())?, o)))
+                .collect(),
+        }
+    }
+
     /// The id table every snapshot id comes from (the server persists it).
     pub fn interner(&self) -> &IdInterner {
         &self.interner
@@ -398,11 +434,15 @@ impl Ingestor {
     /// Leiden communities (stable-matched against the labels already on
     /// `snapshot`) and normalised betweenness. Returns the retained fraction.
     fn analyse(&self, snapshot: &mut GraphSnapshot) -> Result<f32, IngestError> {
-        let labels: Vec<(u32, u32)> = engine::communities(&self.graph, self.cfg.leiden_resolution)?
-            .into_iter()
-            .filter_map(|(key, label)| self.interner.get(&key).map(|id| (id, label)))
-            .collect();
-        let importance = analytics::betweenness(snapshot, self.cfg.centrality_sample);
+        let own = |rel: &str| self.loc.contains_key(rel) && self.tree.own(rel);
+        let labels: Vec<(u32, u32)> =
+            engine::communities(&self.graph, self.cfg.leiden_resolution, own)?
+                .into_iter()
+                .filter_map(|(key, label)| self.interner.get(&key).map(|id| (id, label)))
+                .collect();
+        let importance = analytics::betweenness(snapshot, self.cfg.centrality_sample, |n| {
+            n.path.as_deref().is_none_or(|p| self.tree.own(p))
+        });
         for (n, v) in snapshot.nodes.iter_mut().zip(importance) {
             n.importance = v;
         }
@@ -470,12 +510,36 @@ impl Ingestor {
         if changed.is_empty() {
             return Ok(None);
         }
+        // A manifest among the changes decides which links are allowed.
+        let manifest_changed = changed.iter().any(|p| {
+            p.file_name()
+                .is_some_and(|n| packages::is_manifest(&n.to_string_lossy()))
+        });
+        let rels = |me: &Self| -> Vec<String> {
+            let mut all: BTreeSet<String> = me.loc.keys().cloned().collect();
+            for p in &changed {
+                if let Some(rel) = engine::rel_of(&me.root, p) {
+                    if p.is_file() {
+                        all.insert(rel);
+                    } else {
+                        all.remove(&rel);
+                    }
+                }
+            }
+            all.into_iter().collect()
+        };
+        if manifest_changed {
+            let tree = estate::Tree::read(&self.root, &rels(self));
+            self.links_stale |= tree.packages != self.tree.packages;
+            self.tree = tree;
+        } else {
+            self.tree.rejudge(&self.root, &changed);
+        }
         let Some(touched) = engine::patch(
             &mut self.graph,
             &mut self.context,
-            &self.root,
-            &self.out,
             &self.filter,
+            &self.tree.packages,
             &changed,
             self.cfg.max_workers,
         )?
@@ -500,7 +564,18 @@ impl Ingestor {
             &self.loc,
         )?;
         let mut next = assembly.snapshot;
-        let mut new_ids: Vec<u32> = assembly.fresh.into_iter().collect();
+        // Files that are not the repository's own stay outside every community.
+        let foreign: HashSet<u32> = next
+            .nodes
+            .iter()
+            .filter(|n| n.path.as_deref().is_none_or(|p| !self.tree.own(p)))
+            .map(|n| n.id)
+            .collect();
+        let mut new_ids: Vec<u32> = assembly
+            .fresh
+            .into_iter()
+            .filter(|id| !foreign.contains(id))
+            .collect();
         new_ids.sort_unstable();
         analytics::fill_new(&mut next, &new_ids);
         analytics::derive_aggregates(&mut next);
@@ -512,6 +587,13 @@ impl Ingestor {
             d.changed_paths = touched.into_iter().collect();
             d
         }))
+    }
+
+    /// Whether a manifest edit changed which links are allowed. Only
+    /// [`Ingestor::recompute_analytics`] applies that to files nobody edited, so
+    /// it is due even when [`Ingestor::apply_changed`] found nothing to report.
+    pub fn links_stale(&self) -> bool {
+        self.links_stale
     }
 
     /// Whether a path currently has a file node (lets a now-ignored file be removed).
@@ -563,22 +645,30 @@ impl Ingestor {
     /// every node again (carrying communities and importance by id).
     fn settle(&mut self) -> Result<GraphSnapshot, IngestError> {
         let files = self.filter.collect()?;
+        let rels: Vec<String> = files
+            .iter()
+            .filter_map(|f| engine::rel_of(&self.root, f))
+            .collect();
+        self.tree = estate::Tree::read(&self.root, &rels);
         let mut manifest = engine::Manifest::of(
             &self.root,
             &files,
             self.cfg.include_docs,
             &self.cfg.excludes,
         )?;
-        let (graph, unsupported) =
-            engine::extract_full(&self.root, &self.out, &files, self.cfg.max_workers)?;
+        let (graph, unsupported) = engine::extract_full(
+            &self.root,
+            &self.out,
+            &files,
+            &self.filter,
+            &self.tree.packages,
+            self.cfg.max_workers,
+        )?;
         manifest.unsupported = unsupported;
         engine::store_cached(&graphicle_out_dir(&self.out), &graph, &manifest)?;
-        let rels: Vec<String> = files
-            .iter()
-            .filter_map(|f| engine::rel_of(&self.root, f))
-            .collect();
         self.loc = engine::line_counts(&self.root, rels.iter().map(String::as_str));
         self.graph = graph;
+        self.links_stale = false;
         self.context.invalidate();
         self.context.ensure(&self.graph);
         // Every path counts as touched, so every node is mapped from the new graph.

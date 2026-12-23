@@ -1,0 +1,364 @@
+//! What depends on what, from the manifests.
+//!
+//! graphicle resolves `use worker::…` or a type called `Value` by name across
+//! everything it was given. In a scene of several repositories that joined
+//! files that have nothing to do with one another: on the nine-repository
+//! estate every one of the links between repositories was such a guess. The
+//! manifests know. A package here is a `Cargo.toml` with a `[package]` or a
+//! named `package.json`; a dependency is one that names another package of the
+//! same tree, by path or by name (so a crate taken from crates.io whose source
+//! is mapped counts).
+//!
+//! [`Packages::allows`] then judges the engine's links: between repositories,
+//! and between Rust crates, a link needs a dependency that leads there.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+/// Largest manifest read.
+const MAX_BYTES: u64 = 2_000_000;
+
+/// Where a package comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Ecosystem {
+    /// `Cargo.toml`.
+    Cargo,
+    /// `package.json`.
+    Npm,
+}
+
+/// A package whose source is in the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Package {
+    /// Name in its manifest.
+    pub(crate) name: String,
+    /// Directory of the manifest, relative to the root (`""` for the root itself).
+    pub(crate) dir: String,
+    /// Which manifest it has.
+    pub(crate) ecosystem: Ecosystem,
+    /// A copy of another project's package.
+    pub(crate) foreign: bool,
+}
+
+/// The packages of a tree and the dependencies between them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Packages {
+    /// Top-level directories that are repositories of their own (none in a scene
+    /// of one repository).
+    pub(crate) members: BTreeSet<String>,
+    /// Packages, by directory.
+    pub(crate) packages: Vec<Package>,
+    /// `(dependent, dependency)` as indices into `packages`.
+    pub(crate) dependencies: Vec<(usize, usize)>,
+    by_dir: HashMap<(Ecosystem, String), usize>,
+    /// Everything each package can reach through its dependencies.
+    reach: Vec<HashSet<usize>>,
+}
+
+struct Wanted {
+    name: String,
+    /// Directory given by `path`, relative to the root.
+    dir: Option<String>,
+}
+
+fn lexical(path: &Path) -> String {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(p) => out.push(p),
+            _ => {}
+        }
+    }
+    out.to_string_lossy().replace('\\', "/")
+}
+
+pub(crate) fn top(path: &str) -> &str {
+    path.split('/').next().unwrap_or("")
+}
+
+/// Whether a file name is a manifest this module reads.
+pub(crate) fn is_manifest(name: &str) -> bool {
+    matches!(name, "Cargo.toml" | "package.json")
+}
+
+impl Packages {
+    /// Read `manifests` (paths under `root`). `members` are the top-level
+    /// directories that are repositories; `foreign` says a path is a vendored copy.
+    pub(crate) fn read(
+        root: &Path,
+        manifests: &[String],
+        members: BTreeSet<String>,
+        foreign: impl Fn(&str) -> bool,
+    ) -> Self {
+        let mut packages = Vec::new();
+        let mut wanted: Vec<Vec<Wanted>> = Vec::new();
+        // `alias = { package = "real" }` may sit in the workspace manifest above.
+        let mut aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut manifests = manifests.to_vec();
+        manifests.sort();
+        for rel in &manifests {
+            let path = root.join(rel);
+            if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_BYTES) {
+                continue;
+            }
+            let dir = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+            let cargo = rel.ends_with(".toml");
+            let found = if cargo {
+                cargo_manifest(&path, &dir, &mut aliases)
+            } else {
+                npm_manifest(&path)
+            };
+            if let Some((name, deps)) = found {
+                let ecosystem = if cargo {
+                    Ecosystem::Cargo
+                } else {
+                    Ecosystem::Npm
+                };
+                let foreign = foreign(&dir);
+                packages.push(Package {
+                    name,
+                    dir,
+                    ecosystem,
+                    foreign,
+                });
+                wanted.push(deps);
+            }
+        }
+        let by_dir: HashMap<(Ecosystem, String), usize> = packages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| ((p.ecosystem, p.dir.clone()), i))
+            .collect();
+        let mut by_name: HashMap<(Ecosystem, &str), Vec<usize>> = HashMap::new();
+        for (i, p) in packages.iter().enumerate() {
+            by_name.entry((p.ecosystem, &p.name)).or_default().push(i);
+        }
+        let member = |dir: &str| members.get(top(dir));
+        let mut dependencies = BTreeSet::new();
+        for (i, deps) in wanted.iter().enumerate() {
+            let me = &packages[i];
+            for d in deps {
+                let by_path = d
+                    .dir
+                    .as_ref()
+                    .and_then(|p| by_dir.get(&(me.ecosystem, p.clone())));
+                let real = above(&me.dir)
+                    .find_map(|dir| aliases.get(dir)?.get(&d.name))
+                    .unwrap_or(&d.name);
+                let named = || {
+                    let all = by_name.get(&(me.ecosystem, real.as_str()))?;
+                    let near = all
+                        .iter()
+                        .find(|&&k| member(&packages[k].dir) == member(&me.dir));
+                    // A copy in someone else's vendor folder is not what was asked for.
+                    near.or_else(|| all.iter().find(|&&k| !packages[k].foreign))
+                };
+                if let Some(&k) = by_path.or_else(named) {
+                    if k != i {
+                        dependencies.insert((i, k));
+                    }
+                }
+            }
+        }
+        let dependencies: Vec<(usize, usize)> = dependencies.into_iter().collect();
+        let reach = closure(packages.len(), &dependencies);
+        Self {
+            members,
+            packages,
+            dependencies,
+            by_dir,
+            reach,
+        }
+    }
+
+    /// The package a file belongs to: the nearest manifest above it.
+    fn package_of(&self, ecosystem: Ecosystem, rel: &str) -> Option<usize> {
+        let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        above(dir).find_map(|d| self.by_dir.get(&(ecosystem, d.to_string())).copied())
+    }
+
+    /// Whether code in `from` can name something in `to`.
+    pub(crate) fn allows(&self, from: &str, to: &str) -> bool {
+        let rust = from.ends_with(".rs") && to.ends_with(".rs");
+        let ecosystem = if rust {
+            Ecosystem::Cargo
+        } else {
+            Ecosystem::Npm
+        };
+        let member = |p: &str| self.members.get(top(p));
+        let apart = member(from) != member(to);
+        if !apart && !rust {
+            return true;
+        }
+        match (
+            self.package_of(ecosystem, from),
+            self.package_of(ecosystem, to),
+        ) {
+            (Some(a), Some(b)) => a == b || self.reach[a].contains(&b),
+            _ => !apart,
+        }
+    }
+}
+
+/// `dir` and every directory above it, ending with the root (`""`).
+fn above(dir: &str) -> impl Iterator<Item = &str> {
+    let mut next = Some(dir);
+    std::iter::from_fn(move || {
+        let d = next?;
+        next = match d.rsplit_once('/') {
+            Some((up, _)) => Some(up),
+            None if d.is_empty() => None,
+            None => Some(""),
+        };
+        Some(d)
+    })
+}
+
+fn closure(n: usize, edges: &[(usize, usize)]) -> Vec<HashSet<usize>> {
+    let mut out = vec![Vec::new(); n];
+    for &(a, b) in edges {
+        out[a].push(b);
+    }
+    (0..n)
+        .map(|start| {
+            let mut seen = HashSet::new();
+            let mut stack = out[start].clone();
+            while let Some(k) = stack.pop() {
+                if seen.insert(k) {
+                    stack.extend(&out[k]);
+                }
+            }
+            seen
+        })
+        .collect()
+}
+
+fn cargo_manifest(
+    path: &Path,
+    dir: &str,
+    aliases: &mut HashMap<String, HashMap<String, String>>,
+) -> Option<(String, Vec<Wanted>)> {
+    let doc = graphicle::cargo_introspect::load_toml(path).ok()?;
+    let tables = ["dependencies", "dev-dependencies", "build-dependencies"];
+    if let Some(t) = doc
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(|d| d.as_table())
+    {
+        let renamed = t
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.get("package")?.as_str()?.to_string())));
+        aliases.insert(dir.to_string(), renamed.collect());
+    }
+    let name = doc.get("package")?.get("name")?.as_str()?.to_string();
+    let mut deps = Vec::new();
+    let targets = doc.get("target").and_then(|t| t.as_table());
+    let places =
+        std::iter::once(&doc).chain(targets.into_iter().flat_map(|t| t.iter().map(|(_, v)| v)));
+    for place in places {
+        for t in tables {
+            for (k, v) in place
+                .get(t)
+                .and_then(|d| d.as_table())
+                .into_iter()
+                .flatten()
+            {
+                let real = v.get("package").and_then(|p| p.as_str()).unwrap_or(k);
+                let at = v.get("path").and_then(|p| p.as_str());
+                deps.push(Wanted {
+                    name: real.to_string(),
+                    dir: at.map(|p| lexical(&Path::new(dir).join(p))),
+                });
+            }
+        }
+    }
+    Some((name, deps))
+}
+
+fn npm_manifest(path: &Path) -> Option<(String, Vec<Wanted>)> {
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let name = doc
+        .get("name")?
+        .as_str()
+        .filter(|n| !n.is_empty())?
+        .to_string();
+    let mut names = BTreeMap::new();
+    for t in [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ] {
+        for (k, _) in doc.get(t).and_then(|d| d.as_object()).into_iter().flatten() {
+            names.insert(k.clone(), ());
+        }
+    }
+    let deps = names
+        .into_keys()
+        .map(|name| Wanted { name, dir: None })
+        .collect();
+    Some((name, deps))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
+        let tmp = tempfile::tempdir().unwrap();
+        for (p, t) in files {
+            std::fs::create_dir_all(tmp.path().join(p).parent().unwrap()).unwrap();
+            std::fs::write(tmp.path().join(p), t).unwrap();
+        }
+        (tmp, files.iter().map(|(p, _)| p.to_string()).collect())
+    }
+
+    #[test]
+    fn dependencies_come_from_manifests_and_bound_the_links() {
+        let (tmp, files) = tree(&[
+            ("app/Cargo.toml", "[workspace]\nmembers=['core']\n[workspace.dependencies]\nw = { package = 'wire', version = '1' }\n[package]\nname='app'\n[dependencies]\napp-core = { path = 'core' }\n"),
+            ("app/core/Cargo.toml", "[package]\nname='app-core'\n[target.'cfg(unix)'.dependencies]\nw.workspace = true\nserde='1'\n"),
+            ("app/tool/Cargo.toml", "[package]\nname='tool'\n"),
+            ("lib/wire/Cargo.toml", "[package]\nname='wire'\n"),
+            ("lib/vendor/serde/Cargo.toml", "[package]\nname='serde'\n"),
+            ("site/package.json", "{\"name\":\"site\",\"dependencies\":{\"ui\":\"^1\",\"react\":\"19\"}}"),
+            ("lib/ui/package.json", "{\"name\":\"ui\"}"),
+            ("lib/broken/package.json", "{"),
+        ]);
+        let members = ["app", "lib", "site"].map(String::from).into();
+        let p = Packages::read(tmp.path(), &files, members, |d| d.contains("vendor"));
+        let named: BTreeSet<(&str, &str)> = p
+            .dependencies
+            .iter()
+            .map(|&(a, b)| (p.packages[a].name.as_str(), p.packages[b].name.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            BTreeSet::from([("app", "app-core"), ("app-core", "wire"), ("site", "ui")]),
+            "an alias is followed, a vendored serde is not what app-core asked for"
+        );
+        assert!(p.allows("app/core/src/a.rs", "lib/wire/src/lib.rs"));
+        assert!(
+            p.allows("app/src/main.rs", "lib/wire/src/lib.rs"),
+            "through app-core"
+        );
+        assert!(
+            !p.allows("lib/wire/src/lib.rs", "app/core/src/a.rs"),
+            "not backwards"
+        );
+        assert!(
+            !p.allows("app/tool/src/a.rs", "app/core/src/a.rs"),
+            "crates of one repository too"
+        );
+        assert!(p.allows("app/core/src/a.rs", "app/core/tests/b.rs"));
+        assert!(p.allows("site/src/a.ts", "lib/ui/index.ts"));
+        assert!(!p.allows("site/src/a.ts", "app/web/b.ts"));
+        assert!(
+            p.allows("app/web/a.ts", "app/other/b.ts"),
+            "one repository, no crates: left alone"
+        );
+    }
+}

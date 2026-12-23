@@ -136,9 +136,14 @@ pub(crate) fn map_nodes(
         let key = node_key(&n.id);
         let id = interner.intern(&key)?;
         let source = attr_str(a, "source_file");
-        let path: Option<Arc<str>> = (!source.is_empty()).then(|| Arc::from(source));
+        // graphicle gives an imported package its name as `source_file` (`axios`,
+        // `node:fs`). Only an indexed file is a place in the repository.
+        let path: Option<Arc<str>> = loc.contains_key(source).then(|| Arc::from(source));
         let lang = path.as_deref().map_or(Lang::Other, Lang::from_path);
-        let kind = kind_of(graph, i, lang);
+        let kind = match path {
+            Some(_) => kind_of(graph, i, lang),
+            None => NodeKind::External,
+        };
         let raw_label = attr_str(a, "label");
         let label: Arc<str> = Arc::from(if kind == NodeKind::File {
             raw_label

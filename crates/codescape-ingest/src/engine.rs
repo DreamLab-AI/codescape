@@ -18,7 +18,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::IngestError;
+use crate::packages::Packages;
+use crate::{godot, plain, IngestError};
 
 /// The resident graphicle graph type.
 pub(crate) type Graph = graphicle::graph::Graph;
@@ -34,7 +35,8 @@ const GRAPH_FILE: &str = "graph.json";
 /// File name of the manifest that decides whether `graph.json` is current.
 const MANIFEST_FILE: &str = "codescape-manifest.json";
 /// Bumped whenever the cached graph's shape or the manifest changes meaning.
-const CACHE_FORMAT: u32 = 1;
+/// 2: files without an extractor are nodes, and unsupported links are gone.
+const CACHE_FORMAT: u32 = 2;
 
 /// Relations whose records travel as resolution context into a live patch;
 /// the same set graphicle's own live path passes (`serve_live::context_where`).
@@ -266,7 +268,14 @@ impl PathFilter {
     }
 
     /// Whether graphicle has an extractor for `path` and it is code (or docs are on).
+    ///
+    /// graphicle's corpus walk never collects `Cargo.toml` and the like although it
+    /// has an extractor for them, so they are [`Self::plain`] files here, on a
+    /// live edit as well as on a cold read.
     pub(crate) fn supported(&self, path: &Path) -> bool {
+        if plain::is_manifest_outside_the_walk(path) {
+            return false;
+        }
         if graphicle::extract::get_extractor(path).is_none() {
             return false;
         }
@@ -275,6 +284,22 @@ impl PathFilter {
                 graphicle::detect::classify_file(path),
                 Some(graphicle::detect::FileType::Code)
             )
+    }
+
+    /// Whether `path` is mapped as a file although graphicle cannot parse it
+    /// ([`plain::is_plain_source`]). What graphicle calls prose or sensitive stays
+    /// out, and a link is not followed: it may lead outside the repository.
+    pub(crate) fn plain(&self, path: &Path) -> bool {
+        use graphicle::detect::FileType;
+        path.strip_prefix(&self.root)
+            .is_ok_and(plain::is_plain_source)
+            && !self.supported(path)
+            && matches!(
+                graphicle::detect::classify_file(path),
+                None | Some(FileType::Code)
+            )
+            && !graphicle::detect::is_sensitive(path)
+            && !path.is_symlink()
     }
 
     /// Whether an absolute path under the root is part of the code graph.
@@ -289,7 +314,7 @@ impl PathFilter {
         if rel.as_os_str().is_empty() || !visible(rel) {
             return false;
         }
-        if path.is_dir() || !self.supported(path) {
+        if path.is_dir() || !(self.supported(path) || self.plain(path)) {
             return false;
         }
         !self.ignored(path)
@@ -329,7 +354,8 @@ impl PathFilter {
         path.is_dir() && !self.ignored(path)
     }
 
-    /// Every file of the code graph: graphicle's corpus walk, then [`Self::admits`].
+    /// Every file of the code graph: graphicle's corpus walk and the files it has
+    /// no extractor for, then [`Self::admits`].
     pub(crate) fn collect(&self) -> Result<Vec<PathBuf>, IngestError> {
         self.collect_under(&self.root)
     }
@@ -338,7 +364,43 @@ impl PathFilter {
     pub(crate) fn collect_under(&self, dir: &Path) -> Result<Vec<PathBuf>, IngestError> {
         let files =
             graphicle::extract::collect_files(dir, false, Some(&self.root)).map_err(engine_err)?;
-        Ok(files.into_iter().filter(|p| self.admits(p)).collect())
+        let mut out: Vec<PathBuf> = files.into_iter().filter(|p| self.admits(p)).collect();
+        self.walk(dir, |path| {
+            // Scripts known only by their `#!` line: the corpus walk goes by extension.
+            let script = path.extension().is_none()
+                && !path
+                    .strip_prefix(&self.root)
+                    .is_ok_and(plain::has_private_name)
+                && self.supported(&path);
+            if (script || self.plain(&path)) && !self.ignored(&path) {
+                out.push(path);
+            }
+        });
+        Ok(out)
+    }
+
+    /// Call `f` with every visible file below `dir`, ignored files included.
+    /// Links are not followed, as the corpus walk does not.
+    fn walk(&self, dir: &Path, mut f: impl FnMut(PathBuf)) {
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    if self.admits_dir(&path) {
+                        dirs.push(path);
+                    }
+                } else if kind.is_file() && path.strip_prefix(&self.root).is_ok_and(visible) {
+                    f(path);
+                }
+            }
+        }
     }
 
     /// Count the visible, non-ignored files the graph leaves out, by extension: source
@@ -348,39 +410,21 @@ impl PathFilter {
     pub(crate) fn unmapped(&self) -> BTreeMap<String, usize> {
         use graphicle::detect::FileType;
         let mut out = BTreeMap::new();
-        let mut dirs = vec![self.root.clone()];
-        while let Some(dir) = dirs.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                // Not following links, as the corpus walk does not.
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
-                if kind.is_dir() {
-                    if self.admits_dir(&path) {
-                        dirs.push(path);
-                    }
-                    continue;
-                }
-                if !kind.is_file()
-                    || !path.strip_prefix(&self.root).is_ok_and(visible)
-                    || self.supported(&path)
-                    || is_licence(&path)
-                    || self.ignored(&path)
-                {
-                    continue;
-                }
-                match graphicle::detect::classify_file(&path) {
-                    None | Some(FileType::Code) => {}
-                    Some(FileType::Document) if self.include_docs => {}
-                    Some(_) => continue,
-                }
-                *out.entry(extension(&path)).or_default() += 1;
+        self.walk(&self.root, |path| {
+            if self.supported(&path)
+                || is_licence(&path)
+                || self.plain(&path)
+                || self.ignored(&path)
+            {
+                return;
             }
-        }
+            match graphicle::detect::classify_file(&path) {
+                None | Some(FileType::Code) => {}
+                Some(FileType::Document) if self.include_docs => {}
+                Some(_) => return,
+            }
+            *out.entry(extension(&path)).or_default() += 1;
+        });
         out
     }
 }
@@ -510,14 +554,20 @@ pub(crate) fn store_cached(
     )
 }
 
-/// Cold extraction of `files` into a directed graphicle graph.
+/// Cold extraction of `files` into a directed graphicle graph: graphicle's
+/// extraction less the links `packages` rules out, plus the records of the
+/// `plain` files it cannot read ([`godot::records`]).
 /// Returns the graph and the number of inputs graphicle had no extractor for.
 pub(crate) fn extract_full(
     root: &Path,
     out: &Path,
     files: &[PathBuf],
+    filter: &PathFilter,
+    packages: &Packages,
     max_workers: Option<usize>,
 ) -> Result<(Graph, usize), IngestError> {
+    let (plain, files): (Vec<PathBuf>, Vec<PathBuf>) =
+        files.iter().cloned().partition(|f| filter.plain(f));
     let _run = ENGINE_LOCK.lock();
     let options = graphicle::extract::ExtractOptions {
         root: Some(root.to_path_buf()),
@@ -526,15 +576,55 @@ pub(crate) fn extract_full(
         ..Default::default()
     };
     let (mut extraction, report) =
-        graphicle::extract::extract_with_report(files, &options).map_err(engine_err)?;
-    let graph = graphicle::build::build_from_json(
+        graphicle::extract::extract_with_report(&files, &options).map_err(engine_err)?;
+    let mut graph = graphicle::build::build_from_json(
         &mut extraction,
         true,
         Some(root),
         &mut graphicle::build::Diagnostics::default(),
     )
     .map_err(engine_err)?;
+    let guesses: Vec<(Value, Value, Option<Value>)> = graph
+        .iter_edges()
+        .filter(|&(u, v, _)| !linkable(&graph, u, v, packages))
+        .map(|(u, v, _)| {
+            (
+                graph.nodes()[u].id.clone(),
+                graph.nodes()[v].id.clone(),
+                None,
+            )
+        })
+        .collect();
+    graph.remove_edges_from(&guesses);
+    tracing::debug!(dropped = guesses.len(), "links no manifest supports");
+    add_plain(&mut graph, root, &plain)?;
     Ok((graph, report.unsupported))
+}
+
+/// Whether the manifests support a link between the files of nodes `u` and `v`.
+fn linkable(g: &Graph, u: usize, v: usize, packages: &Packages) -> bool {
+    let file = |i: usize| attr_str(&g.nodes()[i].attributes, "source_file");
+    let (from, to) = (file(u), file(v));
+    from == to || from.is_empty() || to.is_empty() || packages.allows(from, to)
+}
+
+/// Add the records of `plain` files (absolute, under `root`) to `graph`.
+fn add_plain(graph: &mut Graph, root: &Path, plain: &[PathBuf]) -> Result<(), IngestError> {
+    if plain.is_empty() {
+        return Ok(());
+    }
+    let mut rels: Vec<String> = plain.iter().filter_map(|p| rel_of(root, p)).collect();
+    rels.sort_unstable();
+    let records = godot::records(root, &rels, graph);
+    for (id, attributes) in records.nodes {
+        graph.add_node(id, attributes).map_err(engine_err)?;
+    }
+    for (from, to, attributes) in records.edges {
+        graph
+            .add_edge(from, to, None, attributes)
+            .map_err(engine_err)?;
+    }
+    Ok(())
 }
 
 /// The resolution-context records of every AST-tier record whose file
@@ -549,6 +639,7 @@ fn context_where(g: &Graph, keep: impl Fn(&str) -> bool) -> (Vec<Value>, Vec<Val
         if node.id.as_str().is_none_or(str::is_empty)
             || !live(attr_str(a, "source_file"))
             || !ast_tier(a)
+            || a.contains_key(godot::MARK)
         {
             continue;
         }
@@ -585,6 +676,7 @@ fn context_where(g: &Graph, keep: impl Fn(&str) -> bool) -> (Vec<Value>, Vec<Val
         if !CONTEXT_RELATIONS.contains(&relation)
             || !live(attr_str(a, "source_file"))
             || !ast_tier(a)
+            || a.contains_key(godot::MARK)
         {
             continue;
         }
@@ -683,20 +775,23 @@ fn adjacent_files(g: &Graph, touched: &BTreeSet<String>) -> HashSet<String> {
 pub(crate) fn patch(
     graph: &mut Graph,
     context: &mut ContextCache,
-    root: &Path,
-    out: &Path,
     filter: &PathFilter,
+    packages: &Packages,
     changed: &BTreeSet<PathBuf>,
     max_workers: Option<usize>,
 ) -> Result<Option<BTreeSet<String>>, IngestError> {
+    let (root, out) = (filter.root.as_path(), filter.out.as_path());
     let mut touched = BTreeSet::new();
     let mut targets = Vec::new();
+    let mut plain = Vec::new();
     for path in changed {
         let Some(rel) = rel_of(root, path) else {
             continue;
         };
         if path.is_file() && filter.supported(path) {
             targets.push(path.clone());
+        } else if path.is_file() && filter.plain(path) {
+            plain.push(path.clone());
         }
         touched.insert(rel);
     }
@@ -709,7 +804,7 @@ pub(crate) fn patch(
         .filter(|(_, n)| source_touched(&n.attributes) && ast_tier(&n.attributes))
         .map(|(i, _)| i)
         .collect();
-    if removed.is_empty() && targets.is_empty() {
+    if removed.is_empty() && targets.is_empty() && plain.is_empty() {
         return Ok(None);
     }
     context.ensure(graph);
@@ -782,14 +877,21 @@ pub(crate) fn patch(
             Ok(())
         };
     for (u, v, e) in fresh.iter_edges() {
+        if !linkable(&fresh, u, v, packages) {
+            continue;
+        }
         add(
             fresh.nodes()[u].id.clone(),
             fresh.nodes()[v].id.clone(),
             e.attributes.clone(),
         )?;
     }
+    // Before the kept links: those may end at a node that comes back here.
+    add_plain(graph, root, &plain)?;
     for (u, v, attrs) in kept {
-        add(u, v, attrs)?;
+        if graph.node_index(&u).is_some() && graph.node_index(&v).is_some() {
+            graph.add_edge(u, v, None, attrs).map_err(engine_err)?;
+        }
     }
     // Follow the graph: unchanged files' edges into nodes that are gone go,
     // the re-extracted files' records come in.
@@ -808,12 +910,22 @@ pub(crate) fn patch(
 
 /// Leiden communities of the graph as `(node key, label ≥ 1)`. graphicle's
 /// community ids start at 0, which the model reserves for "unassigned".
+///
+/// Only files `own` accepts are partitioned: a minified library is denser than
+/// anything written by hand and would lead every list. Packages from outside
+/// have no file and are left out too, or everything that uses `serde` would
+/// be drawn together by it.
 pub(crate) fn communities(
     graph: &Graph,
     resolution: f64,
+    own: impl Fn(&str) -> bool,
 ) -> Result<Vec<(String, u32)>, IngestError> {
+    let keep: Vec<usize> = (0..graph.node_count())
+        .filter(|&i| own(attr_str(&graph.nodes()[i].attributes, "source_file")))
+        .collect();
+    let graph = graph.induced_subgraph(&keep).map_err(engine_err)?;
     let comms =
-        graphicle::cluster::cluster(graph, resolution, None, "leiden").map_err(engine_err)?;
+        graphicle::cluster::cluster(&graph, resolution, None, "leiden").map_err(engine_err)?;
     let mut out = Vec::with_capacity(graph.node_count());
     for (cid, members) in comms {
         let label = u32::try_from(cid.max(0)).unwrap_or(u32::MAX - 1) + 1;

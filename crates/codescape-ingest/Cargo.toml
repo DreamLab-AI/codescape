@@ -13,6 +13,7 @@ publish.workspace = true
 codescape-model = { workspace = true }
 graphicle = { workspace = true }
 tree-sitter = { workspace = true }
+tree-sitter-gdscript = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

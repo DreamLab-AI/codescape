@@ -23,11 +23,13 @@ const ALLOWED: &[&str] = &[
     "build::is_ast_tier",
     "build::is_file_node_label",
     "cache::grammar_fingerprint",
+    "cargo_introspect::load_toml",
     "cluster::cluster",
     "detect::EncodingWarnings",
     "detect::FileType",
     "detect::IgnoreState",
     "detect::classify_file",
+    "detect::is_sensitive",
     "extract::ExtractOptions",
     "extract::collect_files",
     "extract::extract",
@@ -542,7 +544,11 @@ fn coverage_counts_files_that_were_not_mapped() {
     write(&root, "src/lib.rs", "pub fn a() {}\n");
     write(&root, "xr/player.gd", "extends Node\nfunc go():\n\tpass\n");
     write(&root, "xr/ui/HUD.GD", "extends Node\n");
+    write(&root, "bin/run", "#!/bin/bash\nstart() { echo; }\nstart\n");
+    write(&root, "bin/secret-run", "#!/bin/bash\necho\n");
     write(&root, "nix/shell.nix", "{ }\n");
+    write(&root, "xr/player.gd.uid", "uid://x\n");
+    write(&root, "data/a.csv", "1,2\n");
     write(&root, "README.md", "# hello\n");
     write(&root, "docs/shot.png", "png");
     write(&root, "LICENSE-MIT", "Permission is granted\n");
@@ -554,18 +560,238 @@ fn coverage_counts_files_that_were_not_mapped() {
     let mut cfg = config(&root, &tmp.path().join("out"));
     cfg.excludes = vec!["vendor/".into()];
     let expect = |c: &Coverage| {
-        assert_eq!(c.indexed, 1);
+        assert_eq!(c.indexed, 5);
         assert_eq!(
             c.by_extension,
-            BTreeMap::from([(".gd".to_string(), 2), (".nix".to_string(), 1)])
+            BTreeMap::from([(".csv".to_string(), 1), (".uid".to_string(), 1)])
         );
-        assert_eq!(c.unsupported, 3);
+        assert_eq!(c.unsupported, 2);
     };
     let (_, report) = Ingestor::open(cfg.clone(), IdInterner::new(1)).unwrap();
     expect(&report.coverage);
     let (_, again) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
     assert!(again.from_cache);
     expect(&again.coverage);
+}
+
+/// The endpoints and relation of every link between two top-level directories.
+fn crossings(ing: &Ingestor) -> BTreeSet<(String, String)> {
+    let s = ing.snapshot();
+    let idx = s.index();
+    let path = |id: u32| s.nodes[idx[&id]].path.clone();
+    s.edges
+        .iter()
+        .filter_map(|e| Some((path(e.source)?.to_string(), path(e.target)?.to_string())))
+        .filter(|(a, b)| a.split('/').next() != b.split('/').next())
+        .collect()
+}
+
+#[test]
+fn an_estate_links_repositories_by_their_manifests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("estate");
+    for repo in ["app", "wire", "other"] {
+        std::fs::create_dir_all(root.join(repo).join(".git")).unwrap();
+    }
+    write(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname='app'\n[dependencies]\nwire='1'\n",
+    );
+    write(
+        &root,
+        "app/src/main.rs",
+        "use wire::Frame;\nuse worker::spawn;\nfn main() { let f = Frame::new(); spawn(); }\n",
+    );
+    write(&root, "wire/Cargo.toml", "[package]\nname='wire'\n");
+    write(
+        &root,
+        "wire/src/lib.rs",
+        "pub struct Frame;\nimpl Frame { pub fn new() -> Self { Frame } }\n",
+    );
+    write(&root, "other/Cargo.toml", "[package]\nname='other'\n");
+    write(&root, "other/src/worker.rs", "pub fn spawn() {}\n");
+    write(&root, "other/src/lib.rs", "pub mod worker;\n");
+    write(
+        &root,
+        "other/web/a.ts",
+        "import axios from 'axios';\nimport fs from 'node:fs';\nexport const a = axios;\n",
+    );
+    let cfg = config(&root, &tmp.path().join("out"));
+    let (mut ing, _) = Ingestor::open(cfg.clone(), IdInterner::new(1)).unwrap();
+    let estate = ing.estate();
+    assert_eq!(estate.repositories, ["app", "other", "wire"]);
+    assert_eq!(estate.links.len(), 1);
+    assert_eq!(
+        (&*estate.links[0].from, &*estate.links[0].to),
+        ("app", "wire")
+    );
+    let stray = |ing: &Ingestor| -> Vec<(String, String)> {
+        crossings(ing)
+            .into_iter()
+            .filter(|(a, b)| !(a.starts_with("app/") && b.starts_with("wire/")))
+            .collect()
+    };
+    assert_eq!(stray(&ing), []);
+    for n in &ing.snapshot().nodes {
+        if let Some(p) = n.path.as_deref().filter(|_| n.kind != NodeKind::Directory) {
+            assert!(root.join(p).is_file(), "{p} is not a file");
+        }
+    }
+    // The same rules on a live edit, and when the manifest itself changes.
+    write(
+        &root,
+        "app/src/main.rs",
+        "use worker::spawn;\nfn main() { spawn(); }\nfn more() {}\n",
+    );
+    ing.apply_changed(&["app/src/main.rs".into()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(stray(&ing), []);
+    write(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname='app'\n[dependencies]\nother={path='../other'}\n",
+    );
+    assert!(!ing.links_stale());
+    assert!(ing
+        .apply_changed(&["app/Cargo.toml".into()])
+        .unwrap()
+        .is_none());
+    assert!(
+        ing.links_stale(),
+        "nothing to draw yet, but a recompute is due"
+    );
+    let links = ing.estate().links;
+    assert_eq!((links.len(), &*links[0].to), (1, "other"));
+    ing.recompute_analytics().unwrap();
+    assert!(!ing.links_stale());
+    assert!(stray(&ing).iter().all(|(_, b)| b.starts_with("other/")));
+}
+
+#[test]
+fn library_code_is_kept_but_leads_no_community() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fixture(&root);
+    let calls: String = (0..60)
+        .map(|i| format!("function f{i}(){{f{}()}}", (i + 1) % 60))
+        .collect();
+    write(&root, "web/lib.min.js", &calls);
+    let cfg = config(&root, &tmp.path().join("out"));
+    let (mut ing, _) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    let check = |ing: &Ingestor| {
+        let file = ing.file_id("web/lib.min.js").expect("still mapped");
+        assert_eq!(ing.estate().origins.get(&file), Some(&Origin::Minified));
+        let inside: Vec<_> = ing
+            .snapshot()
+            .nodes
+            .iter()
+            .filter(|n| n.path.as_deref() == Some("web/lib.min.js"))
+            .collect();
+        assert!(inside.len() > 50, "{} nodes", inside.len());
+        assert!(inside.iter().all(|n| n.community == 0));
+        assert!(!ing.search("f42", 3).is_empty(), "and can be found");
+    };
+    check(&ing);
+    assert!(ing
+        .snapshot()
+        .nodes
+        .iter()
+        .filter(|n| n.path.as_deref() == Some("web/lib.min.js"))
+        .all(|n| n.importance == 0.0));
+    write(
+        &root,
+        "web/lib.min.js",
+        &format!("{calls}function g(){{f1()}}"),
+    );
+    ing.apply_changed(&["web/lib.min.js".into()])
+        .unwrap()
+        .unwrap();
+    check(&ing);
+}
+
+#[test]
+fn a_godot_client_is_mapped_and_follows_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fixture(&root);
+    write(
+        &root,
+        "xr/project.godot",
+        "[application]\nrun/main_scene=\"res://main.tscn\"\n",
+    );
+    write(
+        &root,
+        "xr/main.tscn",
+        "[ext_resource path=\"res://hud.gd\" id=\"1\"]\n",
+    );
+    write(
+        &root,
+        "xr/hud.gd",
+        "class_name Hud\nextends Node\nfunc show_it():\n\tpass\n",
+    );
+    write(
+        &root,
+        "xr/app.gd",
+        "extends Node\nfunc go():\n\tHud.show_it()\n",
+    );
+    write(&root, "deploy/secrets.toml", "a = 1\n");
+    let cfg = config(&root, &tmp.path().join("out"));
+    let (mut ing, first) = Ingestor::open(cfg.clone(), IdInterner::new(1)).unwrap();
+    assert_eq!(first.languages.get(&Lang::GdScript), Some(&2));
+    assert_eq!(node(&ing, "file:xr/hud.gd").kind, NodeKind::File);
+    assert_eq!(node(&ing, "file:xr/hud.gd").size, 4);
+    assert_eq!(
+        node(&ing, "file:xr/hud.gd#show_it").kind,
+        NodeKind::Function
+    );
+    assert!(has_edge(
+        &ing,
+        "file:xr/app.gd#go",
+        "file:xr/hud.gd#show_it",
+        Relation::Calls
+    ));
+    assert!(has_edge(
+        &ing,
+        "file:xr/main.tscn",
+        "file:xr/hud.gd",
+        Relation::ImportsFrom
+    ));
+    assert!(ing.file_id("deploy/secrets.toml").is_none());
+    let id = id_of(&ing, "file:xr/hud.gd");
+
+    write(
+        &root,
+        "xr/hud.gd",
+        "class_name Hud\nextends Node\nfunc show_it():\n\tpass\nfunc hide_it():\n\tshow_it()\n",
+    );
+    ing.apply_changed(&["xr/hud.gd".into()]).unwrap().unwrap();
+    assert_eq!(id_of(&ing, "file:xr/hud.gd"), id);
+    assert!(has_edge(
+        &ing,
+        "file:xr/hud.gd#hide_it",
+        "file:xr/hud.gd#show_it",
+        Relation::Calls
+    ));
+    assert!(
+        has_edge(
+            &ing,
+            "file:xr/app.gd#go",
+            "file:xr/hud.gd#show_it",
+            Relation::Calls
+        ),
+        "a caller in another file is kept"
+    );
+    std::fs::remove_file(root.join("xr/hud.gd")).unwrap();
+    ing.apply_changed(&["xr/hud.gd".into()]).unwrap().unwrap();
+    assert!(ing.file_id("xr/hud.gd").is_none());
+    ing.recompute_analytics().unwrap();
+    assert!(ing.file_id("xr/app.gd").is_some());
+    let live = edge_keys(&ing);
+    let (again, report) = Ingestor::open(cfg, ing.interner().clone()).unwrap();
+    assert!(report.from_cache);
+    assert_eq!(edge_keys(&again), live);
 }
 
 #[test]
