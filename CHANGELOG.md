@@ -28,6 +28,6 @@ All notable changes to this repository are recorded here. The format follows [Ke
 
 ### Fixed
 - A scene link (`?repo=`) passes its repository to every REST call as well as the sockets, and a page whose snapshot and streams name different repositories says so and applies nothing.
-- The desktop client follows graph revisions: a lost delta reloads the snapshot once, duplicates are ignored, deltas that arrive during a load wait for it, and `hello` is compared after a reconnect. An analytics pass that changes nothing is now broadcast as an empty delta, as it takes a revision; `/ws/events` repeats `hello` after dropping events.
+- The desktop client follows graph revisions: a lost delta reloads the snapshot once, duplicates are ignored, deltas that arrive during a load wait for it, and the snapshot is reloaded after every reconnect, because a restarted server can offer a different graph under the same epoch and revision. An analytics pass that changes nothing is now broadcast as an empty delta, as it takes a revision; `/ws/events` repeats `hello` after dropping events.
 - The lag shown is the server's last report, for at most 3 s, or the frames waiting in the decoder. It used to keep its highest value. The server repeats a report each second while it lasts and sends one zero when it ends.
 - Push-to-talk: releasing or pressing again while the microphone opens no longer leaves it recording, and a new press stops the spoken answer to the last one, on the page and on the server.

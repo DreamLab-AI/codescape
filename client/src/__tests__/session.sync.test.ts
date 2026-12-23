@@ -97,6 +97,47 @@ describe('graph revisions', () => {
     expect(l.snapshotRequests()).toBe(2);
   });
 
+  /** The server went away and the socket's next attempt reaches its successor. */
+  async function reconnect(): Promise<void> {
+    l.events().drop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    l.events().open();
+  }
+
+  it('a restarted server at the very revision held still replaces the graph', async () => {
+    await connected();
+    const changed = { ...smallSnapshot(), nodes: smallSnapshot().nodes.filter((n) => n.id !== 110) };
+    await reconnect();
+    l.events().message(hello({ nodes: 5 }));
+    expect(l.snapshotRequests()).toBe(2);
+    l.events().message(event(delta(1))); // made for the new graph: waits for it
+    await l.landSnapshot(changed);
+    expect(held()).toEqual(applyDelta(changed, delta(1)));
+    l.events().message(hello({ revision: 2 })); // the same connection again: nothing to do
+    expect(l.snapshotRequests()).toBe(2);
+  });
+
+  it('a delta from before a restart is not applied to the new graph', async () => {
+    l = live();
+    l.events().open();
+    l.events().message(hello());
+    l.events().message(event(delta(1))); // waits for the first snapshot
+    await reconnect();
+    l.events().message(hello());
+    await l.landSnapshot(smallSnapshot()); // asked for before the restart
+    await l.landSnapshot(smallSnapshot());
+    expect(held()).toEqual(smallSnapshot());
+    expect(l.snapshotRequests()).toBe(2);
+  });
+
+  it('a graph loaded before the feed first opened is checked too', async () => {
+    l = live();
+    await l.landSnapshot(smallSnapshot());
+    await reconnect();
+    l.events().message(hello());
+    expect(l.snapshotRequests()).toBe(2);
+  });
+
   it('a snapshot in flight across a restart is not adopted', async () => {
     await connected();
     l.events().message(event(delta(3))); // gap: reload under way

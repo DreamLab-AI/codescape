@@ -48,6 +48,8 @@ export class Session {
   private run = 0;
   /** The server restarted while a snapshot was in flight: what lands is the old graph. */
   private staleLoad = false;
+  /** The events socket closed, or never opened, since the last `hello`. */
+  private feedLost = false;
   /** Deltas that arrived while no snapshot could take them. */
   private pending: Extract<ServerEvent, { type: 'delta' }>[] = [];
   private lastResync = 0;
@@ -114,6 +116,7 @@ export class Session {
     this.run++;
     this.loading = false;
     this.staleLoad = false;
+    this.feedLost = false;
     this.pending = [];
     this.lastView = '';
     this.positions = null;
@@ -163,7 +166,10 @@ export class Session {
     const evUrl = this.socketUrl('events');
     this.events = new EventsSocket(
       evUrl,
-      (status, attempts, detail) => this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } }),
+      (status, attempts, detail) => {
+        if (status === 'closed') this.feedLost = true;
+        this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } });
+      },
       () => this.onEventsOpen(),
     );
     this.events.onAny((e) => this.onEventsEvent(e));
@@ -270,8 +276,10 @@ export class Session {
     this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
     const had = this.positions !== null;
     if (this.checkRepo() || this.demo) return;
-    // A restarted server counts revisions from 1 again, and may have re-issued every id.
-    const restarted = prev !== null && (prev.epoch !== e.epoch || e.revision < prev.revision);
+    // A restarted server counts revisions from 1 again and usually keeps its epoch, so
+    // equal numbers after a lost connection do not mean an equal graph: always reload then.
+    const restarted = this.feedLost || (prev !== null && (prev.epoch !== e.epoch || e.revision < prev.revision));
+    this.feedLost = false;
     if (restarted) this.pending = [];
     if (this.loading) {
       this.staleLoad ||= restarted;
