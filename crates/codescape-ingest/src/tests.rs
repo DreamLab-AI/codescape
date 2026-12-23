@@ -711,6 +711,46 @@ fn library_code_is_kept_but_leads_no_community() {
     check(&ing);
 }
 
+/// Run `f` on a thread of its own; `None` when it has not come back in ten seconds.
+#[cfg(unix)]
+fn in_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(Duration::from_secs(10)).ok()
+}
+
+#[cfg(unix)]
+fn pipe(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+/// Opening a pipe waits for a writer, for ever if none comes.
+#[cfg(unix)]
+#[test]
+fn a_pipe_named_like_source_is_not_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fixture(&root);
+    pipe(&root.join("src/cold.js"));
+    let cfg = config(&root, &tmp.path().join("out"));
+    let opened = in_time(move || Ingestor::open(cfg, IdInterner::new(1)).unwrap().0);
+    let mut ing = opened.expect("a cold read ends");
+    assert!(ing.file_id("src/cold.js").is_none());
+    write(&root, "src/was.js", "function a() {}\n");
+    ing.apply_changed(&["src/was.js".into()]).unwrap().unwrap();
+    std::fs::remove_file(root.join("src/was.js")).unwrap();
+    pipe(&root.join("src/was.js"));
+    pipe(&root.join("src/live.js"));
+    let ing = in_time(move || {
+        let changed = ["src/live.js".into(), "src/was.js".into()];
+        ing.apply_changed(&changed).unwrap();
+        ing
+    });
+    let ing = ing.expect("and a live one");
+    assert!(ing.file_id("src/live.js").is_none() && ing.file_id("src/was.js").is_none());
+}
+
 #[test]
 fn a_godot_client_is_mapped_and_follows_edits() {
     let tmp = tempfile::tempdir().unwrap();

@@ -391,7 +391,8 @@ impl PathFilter {
         if rel.as_os_str().is_empty() || !visible(rel) {
             return false;
         }
-        if path.is_dir() || !(self.supported(path) || self.plain(path)) {
+        // Directories, and pipes and devices, which may never finish being read.
+        if (path.exists() && !path.is_file()) || !(self.supported(path) || self.plain(path)) {
             return false;
         }
         !self.ignored(path)

@@ -77,8 +77,9 @@ impl Tree {
     pub(crate) fn rejudge(&mut self, root: &Path, changed: &BTreeSet<PathBuf>) {
         let mut attributes = Attributes::default();
         for rel in changed.iter().filter_map(|p| rel_of(root, p)) {
-            match origin_of(root, &rel, &mut attributes) {
-                Some(o) if root.join(&rel).is_file() => self.origins.insert(rel, o),
+            let is_file = root.join(&rel).is_file();
+            match is_file.then(|| origin_of(root, &rel, &mut attributes)) {
+                Some(Some(o)) => self.origins.insert(rel, o),
                 _ => self.origins.remove(&rel),
             };
         }
