@@ -711,6 +711,43 @@ fn library_code_is_kept_but_leads_no_community() {
     check(&ing);
 }
 
+#[test]
+fn a_script_run_by_its_path_is_linked_whatever_its_language() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("estate");
+    for repo in ["app", "tools"] {
+        std::fs::create_dir_all(root.join(repo).join(".git")).unwrap();
+    }
+    write(&root, "app/ci/gen.py", "def launch():\n    pass\n");
+    write(&root, "app/web/b.ts", "export const b = 1;\n");
+    write(&root, "tools/pack.js", "function pack() {}\n");
+    write(
+        &root,
+        "app/ci/run.sh",
+        "#!/bin/bash\npython3 gen.py\nnode ../../tools/pack.js\nlaunch\npack\n",
+    );
+    let cfg = config(&root, &tmp.path().join("out"));
+    let (mut ing, _) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    let out_of = |ing: &Ingestor| -> BTreeSet<String> {
+        let s = ing.snapshot();
+        let idx = s.index();
+        let from = |id: u32| s.nodes[idx[&id]].path.as_deref() == Some("app/ci/run.sh");
+        let links = s.edges.iter().filter(|e| from(e.source) && !from(e.target));
+        links
+            .map(|e| s.nodes[idx[&e.target]].label.to_string())
+            .collect()
+    };
+    let want = BTreeSet::from(["gen.py".to_string(), "pack.js".to_string()]);
+    assert_eq!(out_of(&ing), want);
+    let text = std::fs::read_to_string(root.join("app/ci/run.sh")).unwrap();
+    write(&root, "app/ci/run.sh", &format!("{text}go() {{ :; }}\n"));
+    ing.apply_changed(&["app/ci/run.sh".into()])
+        .unwrap()
+        .unwrap();
+    ing.recompute_analytics().unwrap();
+    assert_eq!(out_of(&ing), want, "and once an edit has settled");
+}
+
 /// Run `f` on a thread of its own; `None` when it has not come back in ten seconds.
 #[cfg(unix)]
 fn in_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {

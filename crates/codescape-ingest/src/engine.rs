@@ -668,7 +668,7 @@ pub(crate) fn extract_full(
     .map_err(engine_err)?;
     let guesses: Vec<(Value, Value, Option<Value>)> = graph
         .iter_edges()
-        .filter(|&(u, v, _)| !linkable(&graph, u, v, packages))
+        .filter(|&(u, v, e)| !linkable(&graph, u, v, &e.attributes, packages))
         .map(|(u, v, _)| {
             (
                 graph.nodes()[u].id.clone(),
@@ -683,8 +683,19 @@ pub(crate) fn extract_full(
     Ok((graph, report.unsupported))
 }
 
-/// Whether the manifests support a link between the files of nodes `u` and `v`.
-fn linkable(g: &Graph, u: usize, v: usize, packages: &Packages) -> bool {
+/// Whether the manifests support the link `edge` between the files of nodes `u`
+/// and `v`. A script that runs another by its path needs no manifest: graphicle
+/// found that file on the disk.
+fn linkable(
+    g: &Graph,
+    u: usize,
+    v: usize,
+    edge: &graphicle::record::Attributes,
+    packages: &Packages,
+) -> bool {
+    if attr_str(edge, "context") == "script_invocation" {
+        return true;
+    }
     let file = |i: usize| attr_str(&g.nodes()[i].attributes, "source_file");
     let (from, to) = (file(u), file(v));
     from == to || from.is_empty() || to.is_empty() || packages.allows(from, to)
@@ -954,7 +965,7 @@ pub(crate) fn patch(
             Ok(())
         };
     for (u, v, e) in fresh.iter_edges() {
-        if !linkable(&fresh, u, v, packages) {
+        if !linkable(&fresh, u, v, &e.attributes, packages) {
             continue;
         }
         add(
