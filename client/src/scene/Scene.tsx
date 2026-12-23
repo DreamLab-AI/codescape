@@ -21,7 +21,7 @@ const HEAT_MS = 700;
 
 export function FrameDriver() {
   const { session, frame } = useScene();
-  const { camera, size, invalidate } = useThree();
+  const { camera, size, gl, invalidate } = useThree();
   const rate = useMemo(() => new FrameRate(), []);
   /** What the last frame was built from. */
   const built = useRef<{ model: FrameState['model']; map: FrameState['map'] }>({ model: null, map: null });
@@ -53,6 +53,14 @@ export function FrameDriver() {
     };
   }, [session, frame, invalidate, rate]);
 
+  // A restored context starts blank, and nothing else need ever ask for a frame.
+  useEffect(() => {
+    const el = gl.domElement;
+    const redraw = () => invalidate();
+    el.addEventListener('webglcontextrestored', redraw);
+    return () => el.removeEventListener('webglcontextrestored', redraw);
+  }, [gl, invalidate]);
+
   // Negative priority: after the camera has moved (-2, -1) and before every layer, without
   // taking over rendering. The last frame of a movement must show where it ended.
   useFrame((state, dt) => {
@@ -75,7 +83,7 @@ export function FrameDriver() {
  * compositor's queue, which here halved the cost of a frame. `?sync=1` asks for
  * an ordinary one, should a driver tear.
  */
-function renderer(defaults: Record<string, unknown>): THREE.WebGLRenderer {
+export function renderer(defaults: Record<string, unknown>): THREE.WebGLRenderer {
   const canvas = defaults.canvas as HTMLCanvasElement;
   const plain = new URLSearchParams(window.location.search).get('sync') === '1';
   const attributes: WebGLContextAttributes = { alpha: false, antialias: true, depth: true, stencil: false, powerPreference: 'high-performance', desynchronized: !plain };
