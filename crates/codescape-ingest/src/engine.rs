@@ -711,11 +711,6 @@ pub(crate) struct ContextCache {
 }
 
 impl ContextCache {
-    /// Forget everything; the next patch rebuilds from the graph.
-    pub(crate) fn invalidate(&mut self) {
-        *self = Self::default();
-    }
-
     /// Build the records from `g` unless they are current.
     pub(crate) fn ensure(&mut self, g: &Graph) {
         if !self.valid {

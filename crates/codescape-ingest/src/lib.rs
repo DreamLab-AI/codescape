@@ -227,6 +227,66 @@ pub struct Ingestor {
     view: view::View,
 }
 
+/// An exact rebuild of the graph, not yet in use.
+struct Settled {
+    graph: engine::Graph,
+    context: engine::ContextCache,
+    loc: HashMap<String, u32>,
+    tree: estate::Tree,
+    interner: IdInterner,
+    snapshot: GraphSnapshot,
+}
+
+/// Analytics worked out beside a graph that is still answering questions
+/// ([`Ingestor::prepare_analytics`]).
+pub struct Prepared {
+    settled: Option<Settled>,
+    delta: GraphDelta,
+    /// The next snapshot and its indexes, or `None` when nothing changed.
+    moved: Option<(GraphSnapshot, view::View)>,
+    retained: f32,
+}
+
+/// Leiden communities (stable-matched against the labels already on `snapshot`)
+/// and normalised betweenness. Returns the retained fraction.
+fn analyse(
+    cfg: &IngestConfig,
+    graph: &engine::Graph,
+    loc: &HashMap<String, u32>,
+    tree: &estate::Tree,
+    interner: &IdInterner,
+    snapshot: &mut GraphSnapshot,
+) -> Result<f32, IngestError> {
+    let own = |rel: &str| loc.contains_key(rel) && tree.own(rel);
+    let labels: Vec<(u32, u32)> = engine::communities(graph, cfg.leiden_resolution, own)?
+        .into_iter()
+        .filter_map(|(key, label)| interner.get(&key).map(|id| (id, label)))
+        .collect();
+    let importance = analytics::betweenness(snapshot, cfg.centrality_sample, |n| {
+        n.path.as_deref().is_none_or(|p| tree.own(p))
+    });
+    for (n, v) in snapshot.nodes.iter_mut().zip(importance) {
+        n.importance = v;
+    }
+    Ok(analytics::apply_communities(snapshot, &labels))
+}
+
+/// `next` as a delta from `current`, and what applying it gives; `None` when they are alike.
+fn advance(
+    current: &GraphSnapshot,
+    next: &GraphSnapshot,
+) -> Result<Option<(GraphDelta, GraphSnapshot, view::View)>, IngestError> {
+    let delta = GraphDelta::diff(current, next);
+    if delta.is_empty() {
+        return Ok(None);
+    }
+    let mut applied = current.clone();
+    delta.apply(&mut applied).map_err(IngestError::Invariant)?;
+    applied.validate().map_err(IngestError::Invariant)?;
+    let view = view::View::build(&applied);
+    Ok(Some((delta, applied, view)))
+}
+
 impl std::fmt::Debug for Ingestor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Ingestor")
@@ -359,7 +419,14 @@ impl Ingestor {
         snapshot.epoch = me.interner.epoch();
         snapshot.revision = 1;
         snapshot.generated_at_ms = now_ms();
-        me.analyse(&mut snapshot)?;
+        analyse(
+            &me.cfg,
+            &me.graph,
+            &me.loc,
+            &me.tree,
+            &me.interner,
+            &mut snapshot,
+        )?;
         snapshot.validate().map_err(IngestError::Invariant)?;
         // Built now so the first live edit does not pay for it.
         me.context.ensure(&me.graph);
@@ -431,35 +498,13 @@ impl Ingestor {
             .len()
     }
 
-    /// Leiden communities (stable-matched against the labels already on
-    /// `snapshot`) and normalised betweenness. Returns the retained fraction.
-    fn analyse(&self, snapshot: &mut GraphSnapshot) -> Result<f32, IngestError> {
-        let own = |rel: &str| self.loc.contains_key(rel) && self.tree.own(rel);
-        let labels: Vec<(u32, u32)> =
-            engine::communities(&self.graph, self.cfg.leiden_resolution, own)?
-                .into_iter()
-                .filter_map(|(key, label)| self.interner.get(&key).map(|id| (id, label)))
-                .collect();
-        let importance = analytics::betweenness(snapshot, self.cfg.centrality_sample, |n| {
-            n.path.as_deref().is_none_or(|p| self.tree.own(p))
-        });
-        for (n, v) in snapshot.nodes.iter_mut().zip(importance) {
-            n.importance = v;
-        }
-        Ok(analytics::apply_communities(snapshot, &labels))
-    }
-
     /// Move to `next` (revision already set) through a delta, so the stored
     /// snapshot keeps the node order every delta consumer reproduces.
     fn commit(&mut self, next: &GraphSnapshot) -> Result<Option<GraphDelta>, IngestError> {
-        let delta = GraphDelta::diff(&self.snapshot, next);
-        if delta.is_empty() {
+        let Some((delta, applied, view)) = advance(&self.snapshot, next)? else {
             return Ok(None);
-        }
-        let mut applied = self.snapshot.clone();
-        delta.apply(&mut applied).map_err(IngestError::Invariant)?;
-        applied.validate().map_err(IngestError::Invariant)?;
-        self.view = view::View::build(&applied);
+        };
+        self.view = view;
         self.snapshot = applied;
         Ok(Some(delta))
     }
@@ -612,44 +657,105 @@ impl Ingestor {
     /// single-file patch cannot see (a `use crate::other` that pointed at an
     /// external stub until the corpus was re-assembled), and the cached
     /// `graph.json` is refreshed. That correction travels in the same delta.
+    ///
+    /// This takes seconds on a large repository. Where readers must not wait
+    /// for it, use [`Ingestor::prepare_analytics`] and [`Ingestor::adopt`].
     pub fn recompute_analytics(&mut self) -> Result<(GraphDelta, f32), IngestError> {
-        let mut next = if self.unsettled.is_empty() {
-            self.snapshot.clone()
+        let prepared = self.prepare_analytics()?;
+        self.adopt(prepared)
+            .ok_or_else(|| IngestError::Invariant("the graph moved during its own analysis".into()))
+    }
+
+    /// The slow part of [`Ingestor::recompute_analytics`], which only reads:
+    /// questions can be answered from the current graph meanwhile.
+    pub fn prepare_analytics(&self) -> Result<Prepared, IngestError> {
+        let settled = if self.unsettled.is_empty() {
+            None
         } else {
-            self.settle()?
+            Some(self.settle()?)
         };
-        let retained = self.analyse(&mut next)?;
+        let (graph, loc, tree, interner, mut next) = match &settled {
+            Some(s) => (&s.graph, &s.loc, &s.tree, &s.interner, s.snapshot.clone()),
+            None => (
+                &self.graph,
+                &self.loc,
+                &self.tree,
+                &self.interner,
+                self.snapshot.clone(),
+            ),
+        };
+
+        let retained = analyse(&self.cfg, graph, loc, tree, interner, &mut next)?;
+
         next.repo = self.snapshot.repo.clone();
         next.epoch = self.snapshot.epoch;
         next.revision = self.snapshot.revision + 1;
         next.generated_at_ms = now_ms();
-        let delta = match self.commit(&next)? {
-            Some(d) => d,
-            None => {
-                let d = GraphDelta {
+        let (delta, moved) = match advance(&self.snapshot, &next)? {
+            Some((delta, applied, view)) => (delta, Some((applied, view))),
+            None => (
+                GraphDelta {
                     from_revision: self.snapshot.revision,
                     to_revision: next.revision,
                     generated_at_ms: next.generated_at_ms,
                     ..Default::default()
-                };
-                self.snapshot.revision = next.revision;
-                self.snapshot.generated_at_ms = next.generated_at_ms;
-                d
-            }
+                },
+                None,
+            ),
         };
-        Ok((delta, retained))
+        Ok(Prepared {
+            settled,
+            delta,
+            moved,
+            retained,
+        })
+    }
+
+    /// Take over what [`Ingestor::prepare_analytics`] worked out, and return its
+    /// delta and the fraction of nodes that kept their community. `None` when
+    /// the graph has changed since: prepare again.
+    pub fn adopt(&mut self, prepared: Prepared) -> Option<(GraphDelta, f32)> {
+        let Prepared {
+            settled,
+            delta,
+            moved,
+            retained,
+        } = prepared;
+        if delta.from_revision != self.snapshot.revision {
+            return None;
+        }
+        if let Some(s) = settled {
+            self.graph = s.graph;
+            self.context = s.context;
+            self.loc = s.loc;
+            self.tree = s.tree;
+            self.interner = s.interner;
+            self.links_stale = false;
+            self.unsettled.clear();
+        }
+        match moved {
+            Some((snapshot, view)) => {
+                self.snapshot = snapshot;
+                self.view = view;
+            }
+            None => {
+                self.snapshot.revision = delta.to_revision;
+                self.snapshot.generated_at_ms = delta.generated_at_ms;
+            }
+        }
+        Some((delta, retained))
     }
 
     /// Exact rebuild after live patches: re-extract the corpus through the
-    /// per-file cache, replace the resident graph, store `graph.json`, and map
-    /// every node again (carrying communities and importance by id).
-    fn settle(&mut self) -> Result<GraphSnapshot, IngestError> {
+    /// per-file cache, store `graph.json`, and map every node again (carrying
+    /// communities and importance by id).
+    fn settle(&self) -> Result<Settled, IngestError> {
         let files = self.filter.collect()?;
         let rels: Vec<String> = files
             .iter()
             .filter_map(|f| engine::rel_of(&self.root, f))
             .collect();
-        self.tree = estate::Tree::read(&self.root, &rels);
+        let tree = estate::Tree::read(&self.root, &rels);
         let mut manifest = engine::Manifest::of(
             &self.root,
             &files,
@@ -661,26 +767,28 @@ impl Ingestor {
             &self.out,
             &files,
             &self.filter,
-            &self.tree.packages,
+            &tree.packages,
             self.cfg.max_workers,
         )?;
         manifest.unsupported = unsupported;
         engine::store_cached(&graphicle_out_dir(&self.out), &graph, &manifest)?;
-        self.loc = engine::line_counts(&self.root, rels.iter().map(String::as_str));
-        self.graph = graph;
-        self.links_stale = false;
-        self.context.invalidate();
-        self.context.ensure(&self.graph);
+        let loc = engine::line_counts(&self.root, rels.iter().map(String::as_str));
+        let mut context = engine::ContextCache::default();
+        context.ensure(&graph);
         // Every path counts as touched, so every node is mapped from the new graph.
         let mut every: BTreeSet<String> = rels.into_iter().collect();
-        every.extend(std::mem::take(&mut self.unsettled));
-        let assembly = map::assemble(
-            &self.graph,
-            &mut self.interner,
-            Some((&self.snapshot, &every)),
-            &self.loc,
-        )?;
-        Ok(assembly.snapshot)
+        every.extend(self.unsettled.iter().cloned());
+        let mut interner = self.interner.clone();
+        let snapshot =
+            map::assemble(&graph, &mut interner, Some((&self.snapshot, &every)), &loc)?.snapshot;
+        Ok(Settled {
+            graph,
+            context,
+            loc,
+            tree,
+            interner,
+            snapshot,
+        })
     }
 
     /// Start a debounced ([`DEBOUNCE`], 250 ms; at most [`MAX_BATCH_WAIT`],

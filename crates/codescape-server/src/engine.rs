@@ -614,13 +614,18 @@ impl RepoEngine {
     }
 
     fn recompute_analytics(&self) {
-        let res = {
+        // Seconds of work on a large estate, and it follows every edit. Under the write
+        // lock, no question about the graph would be answered until it was done.
+        let prepared = self.ingest.read().prepare_analytics();
+        let adopted = prepared.map(|p| {
             let mut ing = self.ingest.write();
-            ing.recompute_analytics()
+            ing.adopt(p)
                 .map(|(d, retained)| (d, retained, Arc::new(ing.snapshot().clone())))
-        };
-        match res {
-            Ok((delta, retained, snapshot)) => {
+        });
+        match adopted {
+            // This thread is the only writer, so this is not expected; the next pass will do.
+            Ok(None) => self.analytics_dirty.store(true, Ordering::Relaxed),
+            Ok(Some((delta, retained, snapshot))) => {
                 tracing::info!(repo = %self.label, changed = delta.changed_nodes.len(), retained, "analytics recomputed");
                 if delta.is_empty() {
                     // The pass took a revision all the same. Clients follow revisions one

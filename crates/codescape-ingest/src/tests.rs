@@ -1642,3 +1642,40 @@ fn dogfood_codescape_crates() {
         t.elapsed()
     );
 }
+
+/// The slow half of the analytics only reads, so questions are answered while it
+/// runs; what it found is not used if the graph moved on meanwhile.
+#[test]
+fn prepared_analytics_are_adopted_only_by_the_graph_they_were_made_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/a.rs"),
+        "fn alpha() { beta() }\nfn beta() {}\n",
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let edit = |ing: &mut Ingestor, text: &str| {
+        std::fs::write(root.join("src/a.rs"), text).unwrap();
+        ing.apply_changed(&[root.join("src/a.rs")])
+            .unwrap()
+            .unwrap();
+    };
+
+    edit(&mut ing, "fn alpha() { gamma() }\nfn gamma() {}\n");
+    let early = ing.prepare_analytics().unwrap();
+    assert!(!ing.search("gamma", 5).is_empty());
+    edit(&mut ing, "fn alpha() { delta() }\nfn delta() {}\n");
+    let before = ing.snapshot().clone();
+    assert!(ing.adopt(early).is_none(), "an older graph's answer");
+    assert_eq!(*ing.snapshot(), before);
+
+    let next = ing.prepare_analytics().unwrap();
+    let (delta, _) = ing.adopt(next).expect("nothing changed since");
+    assert_eq!(delta.from_revision, before.revision);
+    assert_eq!(ing.snapshot().revision, before.revision + 1);
+    ing.snapshot().validate().unwrap();
+    assert!(!ing.search("delta", 5).is_empty());
+}
