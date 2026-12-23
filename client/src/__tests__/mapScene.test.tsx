@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOREIGN_RGB, langRgb, short } from '../colours';
 import type { Estate } from '../net/api';
-import { mapLinks, mapOf } from '../map/estate';
+import { currentOrigins, mapLinks, mapOf } from '../map/estate';
 import { fileLinks } from '../map/fileLinks';
 import { FramePipeline } from '../net/FramePipeline';
 import type { GraphSnapshot, ServerEvent } from '../protocol';
@@ -137,6 +137,32 @@ describe('getting back to the whole map', () => {
   });
 });
 
+describe('the map as things change', () => {
+  it('is redrawn for whatever the scene shows of the state', () => {
+    const s = state();
+    for (const key of ['estate', 'actors', 'presence', 'timeline', 'model', 'place', 'selection', 'highlight', 'filter'] as const) {
+      expect(sceneChanged(s, { ...s, [key]: {} } as CsState), key).toBe(true);
+    }
+    const drawn = new Float32Array([0, 0]);
+    expect([heatChanged(drawn, [0.02, 0]), heatChanged(drawn, [0, 0.05])]).toEqual([false, true]);
+  });
+
+  it('is worked out again when a file grows, and not when only its importance moves', () => {
+    const s = state();
+    const before = mapOf(s)!;
+    const node100 = (patch: object) => ({ ...s, model: { ...s.model!, snapshot: { ...s.model!.snapshot, nodes: s.model!.snapshot.nodes.map((n) => (n.id === 100 ? { ...n, ...patch } : n)) } } }) as CsState;
+    expect(mapOf(node100({ importance: 0.5 }))).toBe(before);
+    const grown = mapOf(node100({ size: 9000 }))!;
+    expect(grown).not.toBe(before);
+    expect(grown.radius[s.model!.index.get(100)!]).toBeGreaterThan(before.radius[s.model!.index.get(100)!]);
+  });
+
+  it('lets a symbol follow its file in whose work it is', () => {
+    const s = state({ type: 'estate', estate: { ...ESTATE, origins: { 100: 'generated' } } });
+    expect([100, 200, 201, 101].map((id) => currentOrigins(s).get(s.model!.index.get(id)!))).toEqual(['generated', 'generated', 'generated', undefined]);
+  });
+});
+
 describe('links on the map', () => {
   it('are the manifests between repositories, and imports inside one', () => {
     const s = state();
@@ -149,6 +175,11 @@ describe('links on the map', () => {
     expect(text({ ...ESTATE, repositories: [], links: [] }, null)).toEqual(['app import lib']);
     expect(text(null, null)).toEqual(['app import lib']);
     expect(text(ESTATE, 'app/src')).toEqual(['app/src import lib']);
+    // Round one repository: only the dependencies that touch it.
+    const more: Estate = { ...ESTATE, links: [...ESTATE.links, { from: 'lib', to: 'app', uses: [{ by: 'lib-b', package: 'app-core' }] }] };
+    expect(text(more, null)).toEqual(['app package lib', 'lib package app']);
+    const third = { ...ESTATE, repositories: ['app', 'lib', 'axios'] };
+    expect(mapLinks(m, s.model!, third, m.byPath.get('app/vendor')!).filter((l) => l.kind === 'package')).toEqual([]);
   });
 
   it('go round a disc that is in the way', () => {
