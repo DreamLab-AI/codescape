@@ -45,7 +45,7 @@ mkdir -p ~/.config/codescape-hook
 
 | Field | Meaning |
 |---|---|
-| `url` | The ingest listener, plain `http://host:port` |
+| `url` | The ingest listener, plain `http://host:port`, or `unix:/path/to.sock` for a relay's socket (a workspace with no network of its own) |
 | `token_file` | The file holding the bearer token |
 | `label` | First part of each agent's name (default `claude`; letters, digits, `-`, `_`) |
 | `paths[].from` | A checkout as the agent sees it. `~/` is your home. A final `*` matches the rest of one directory name, for worktrees. Your home directory, or one above it, is never taken as a repository |

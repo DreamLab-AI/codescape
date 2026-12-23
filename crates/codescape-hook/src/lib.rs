@@ -41,11 +41,40 @@ pub struct Mapping {
     pub to: String,
 }
 
+/// Where the ingest listener is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// `http://host:port`, kept as `host:port`.
+    Tcp(String),
+    /// `unix:/path/to.sock`: a socket some relay carries to the listener.
+    Unix(PathBuf),
+}
+
+impl Target {
+    fn parse(url: &str) -> Option<Self> {
+        if let Some(path) = url.strip_prefix("unix:") {
+            return path.starts_with('/').then(|| Self::Unix(path.into()));
+        }
+        let authority = url.strip_prefix("http://")?.trim_end_matches('/');
+        let ok = |c: char| c.is_ascii_alphanumeric() || ".-:[]_".contains(c);
+        (!authority.is_empty() && authority.chars().all(ok))
+            .then(|| Self::Tcp(authority.to_owned()))
+    }
+
+    /// The `Host` header.
+    pub fn host(&self) -> &str {
+        match self {
+            Self::Tcp(authority) => authority,
+            Self::Unix(_) => "codescape",
+        }
+    }
+}
+
 /// A validated configuration.
 #[derive(Debug)]
 pub struct Config {
-    /// `host:port` of the ingest listener.
-    pub authority: String,
+    /// Where the ingest listener is.
+    pub target: Target,
     token_file: PathBuf,
     mappings: Vec<Mapping>,
     home: Option<PathBuf>,
@@ -58,14 +87,7 @@ impl Config {
     /// Read `file`; `None` (send nothing) when it is absent or unusable.
     pub fn load(file: &Path, home: Option<PathBuf>) -> Option<Self> {
         let raw: ConfigFile = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        let authority = raw.url.strip_prefix("http://")?.trim_end_matches('/');
-        if authority.is_empty()
-            || !authority
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".-:[]_".contains(c))
-        {
-            return None;
-        }
+        let target = Target::parse(&raw.url)?;
         let expand = |p: &str| match (p.strip_prefix("~/"), &home) {
             (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
             _ => p.to_owned(),
@@ -81,7 +103,7 @@ impl Config {
             .collect();
         let label = slug(raw.label.as_deref().unwrap_or("claude"), 24);
         Some(Self {
-            authority: authority.to_owned(),
+            target,
             token_file: PathBuf::from(expand(&raw.token_file.to_string_lossy())),
             mappings,
             home,

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use codescape_hook::{report, Config, Report};
+use codescape_hook::{report, Config, Report, Target};
 
 /// Longest the whole run may take.
 const DEADLINE: Duration = Duration::from_millis(900);
@@ -66,23 +66,39 @@ fn config_path() -> Option<PathBuf> {
 fn send(config: &Config, report: &Report) -> Option<()> {
     let token = config.token()?;
     let body = serde_json::to_vec(report).ok()?;
-    // `localhost` may be `::1` first, where nothing listens.
-    let mut stream = config
-        .authority
-        .to_socket_addrs()
-        .ok()?
-        .find_map(|a| TcpStream::connect_timeout(&a, IO_TIMEOUT).ok())?;
-    stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
-    stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
     let mut request = format!(
         "POST /ingest/v1/activity HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        config.authority,
+        config.target.host(),
         body.len()
     )
     .into_bytes();
     request.extend_from_slice(&body);
-    stream.write_all(&request).ok()?;
+    match &config.target {
+        Target::Tcp(authority) => {
+            // `localhost` may be `::1` first, where nothing listens.
+            let stream = authority
+                .to_socket_addrs()
+                .ok()?
+                .find_map(|a| TcpStream::connect_timeout(&a, IO_TIMEOUT).ok())?;
+            stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
+            stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
+            exchange(stream, &request)
+        }
+        #[cfg(unix)]
+        Target::Unix(path) => {
+            let stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+            stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
+            stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
+            exchange(stream, &request)
+        }
+        #[cfg(not(unix))]
+        Target::Unix(_) => None,
+    }
+}
+
+fn exchange(mut stream: impl Read + Write, request: &[u8]) -> Option<()> {
+    stream.write_all(request).ok()?;
     // Wait for the status line so the server has the event before we close.
     let _ = stream.read(&mut [0u8; 64]);
     Some(())

@@ -809,3 +809,64 @@ fn a_token_that_could_add_a_header_is_not_used() {
         r.nothing();
     }
 }
+
+/// A workspace without a network reaches the listener through a relay's socket.
+#[cfg(unix)]
+#[test]
+fn a_unix_socket_carries_the_same_request() {
+    let r = rig();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ingest.sock");
+    let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let served = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        while !got.ends_with(b"}") {
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "closed before the body ended");
+            got.extend_from_slice(&buf[..n]);
+        }
+        s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+        String::from_utf8(got).unwrap()
+    });
+    let config = write_config(
+        dir.path(),
+        &format!("unix:{}", path.display()),
+        serde_json::json!([{"from": r.repo, "to": "/repos/x"}]),
+        serde_json::json!({}),
+    );
+    let input = serde_json::json!({"session_id": "3f9a0000", "cwd": r.repo,
+        "hook_event_name": "PostToolUse", "tool_name": "Read",
+        "tool_input": {"file_path": r.repo.join("src/a.rs")}});
+    run_with(Some(&config), input.to_string().as_bytes());
+    let got = served.join().unwrap();
+    assert!(
+        got.starts_with("POST /ingest/v1/activity HTTP/1.1\r\nHost: codescape\r\n"),
+        "{got}"
+    );
+    assert!(got.contains("Authorization: Bearer "), "{got}");
+    assert!(got.contains(r#""paths":["/repos/x/src/a.rs"]"#), "{got}");
+}
+
+/// No socket, or a path that is not absolute: silent and quick.
+#[cfg(unix)]
+#[test]
+fn a_missing_or_relative_socket_is_harmless() {
+    let r = rig();
+    for url in ["unix:/nonexistent/ingest.sock", "unix:ingest.sock", "unix:"] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_config(
+            dir.path(),
+            url,
+            serde_json::json!([{"from": r.repo, "to": "/repos/x"}]),
+            serde_json::json!({}),
+        );
+        let input =
+            serde_json::json!({"session_id": "3f9a0000", "cwd": r.repo, "hook_event_name": "Stop"});
+        assert!(
+            run_with(Some(&config), input.to_string().as_bytes()) < Duration::from_millis(1400),
+            "{url}"
+        );
+    }
+}
