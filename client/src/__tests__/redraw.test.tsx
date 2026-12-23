@@ -56,3 +56,47 @@ describe('the frame driver asks for a frame', () => {
     expect(invalidate).toHaveBeenCalled();
   });
 });
+
+describe('a position frame on the map', () => {
+  /** The scene at rest on the map, with four nodes drawn from the live buffers. */
+  async function atRest(): Promise<NodeBuffers> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    const live = session.pipeline.buffers;
+    frame.map = {} as FrameState['map'];
+    frame.heat = new Float32Array(4);
+    frame.community = new Uint32Array(4);
+    await show(<FrameDriver />);
+    invalidate.mockClear();
+    return live;
+  }
+
+  it('brings a frame when communities change, if they are what colours the map', async () => {
+    const live = await atRest();
+    store.dispatch({ type: 'colour_by', by: 'community' });
+    invalidate.mockClear();
+    live.community[2] = 7;
+    session.onFrame!();
+    expect(invalidate).toHaveBeenCalled();
+  });
+
+  it('is looked at later when it follows another too closely, or the last change is never drawn', async () => {
+    const live = await atRest();
+    session.onFrame!();
+    live.heat[1] = 1;
+    vi.advanceTimersByTime(100);
+    session.onFrame!();
+    expect(invalidate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(700);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('brings nothing for live heat while a replayed moment is shown', async () => {
+    const live = await atRest();
+    frame.replaying = true;
+    live.heat[1] = 1;
+    vi.advanceTimersByTime(1000);
+    session.onFrame!();
+    vi.advanceTimersByTime(2000);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+});

@@ -63,6 +63,10 @@ export class FrameState {
   alpha = new Float32Array(0);
   flags = new Uint8Array(0);
   heat = new Float32Array(0);
+  /** Live communities as last drawn. */
+  community = new Uint32Array(0);
+  /** A replayed moment is shown, not the live heat. */
+  replaying = false;
   /** Visible after filters (1/0), before tier weight. */
   visible = new Uint8Array(0);
   /** Node indices in tier order (L0, then L1, then L2) so parents resolve first. */
@@ -163,6 +167,7 @@ export class FrameState {
     this.alpha = new Float32Array(n).fill(1);
     this.flags = new Uint8Array(n);
     this.heat = new Float32Array(n);
+    this.community = new Uint32Array(n);
     this.visible = new Uint8Array(n).fill(1);
     this.zoom = new Float32Array(n);
     this.regionRadius = new Float32Array(n);
@@ -370,6 +375,8 @@ export class FrameState {
     }
 
     // 3. Heat (live from frames, or replayed).
+    this.replaying = this.heatOverride !== null;
+    if (changed) this.community.set(buffers.community.subarray(0, n));
     if (this.heatOverride && this.heatOverrideAt >= 0) {
       this.heat.fill(0);
       this.heatOverride.forEach((h, id) => {

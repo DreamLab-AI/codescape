@@ -14,9 +14,9 @@ import { Labels } from './Labels';
 import { MapLinks } from './MapLinks';
 import { BG, Nodes } from './Nodes';
 import { Presence } from './Presence';
-import { FrameRate, heatChanged, sceneChanged } from './redraw';
+import { FrameRate, frameStale, sceneChanged, Throttle } from './redraw';
 
-/** On the map, live frames only carry heat: look for a visible change this often. */
+/** On the map, live frames only carry heat and communities: look for a visible change this often. */
 const HEAT_MS = 700;
 
 export function FrameDriver() {
@@ -33,14 +33,15 @@ export function FrameDriver() {
       if (sceneChanged(shown, now)) invalidate();
       shown = now;
     });
-    let looked = 0;
-    session.onFrame = () => {
-      if (!frame.map) return invalidate();
-      const now = performance.now();
-      if (now - looked < HEAT_MS) return;
-      looked = now;
-      if (heatChanged(frame.heat, session.pipeline.buffers.heat)) invalidate();
+    // Spaced out, but never dropped: the last change of a burst has to be seen.
+    const look = () => {
+      if (!looked.ready(performance.now())) return;
+      const s = session.store.getState();
+      const byCommunity = s.colourBy === 'community' || s.filter.community !== null;
+      if (frameStale(frame, session.pipeline.buffers, byCommunity)) invalidate();
     };
+    const looked = new Throttle(HEAT_MS, look);
+    session.onFrame = () => (frame.map ? look() : invalidate());
     const timer = setInterval(() => {
       const fps = rate.read(performance.now());
       if (fps !== session.store.getState().hud.fps) dispatch({ type: 'hud', patch: { fps } });
@@ -48,6 +49,7 @@ export function FrameDriver() {
     invalidate();
     return () => {
       unsub();
+      looked.stop();
       session.onFrame = null;
       clearInterval(timer);
     };
