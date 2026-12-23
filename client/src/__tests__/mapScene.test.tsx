@@ -285,6 +285,15 @@ describe('panels', () => {
     expect(host.textContent).toContain('2 repositories · 3 files · 6,300 lines');
   });
 
+  it('say so when there is nothing to map, rather than showing a blank screen', async () => {
+    l = live();
+    await l.landSnapshot(estate([], []));
+    await show(<Hud session={l.session} />);
+    expect(host.textContent).toContain('No source files to map');
+    await act(async () => l.session.store.dispatch({ type: 'snapshot', snapshot: snapshot() }));
+    expect(host.textContent).not.toContain('No source files to map');
+  });
+
   it('work with a server that does not know of estates', async () => {
     l = live();
     await l.landSnapshot(snapshot());
