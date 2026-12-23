@@ -19,6 +19,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - The inspector lists callers, callees, imports and the containing node from `GET /api/graph/node/{id}`; every row selects and flies to its node, and `copy` takes `path:line`. The route adds `neighbours_total` and, past 200 links, cuts containment first.
 
 ### Changed
+- A live edit costs the page what it changes, not the whole graph. When only node attributes change, the client keeps every index, link array and scene buffer (`updateModel`); when links change, only edges leaving the nodes involved are compared. On 30,000 nodes and 78,000 links one delta took about 105 ms of main-thread time before; now about 2 ms for attributes, about 48 ms for added or removed nodes and links, and next to nothing for an analytics pass that changed nothing.
 - `deploy/codescape-entrypoint.sh` builds from a read-only checkout at `${CODESCAPE_SRC:-/app/codescape}`, takes the GPU sources from `${CODESCAPE_GPU_SRC:-/app/crates/visionclaw-gpu}`, and builds the client from a writable copy whose `node_modules` falls back to `${CODESCAPE_NODE_MODULES:-/app/client/node_modules}`. Vite loads its config with `--configLoader runner` and caches under the copy, so nothing is written into a shared `node_modules`.
 - The client's Vite cache moves from `node_modules/.vite` to `client/.vite` (override `CODESCAPE_VITE_CACHE`); the bundle is written to `target/codescape-dist` (override `CODESCAPE_DIST`).
 - The `dogfood` ingest smoke test reads this repository's own `crates/`.

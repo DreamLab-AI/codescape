@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { describeCommand, viewCommandOf } from './commands';
-import { applyDelta, buildModel, type GraphModel } from './graph';
+import { updateModel, buildModel, type GraphModel } from './graph';
 import type { Coverage } from './net/api';
 import {
   captionOf,
@@ -235,11 +235,11 @@ export function reduce(s: CsState, a: Action): CsState {
         case 'delta': {
           if (!s.model) return s;
           const d = deltaOf(e);
-          const snap = applyDelta(s.model.snapshot, d);
           // An analytics pass that changed nothing still takes a revision, without moving the layout.
           const moved = [d.added_nodes, d.changed_nodes, d.removed_nodes, d.added_edges, d.removed_edges].some((l) => l.length > 0);
-          const model = buildModel(snap);
-          const addedAt = { ...s.addedAt };
+          const model = updateModel(s.model, d);
+          const snap = model.snapshot;
+          const addedAt = d.added_nodes.length ? { ...s.addedAt } : s.addedAt;
           for (const nd of d.added_nodes) if (addedAt[nd.id] === undefined) addedAt[nd.id] = d.generated_at_ms || a.nowMs;
           const selection = s.selection !== null && model.index.has(s.selection) ? s.selection : null;
           const hello = s.hello ? { ...s.hello, revision: d.to_revision, nodes: snap.nodes.length, edges: snap.edges.length } : s.hello;

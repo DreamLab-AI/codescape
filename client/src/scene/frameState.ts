@@ -146,7 +146,9 @@ export class FrameState {
   update(s: CsState, buffers: NodeBuffers, camera: THREE.PerspectiveCamera, viewportHeight: number, dt: number, controlsTarget: THREE.Vector3): boolean {
     const model = s.model;
     if (!model) return false;
-    if (model !== this.model) {
+    if (model.index === this.model?.index) {
+      this.model = model; // only attributes changed; the state key below repaints
+    } else {
       this.resize(model, buffers);
       this.modelVersion++;
     }

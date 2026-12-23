@@ -3,7 +3,6 @@
  * the render loop never touches the JSON objects or allocates per node.
  */
 import {
-  kindName,
   relationName,
   tierIndex,
   type CodeEdge,
@@ -44,7 +43,6 @@ export interface GraphModel {
   langs: Lang[];
   /** Top-level directory names present, sorted; each is an L0 node. */
   roots: string[];
-  communities: number[];
 }
 
 const TEST_RE = /(^|\/)(tests?|__tests__|spec|specs|testdata|fixtures)\/|[._-](test|spec)\.[a-z]+$|_test\.go$|^test_.*\.py$|\/test_[^/]*\.py$/i;
@@ -62,7 +60,8 @@ export function topDir(n: Pick<CodeNode, 'tier' | 'path' | 'label'>): string {
   return i > 0 ? p.slice(0, i) : p;
 }
 
-export function buildModel(snapshot: GraphSnapshot): GraphModel {
+/** `prev`: an earlier model of the same repository, to reuse what unchanged nodes already worked out. */
+export function buildModel(snapshot: GraphSnapshot, prev?: GraphModel): GraphModel {
   const nodes = snapshot.nodes;
   const n = nodes.length;
   const ids = new Uint32Array(n);
@@ -83,7 +82,6 @@ export function buildModel(snapshot: GraphSnapshot): GraphModel {
   };
   const labelsLower: string[] = new Array(n);
   const langSet = new Set<Lang>();
-  const commSet = new Set<number>();
   for (let i = 0; i < n; i++) {
     const nd = nodes[i];
     ids[i] = nd.id;
@@ -91,12 +89,13 @@ export function buildModel(snapshot: GraphSnapshot): GraphModel {
     tier[i] = tierIndex(nd.tier);
     community[i] = nd.community;
     importance[i] = nd.importance;
-    isTest[i] = looksLikeTest(nd) ? 1 : 0;
+    const was = prev?.index.get(nd.id);
+    const known = was !== undefined && prev!.snapshot.nodes[was] === nd;
+    isTest[i] = known ? prev!.isTest[was] : looksLikeTest(nd) ? 1 : 0;
     const td = topDir(nd);
     if (td !== '') root[i] = rootOf(td);
-    labelsLower[i] = nd.label.toLowerCase();
+    labelsLower[i] = known ? prev!.labelsLower[was] : nd.label.toLowerCase();
     if (nd.tier !== 'l0') langSet.add(nd.lang);
-    if (nd.tier === 'l2' || nd.tier === 'l1') commSet.add(nd.community);
   }
   // Sort roots by name and remap the per-node indices to the sorted order.
   const roots = [...rootIndex.keys()].sort();
@@ -134,12 +133,14 @@ export function buildModel(snapshot: GraphSnapshot): GraphModel {
     }
     return -1;
   };
-  const resolved: [number, number][] = [];
+  const resolved = new Uint32Array(snapshot.edges.length * 2);
+  let links = 0;
   for (const e of snapshot.edges) {
     const s = index.get(e.source);
     const t = index.get(e.target);
     if (s === undefined || t === undefined || s === t) continue;
-    resolved.push([s, t]);
+    resolved[links++] = s;
+    resolved[links++] = t;
     degree[s]++;
     degree[t]++;
     const rel = relationName(e.relation);
@@ -161,7 +162,9 @@ export function buildModel(snapshot: GraphSnapshot): GraphModel {
   for (let i = 0; i < n; i++) adjStart[i + 1] = adjStart[i] + degree[i];
   const fill = adjStart.slice(0, n);
   const adjList = new Uint32Array(adjStart[n]);
-  for (const [s, t] of resolved) {
+  for (let k = 0; k < links; k += 2) {
+    const s = resolved[k];
+    const t = resolved[k + 1];
     adjList[fill[s]++] = t;
     adjList[fill[t]++] = s;
   }
@@ -185,7 +188,6 @@ export function buildModel(snapshot: GraphSnapshot): GraphModel {
     labelsLower,
     langs: [...langSet].sort(),
     roots,
-    communities: [...commSet].sort((a, b) => a - b),
   };
 }
 
@@ -218,40 +220,98 @@ export function kHop(model: GraphModel, seeds: readonly number[], k: number, cap
 
 const edgeKey = (e: CodeEdge) => `${e.source}>${e.target}>${relationName(e.relation)}`;
 
-/** Apply a server delta to a snapshot (pure; mirrors `GraphDelta::apply`). */
+/**
+ * Apply a server delta to a snapshot (pure; mirrors `GraphDelta::apply`).
+ * A list the delta leaves alone is returned as the same array: `updateModel` relies on it.
+ */
 export function applyDelta(s: GraphSnapshot, d: GraphDelta): GraphSnapshot {
   const removed = new Set(d.removed_nodes);
-  const changed = new Map(d.changed_nodes.map((nd) => [nd.id, nd] as const));
-  const nodes: CodeNode[] = [];
-  const seen = new Set<number>();
-  for (const nd of s.nodes) {
-    if (removed.has(nd.id)) continue;
-    nodes.push(changed.get(nd.id) ?? nd);
-    seen.add(nd.id);
+  let nodes = s.nodes;
+  if (removed.size || d.changed_nodes.length) {
+    const changed = new Map(d.changed_nodes.map((nd) => [nd.id, nd] as const));
+    nodes = [];
+    for (const nd of s.nodes) if (!removed.has(nd.id)) nodes.push(changed.get(nd.id) ?? nd);
   }
-  for (const nd of d.added_nodes) {
-    if (!seen.has(nd.id)) {
-      nodes.push(nd);
-      seen.add(nd.id);
+  let edges = s.edges;
+  if (d.added_nodes.length || d.added_edges.length) {
+    const seen = new Set<number>();
+    for (const nd of nodes) seen.add(nd.id);
+    if (d.added_nodes.length && nodes === s.nodes) nodes = nodes.slice();
+    for (const nd of d.added_nodes) {
+      if (!seen.has(nd.id)) {
+        nodes.push(nd);
+        seen.add(nd.id);
+      }
     }
+    edges = editEdges(s.edges, d, removed, (e) => seen.has(e.source) && seen.has(e.target));
+  } else if (removed.size || d.removed_edges.length) {
+    edges = editEdges(s.edges, d, removed, () => false);
   }
+  return { ...s, revision: d.to_revision, generated_at_ms: d.generated_at_ms, nodes, edges };
+}
+
+/** Only edges leaving a node named by the delta's edges can match one, so only those get a key. */
+function editEdges(from: readonly CodeEdge[], d: GraphDelta, removed: ReadonlySet<number>, joins: (e: CodeEdge) => boolean): CodeEdge[] {
+  const sources = new Set([...d.removed_edges, ...d.added_edges].map((e) => e.source));
   const drop = new Set(d.removed_edges.map(edgeKey));
-  const edges: CodeEdge[] = [];
   const have = new Set<string>();
-  for (const e of s.edges) {
-    const k = edgeKey(e);
-    if (drop.has(k) || removed.has(e.source) || removed.has(e.target)) continue;
+  const edges: CodeEdge[] = [];
+  for (const e of from) {
+    if (removed.has(e.source) || removed.has(e.target)) continue;
+    if (sources.has(e.source)) {
+      const k = edgeKey(e);
+      if (drop.has(k)) continue;
+      have.add(k);
+    }
     edges.push(e);
-    have.add(k);
   }
   for (const e of d.added_edges) {
     const k = edgeKey(e);
-    if (!have.has(k) && seen.has(e.source) && seen.has(e.target)) {
+    if (!have.has(k) && joins(e)) {
       edges.push(e);
       have.add(k);
     }
   }
-  return { ...s, revision: d.to_revision, generated_at_ms: d.generated_at_ms, nodes, edges };
+  return edges;
+}
+
+/**
+ * The model after a delta, equal to `buildModel(applyDelta(prev.snapshot, d))`.
+ *
+ * When only node attributes changed, every index and link array is shared with `prev`.
+ * The same `index` object therefore means the same index space, and the scene keeps its
+ * buffers (FramePipeline.setModel, FrameState.update, Nodes).
+ */
+export function updateModel(prev: GraphModel, d: GraphDelta): GraphModel {
+  const snapshot = applyDelta(prev.snapshot, d);
+  const sameNodes = d.removed_nodes.length === 0 && snapshot.nodes.length === prev.n;
+  if (!sameNodes || snapshot.edges !== prev.snapshot.edges) return buildModel(snapshot, prev);
+  const moved: number[] = [];
+  for (const nd of d.changed_nodes) {
+    const i = prev.index.get(nd.id);
+    if (i === undefined) continue;
+    const now = snapshot.nodes[i];
+    const was = prev.snapshot.nodes[i];
+    if (now.tier !== was.tier || now.parent !== was.parent || now.lang !== was.lang || topDir(now) !== topDir(was)) return buildModel(snapshot, prev);
+    moved.push(i);
+  }
+  if (moved.length === 0) return { ...prev, snapshot };
+  const next: GraphModel = {
+    ...prev,
+    snapshot,
+    community: prev.community.slice(),
+    importance: prev.importance.slice(),
+    isTest: prev.isTest.slice(),
+    labelsLower: prev.labelsLower.slice(),
+  };
+  for (const i of moved) {
+    const nd = snapshot.nodes[i];
+    next.community[i] = nd.community;
+    next.importance[i] = nd.importance;
+    next.isTest[i] = looksLikeTest(nd) ? 1 : 0;
+    next.labelsLower[i] = nd.label.toLowerCase();
+  }
+  return next;
 }
 
 /** Community hue in degrees: the estate's `(id * 83) % 360`. */
@@ -273,8 +333,4 @@ export function communityRgb(c: number): [number, number, number] {
 
 export function communityCss(c: number): string {
   return `hsl(${communityHue(c)} 68% 56%)`;
-}
-
-export function displayKind(n: CodeNode): string {
-  return kindName(n.kind);
 }

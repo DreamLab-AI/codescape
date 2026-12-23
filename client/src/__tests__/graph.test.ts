@@ -12,7 +12,6 @@ describe('graph model', () => {
     expect(Array.from(m.region)).toEqual([0, 0, 0, 0, 0, 0]);
     expect(m.isTest[m.index.get(11)!]).toBe(1);
     expect(m.langs).toEqual(['rust']);
-    expect(m.communities).toEqual([1, 2]);
   });
 
   it('assigns every node a top-level root, inheriting through parents', () => {

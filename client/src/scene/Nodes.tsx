@@ -70,7 +70,7 @@ export function Nodes() {
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
     lastVersion.current = -1;
     return g;
-  }, [model]);
+  }, [model?.index]);
 
   const maxSize = useMemo(() => {
     let mx = 1;
@@ -81,7 +81,7 @@ export function Nodes() {
   useEffect(() => {
     picker.attach(geometry, model?.n ?? 0);
     return () => geometry.dispose();
-  }, [geometry, picker, model]);
+  }, [geometry, picker, model?.index]);
 
   useEffect(() => () => {
     material.dispose();
