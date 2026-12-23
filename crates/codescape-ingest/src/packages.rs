@@ -187,9 +187,25 @@ impl Packages {
         above(dir).find_map(|d| self.by_dir.get(&(ecosystem, d.to_string())).copied())
     }
 
+    /// A crate's tests, benches and examples are programs of their own: nothing
+    /// outside the directory can use what is in it. A crate that itself lives in
+    /// such a directory is a crate like any other.
+    fn same_target(&self, from: &str, to: &str) -> bool {
+        let dir = |p: &str| {
+            let package = self.package_of(Ecosystem::Cargo, p);
+            package.map_or("", |i| &self.packages[i].dir)
+        };
+        let kind = |p: &str| {
+            let rest = p.strip_prefix(dir(p))?.trim_start_matches('/');
+            let kinds = ["tests", "benches", "examples"];
+            kinds.into_iter().find(|k| *k == top(rest))
+        };
+        kind(to).is_none_or(|k| dir(from) == dir(to) && kind(from) == Some(k))
+    }
+
     /// Whether code in `from` can name something in `to`.
     pub(crate) fn allows(&self, from: &str, to: &str) -> bool {
-        if !speaks_to(from, to) {
+        if !speaks_to(from, to) || (from.ends_with(".rs") && !self.same_target(from, to)) {
             return false;
         }
         let rust = from.ends_with(".rs") && to.ends_with(".rs");
@@ -233,25 +249,11 @@ fn family(rel: &str) -> Option<&'static str> {
 /// test, and `launch` a shell script.
 fn speaks_to(from: &str, to: &str) -> bool {
     let Some(a) = family(from) else { return true };
-    if a == "rust" && !same_target(from, to) {
-        return false;
-    }
     // JSON belongs to JavaScript: a `tsconfig.json` gives names to paths.
     match family(to).or(to.ends_with(".json").then_some("js")) {
         Some(b) => a == b,
         None => true,
     }
-}
-
-/// Tests, benches and examples are programs of their own: nothing outside the
-/// directory can use what is in it.
-fn same_target(from: &str, to: &str) -> bool {
-    ["tests", "benches", "examples"].iter().all(|kind| {
-        let mut dirs = to.match_indices('/').map(|(i, _)| &to[..=i]);
-        dirs.find(|d| d.trim_end_matches('/').rsplit('/').next() == Some(kind))
-            // `src/tests/` is a module of its crate like any other.
-            .is_none_or(|d| from.starts_with(d) || d.contains("src/"))
-    })
 }
 
 /// `dir` and every directory above it, ending with the root (`""`).
@@ -477,5 +479,28 @@ mod tests {
             &["a", "b"],
         );
         assert_eq!(deps, []);
+    }
+
+    #[test]
+    fn a_crate_kept_in_a_tests_folder_can_be_depended_on() {
+        let (p, _) = found(
+            &[
+                ("app/Cargo.toml", "[package]\nname='app'\n[dev-dependencies]\nsupport = { path = 'tests/support' }\n"),
+                ("app/tests/support/Cargo.toml", "[package]\nname='support'\n"),
+                ("src/tool/Cargo.toml", "[package]\nname='tool'\n"),
+            ],
+            &[],
+        );
+        assert!(p.allows("app/src/a.rs", "app/tests/support/src/lib.rs"));
+        assert!(!p.allows("app/src/a.rs", "app/tests/it.rs"));
+        assert!(!p.allows("app/tests/support/src/lib.rs", "app/tests/it.rs"));
+        for other in ["tests/it.rs", "benches/b.rs", "examples/e.rs"] {
+            let other = format!("src/tool/{other}");
+            assert!(
+                !p.allows("src/tool/src/a.rs", &other),
+                "{other} is below a src folder"
+            );
+        }
+        assert!(!p.allows("src/tool/tests/it.rs", "src/tool/benches/b.rs"));
     }
 }
