@@ -1,5 +1,6 @@
 /** Community colours (click to isolate), tier legend/override, language and test filters. */
 import { useMemo } from 'react';
+import { communitiesOf } from '../communities';
 import { communityCss } from '../graph';
 import type { Coverage } from '../net/api';
 import type { Lang, Tier } from '../protocol';
@@ -39,11 +40,10 @@ export function Legend() {
   const current = useCs((s) => s.currentTier);
   const communities = useMemo(() => {
     if (!model) return [];
-    const counts = new Map<number, number>();
-    for (let i = 0; i < model.n; i++) if (model.tier[i] === 2 || model.tier[i] === 1) counts.set(model.community[i], (counts.get(model.community[i]) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 24);
+    return [...communitiesOf(model).values()].sort((a, b) => b.size - a.size || a.id - b.id).slice(0, 24);
   }, [model]);
   if (!model) return null;
+  const isolated = filter.community !== null ? (communitiesOf(model).get(filter.community) ?? { id: filter.community, name: 'an empty community' }) : null;
   const toggleLang = (l: Lang) => {
     const has = filter.langs.includes(l);
     dispatch({ type: 'filter', patch: { langs: has ? filter.langs.filter((x) => x !== l) : [...filter.langs, l] } });
@@ -79,16 +79,25 @@ export function Legend() {
           </button>
         )}
       </div>
+      {isolated && (
+        <div className="cs-small cs-accent cs-isolated">
+          only {isolated.name} <span className="cs-dim">#{isolated.id}</span>
+        </div>
+      )}
       <div className="cs-swatches">
-        {communities.map(([c, count]) => (
+        {communities.map(({ id, name, size }) => (
           <button
-            key={c}
-            className={`cs-swatch${filter.community === c ? ' cs-on' : ''}`}
-            title={`community ${c}: ${count} nodes — click to isolate`}
-            onClick={() => dispatch({ type: 'filter', patch: { community: filter.community === c ? null : c } })}
+            key={id}
+            className={`cs-swatch${filter.community === id ? ' cs-on' : ''}`}
+            title={`${name}: community ${id}, ${size.toLocaleString()} nodes — click to isolate`}
+            onClick={() => dispatch({ type: 'filter', patch: { community: filter.community === id ? null : id } })}
           >
-            <span style={{ background: communityCss(c) }} />
-            {c}
+            <span className="cs-swatch-colour" style={{ background: communityCss(id) }} />
+            <span className="cs-swatch-name">
+              <bdi>{name}</bdi>
+            </span>
+            <span className="cs-dim">{size.toLocaleString()}</span>
+            <span className="cs-dim cs-swatch-id">#{id}</span>
           </button>
         ))}
       </div>

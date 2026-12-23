@@ -78,8 +78,8 @@ export function buildDemoWorld(targetNodes = 5000, seed = 7): DemoWorld {
     const test = dir === 'tests' || r() < 0.06;
     const fname = test ? `${stem}_test.${ext}` : `${stem}${f}.${ext}`;
     const path = `${dir}/${sub}${fname}`;
-    const homeComm = (d * 3 + Math.floor(r() * 2)) % COMMS;
-    const comm = r() < 0.18 ? Math.floor(r() * COMMS) : homeComm;
+    const homeComm = 1 + ((d * 3 + Math.floor(r() * 2)) % COMMS);
+    const comm = r() < 0.18 ? 1 + Math.floor(r() * COMMS) : homeComm;
     const id = nextId++;
     const node: CodeNode = { id, key: path, kind: 'file', lang, label: fname, path, span: null, parent: dirIds[d], community: comm, cluster: d, importance: Math.pow(r(), 2.2), tier: 'l1', size: 0 };
     nodes.push(node);
@@ -108,7 +108,7 @@ export function buildDemoWorld(targetNodes = 5000, seed = 7): DemoWorld {
       path: file.path,
       span: { start_line: start, end_line: start + 3 + Math.floor(r() * 60) },
       parent: file.id,
-      community: r() < 0.12 ? Math.floor(r() * COMMS) : file.community,
+      community: r() < 0.12 ? 1 + Math.floor(r() * COMMS) : file.community,
       cluster: file.cluster,
       importance: Math.pow(r(), 3),
       tier: 'l2',

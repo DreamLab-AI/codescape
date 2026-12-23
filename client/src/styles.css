@@ -64,9 +64,13 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-wrap { flex-wrap: wrap; }
 .cs-check { display: flex; gap: 6px; align-items: center; margin-top: 6px; color: var(--dim); }
 .cs-link { background: none; border: none; color: var(--accent); padding: 0; font-size: 12px; text-transform: none; letter-spacing: 0; }
-.cs-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-.cs-swatch { display: flex; align-items: center; gap: 5px; padding: 2px 5px; font-family: var(--mono); font-size: 12px; }
-.cs-swatch span { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.cs-swatches { display: flex; flex-direction: column; gap: 3px; }
+.cs-swatch { display: flex; align-items: center; gap: 6px; padding: 2px 6px; font-size: 12px; text-align: left; }
+.cs-swatch-colour { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+/* Right to left cuts the start of a long path: its end is what tells two directories apart. */
+.cs-swatch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+.cs-swatch-id { flex: none; min-width: 34px; text-align: right; font-family: var(--mono); }
+.cs-isolated { margin-bottom: 4px; overflow-wrap: anywhere; }
 
 .cs-palette { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: min(640px, 46vw); }
 .cs-input { width: 100%; font: 15px var(--mono); color: var(--fg); background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 14px; outline: none; }

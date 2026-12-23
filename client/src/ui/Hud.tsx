@@ -1,4 +1,5 @@
 /** Top-left stats and the selection inspector. */
+import { communitiesOf } from '../communities';
 import { kindName } from '../protocol';
 import type { Session } from '../session';
 import { useCs } from '../store';
@@ -92,6 +93,7 @@ export function Inspector() {
   const i = model.index.get(sel);
   if (i === undefined) return null;
   const n = model.snapshot.nodes[i];
+  const community = communitiesOf(model).get(n.community);
   const degree = model.adjStart[i + 1] - model.adjStart[i];
   return (
     <div className="cs-panel cs-inspector" aria-label="Selection">
@@ -106,7 +108,7 @@ export function Inspector() {
         </div>
       )}
       <div className="cs-dim">
-        community {n.community} · {degree} links · importance {n.importance.toFixed(2)}
+        {community ? `${community.name} (community ${n.community})` : `community ${n.community}`} · {degree} links · importance {n.importance.toFixed(2)}
       </div>
       {follow !== null && <div className="cs-accent">following {actors[follow]?.label ?? follow}</div>}
     </div>

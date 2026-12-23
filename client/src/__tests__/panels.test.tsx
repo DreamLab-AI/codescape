@@ -31,11 +31,16 @@ describe('legend', () => {
     expect(unmappedKinds(coverage).slice(0, 4)).toEqual([['.gd', 3], ['.nix', 1], ['.png2', 5], ['.a', 1]]);
   });
 
-  it('says what was not mapped', async () => {
+  it('says what was not mapped, and names communities', async () => {
     l = live('', (url) => (url.startsWith('/api/health') ? { coverage } : undefined));
     await l.landSnapshot(smallSnapshot());
     await show(<Legend />);
     expect(host.textContent).toContain('11 files not mapped: .gd 3, .nix 1, .png2 5, .a 1, .b 1 and 2 more kinds');
+    const swatch = host.querySelector('.cs-swatch') as HTMLButtonElement;
+    expect(swatch.textContent).toBe('src3#1');
+    await act(async () => swatch.click());
+    expect(l.session.store.getState().filter.community).toBe(1);
+    expect(host.querySelector('.cs-isolated')?.textContent).toBe('only src #1');
   });
 
   it('says nothing when everything is mapped or the server does not know', async () => {

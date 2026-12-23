@@ -64,7 +64,7 @@ The client shows one tier at a time: leave it on `auto` or pin L0, L1 or L2 from
 ![L2: every function, type and constant as a point, clustered and coloured by community](docs/screenshots/03-l2-symbols.png)
 
 ### Filters and communities
-Language buttons, `hide tests` and the community chips work on the live scene. Below, Rust only with tests hidden removes the TypeScript client entirely, and community 72 isolates to one cluster of WebSocket and frame-dispatch code.
+Language buttons, `hide tests` and the community list work on the live scene. Communities are named after the directory or files they are made of (these screenshots predate that, and the hulls at L0, which are no longer drawn). Below, Rust only with tests hidden removes the TypeScript client entirely, and community 72 isolates to one cluster of WebSocket and frame-dispatch code.
 
 | Rust only, tests hidden | Community 72 isolated |
 |---|---|
