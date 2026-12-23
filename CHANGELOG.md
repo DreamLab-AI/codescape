@@ -5,7 +5,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 ## [Unreleased]
 
 ### Added
-- Live agents (ADR-0002, `docs/AGENT-HOOK.md`): `codescape-hook`, a Claude Code hook that reports each session and subagent. It sends a label, the kind of action and file paths inside mapped repositories only; it exits 0 within 0.9 s whatever happens.
+- Live agents (ADR-0002, `docs/AGENT-HOOK.md`): `codescape-hook`, a Claude Code hook that reports each session and subagent. It sends a label, the kind of action and paths of existing files inside mapped repositories only, never ignored or secret-looking names; it exits 0 within 0.9 s whatever happens.
 - An Agents panel (subagents under their session, action, file, age, follow), per-node stacked name tags, wide fading trails, and agents' files kept open at overview. A `roster` message on connect shows a late browser who is here. `agent_feed` and `last_activity_ms` in `GET /api/health`, and "No agent feed" in the page, so silence is not read as idle agents.
 - Ingest events `pre_tool_use`, `session_start` and `leave`, and the field `parent`.
 - Network clients are refused agents' names and the `agent` kind.

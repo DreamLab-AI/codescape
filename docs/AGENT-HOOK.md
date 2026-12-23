@@ -48,7 +48,7 @@ mkdir -p ~/.config/codescape-hook
 | `url` | The ingest listener, plain `http://host:port` |
 | `token_file` | The file holding the bearer token |
 | `label` | First part of each agent's name (default `claude`; letters, digits, `-`, `_`) |
-| `paths[].from` | A checkout as the agent sees it. `~/` is your home. A final `*` matches the rest of one directory name, for worktrees |
+| `paths[].from` | A checkout as the agent sees it. `~/` is your home. A final `*` matches the rest of one directory name, for worktrees. Your home directory, or one above it, is never taken as a repository |
 | `paths[].to` | The server's mount of that repository (the right-hand side of a `--repo label=/path`), or `""` to send paths relative to the repository root. A target under a home directory is ignored |
 | `custom_agent_types` | `true` also names subagents of a type you or a plugin defined. By default those are `agent-xxxxxx`, and only Claude Code's own types (`Explore`, `Plan`, `general-purpose`, …) are named |
 | `report_outside` | `true` also shows sessions working outside every mapped repository (label and action only) |
@@ -134,9 +134,15 @@ file contents, tool output, errors, environment values, working directories,
 transcript paths, real tool names (an MCP tool's name says what you are
 connected to), or any path that
 
-- is outside every mapped repository, including through `..` or a symlink;
+- is outside every mapped repository, including through a symlink, or is written with `..`;
+- does not exist, or is a directory (a mistyped path could be any words);
+- git ignores, by any `.gitignore`, `info/exclude` or your global excludes. A new file that is not ignored is sent before it is tracked;
 - has a hidden component (`.env`, `.ssh`, `.git`, `.claude`; `.github` is allowed);
-- is a directory or contains control characters.
+- looks like a place for keys: any component containing `secret`, `credential` or `passw`, names starting `id_rsa` and the like, key and secret file types (`.pem`, `.key`, `.p12`, `.kdbx`, `.env`, `.tfvars`, …), and data files called after a token or key (`api-token.txt`);
+- contains control, invisible or text-reordering characters.
+
+This is a filter on names, not a guarantee: a file called `acquisition-of-acme.md`
+that git tracks or would track is sent.
 
 A session whose working directory and files are all outside the map sends only
 `leave` events, which name nobody the server has not already seen.

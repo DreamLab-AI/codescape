@@ -96,7 +96,7 @@ Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest li
 | I10 | No dependency on the VisionClaw repository: no `git+` source naming VisionClaw (or its former name AR-AI-Knowledge-Graph), and no path package outside this repository | `isolation.rs` `no_dependency_comes_from_the_visionclaw_repository` `:215` (both feature sets; exactly the six members are path packages); matcher control `the_visionclaw_repo_matcher_catches_known_urls` `:254` | **enforced** |
 | I11 | A permissively licensed crate ships with no AGPL or GPL-3.0 crate (normal and build dependencies, transitively) | `isolation.rs` `no_permissive_crate_depends_on_an_agpl_crate` `:324` (both feature sets; at least two permissive members checked) | **enforced** |
 | I12 | A browser cannot pass itself off as an agent: names registered through ingest and the `agent` kind are refused to network clients | `crates/codescape-server/src/agents.rs`; `crates/codescape-server/tests/live_agents.rs` `a_network_client_cannot_pass_itself_off_as_an_agent` | enforced for names seen since boot |
-| I13 | The agent hook sends only a label, an action kind and file paths inside mapped repositories | `crates/codescape-hook/tests/sender.rs` | enforced |
+| I13 | The agent hook sends only a label, an action kind and the paths of existing files inside mapped repositories, never ignored or secret-looking ones | `crates/codescape-hook/tests/sender.rs` | enforced |
 
 Not invariants yet (recorded so nobody cites them as enforced):
 

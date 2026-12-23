@@ -389,6 +389,25 @@ fn worktrees_and_relative_targets() {
     v["cwd"] = wt.display().to_string().into();
     r.run(v);
     assert_eq!(r.body()["paths"], serde_json::json!(["src/a.rs"]));
+
+    // A linked worktree obeys the excludes of the repository it belongs to.
+    let main = root.join("main/.git");
+    std::fs::create_dir_all(main.join("info")).unwrap();
+    std::fs::create_dir_all(main.join("worktrees/fix")).unwrap();
+    std::fs::write(main.join("info/exclude"), "mine.rs\n").unwrap();
+    std::fs::write(main.join("worktrees/fix/commondir"), "../..\n").unwrap();
+    let link = format!("gitdir: {}\n", main.join("worktrees/fix").display());
+    std::fs::write(wt.join(".git"), link).unwrap();
+    for (name, want) in [
+        ("mine.rs", serde_json::json!([])),
+        ("b.rs", serde_json::json!(["b.rs"])),
+    ] {
+        std::fs::write(wt.join(name), "x").unwrap();
+        let mut v = r.tool("Read", serde_json::json!({"file_path": wt.join(name)}));
+        v["cwd"] = wt.display().to_string().into();
+        r.run(v);
+        assert_eq!(r.body()["paths"], want, "{name}");
+    }
 }
 
 #[test]
@@ -530,4 +549,126 @@ fn subagent_ids_tell_many_apart_and_never_show_their_text() {
     ));
     let actor = r.body()["actor"].as_str().unwrap().to_owned();
     assert!(!actor.contains("merg"), "{actor}");
+}
+
+/// Everything here is inside the mapped repository.
+#[test]
+fn names_of_secret_ignored_and_absent_files_are_never_sent() {
+    let r = rig();
+    let git = |dir: &Path| std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+    git(&r.repo);
+    let put = |p: &str, text: &str| {
+        let p = r.repo.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put(".gitignore", "build/\n*.log\n!keep.log\n");
+    put("src/.gitignore", "/local-*.rs\n");
+    put(".git/info/exclude", "mine.txt\n");
+    let refused = [
+        // Where keys live.
+        "key.pem",
+        "deploy/ID_RSA",
+        "credentials.json",
+        "src/aws-credentials.yaml",
+        "secrets/acme.txt",
+        "config/Secret_Acme.toml",
+        "prod.env",
+        "passwords.txt",
+        "api-token.txt",
+        "infra/prod.tfvars",
+        "wallet.kdbx",
+        // Ignored by git: at the root, in a directory, below, and privately.
+        "build/acme/x.rs",
+        "acme.log",
+        "src/local-acme.rs",
+        "mine.txt",
+        // Would read as another name on screen.
+        "src/a\u{202e}sr.rs",
+        "src/a\u{200b}.rs",
+    ];
+    for p in refused {
+        put(p, "x");
+    }
+    for p in refused.into_iter().chain(["src/what I am working on"]) {
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            let mut v = r.tool("Read", serde_json::json!({"file_path": r.repo.join(p)}));
+            v["hook_event_name"] = event.into();
+            r.run(v);
+            assert_eq!(r.body()["paths"], serde_json::json!([]), "{p:?}");
+        }
+    }
+    // Ordinary files still show, tracked or not yet.
+    for p in [
+        "src/a.rs",
+        "src/tokenizer.rs",
+        "src/token.rs",
+        "keep.log",
+        "docs/caf\u{e9} notes.md",
+        ".github/ci.yml",
+        "nested/local-a.rs",
+    ] {
+        put(p, "x");
+        r.run(r.tool("Read", serde_json::json!({"file_path": r.repo.join(p)})));
+        assert_eq!(
+            r.body()["paths"],
+            serde_json::json!([format!("/repos/proj/{p}")])
+        );
+    }
+}
+
+/// `link/../x` is not `x` when `link` leads elsewhere.
+#[test]
+fn a_parent_step_after_a_symlink_names_nothing() {
+    let r = rig();
+    let root = r.repo.parent().unwrap();
+    std::fs::create_dir_all(root.join("private/dir")).unwrap();
+    std::fs::write(root.join("private/plan.txt"), "x").unwrap();
+    std::fs::write(r.repo.join("plan.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(root.join("private/dir"), r.repo.join("link")).unwrap();
+    let p = format!("{}/link/../plan.txt", r.repo.display());
+    r.run(r.tool("Grep", serde_json::json!({"path": p, "pattern": "x"})));
+    assert_eq!(r.body()["paths"], serde_json::json!([]));
+}
+
+#[test]
+fn a_wide_mapping_does_not_open_the_home_directory() {
+    let mut r = rig();
+    let home = r.repo.parent().unwrap().to_path_buf();
+    for p in [".ssh/config", ".aws/x", "docs/diary.md", "proj/src/a.rs"] {
+        std::fs::create_dir_all(home.join(p).parent().unwrap()).unwrap();
+        std::fs::write(home.join(p), "x").unwrap();
+    }
+    let above = home.parent().unwrap().display().to_string();
+    for (from, file, sent) in [
+        (format!("{}/*", home.display()), ".ssh/config", false),
+        (format!("{}/*", home.display()), "proj/src/a.rs", true),
+        (home.display().to_string(), "docs/diary.md", false),
+        (format!("{above}/*"), "docs/diary.md", false),
+        (above.clone(), "docs/diary.md", false),
+    ] {
+        let (port, requests) = listen();
+        r.config = write_config(
+            r.dir.path(),
+            &format!("http://127.0.0.1:{port}"),
+            serde_json::json!([{"from": from, "to": ""}]),
+            serde_json::json!({"report_outside": true}),
+        );
+        r.requests = requests;
+        let input = r.tool("Read", serde_json::json!({"file_path": home.join(file)}));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_codescape-hook"))
+            .env_clear()
+            .env("HOME", &home)
+            .arg("--config")
+            .arg(&r.config)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        child.wait().unwrap();
+        let paths = r.body()["paths"].as_array().unwrap().len();
+        assert_eq!(paths, usize::from(sent), "{from} {file}");
+    }
 }

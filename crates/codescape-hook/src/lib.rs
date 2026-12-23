@@ -11,6 +11,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 
 /// The configuration file (JSON).
@@ -47,6 +48,7 @@ pub struct Config {
     pub authority: String,
     token_file: PathBuf,
     mappings: Vec<Mapping>,
+    home: Option<PathBuf>,
     label: String,
     custom_agent_types: bool,
     report_outside: bool,
@@ -82,6 +84,7 @@ impl Config {
             authority: authority.to_owned(),
             token_file: PathBuf::from(expand(&raw.token_file.to_string_lossy())),
             mappings,
+            home,
             label: if label.is_empty() {
                 "claude".into()
             } else {
@@ -100,44 +103,44 @@ impl Config {
     }
 
     /// The mapping holding the absolute, normalised `path`, with the matched
-    /// root directory and the remainder. The longest root wins.
+    /// root directory and the remainder. The longest root wins. A root holding
+    /// the home directory is no repository, whatever a pattern matched.
     fn locate(&self, path: &Path) -> Option<(&Mapping, PathBuf, PathBuf)> {
         self.mappings
             .iter()
             .filter_map(|m| {
                 let root = match_root(&m.from, path)?;
+                if self.home.as_ref().is_some_and(|h| h.starts_with(&root)) {
+                    return None;
+                }
                 let rest = path.strip_prefix(&root).ok()?.to_path_buf();
                 Some((m, root, rest))
             })
             .max_by_key(|(_, root, _)| root.as_os_str().len())
     }
 
-    /// The server's name for `path`, or `None` when it must not be sent.
+    /// The server's name for `path`, or `None` when it must not be sent. Only
+    /// files that exist: a missing one's name may be any words at all.
     fn map(&self, path: &str, cwd: Option<&Path>) -> Option<String> {
-        if path.len() > 1024 || path.chars().any(char::is_control) {
+        if path.len() > 1024 || path.chars().any(deceptive) {
             return None;
         }
         let path = Path::new(path);
-        let absolute = if path.is_absolute() {
+        let absolute = normalise(&if path.is_absolute() {
             path.to_path_buf()
         } else {
             cwd?.join(path)
-        };
-        let lexical = normalise(&absolute)?;
-        let (mapping, root, rest) = self.locate(&lexical)?;
-        // Hidden entries (`.env`, `.ssh`, `.git`…) are where keys live.
-        let hidden = rest.components().any(|c| {
-            let c = c.as_os_str().to_string_lossy();
-            c.starts_with('.') && c != ".github"
-        });
-        if rest.as_os_str().is_empty() || hidden || lexical.is_dir() {
+        })?;
+        let (mapping, root, rest) = self.locate(&absolute)?;
+        let rest = rest.to_str()?;
+        if rest.split('/').any(private_name) || !absolute.is_file() {
             return None;
         }
         // A symlink must not name something outside the repository.
-        if !resolve(&lexical).starts_with(resolve(&root)) {
+        let real = absolute.canonicalize().ok()?;
+        if !real.starts_with(root.canonicalize().ok()?) || ignored(&root, &absolute) {
             return None;
         }
-        let rest = rest.to_str()?;
         Some(if mapping.to.is_empty() {
             rest.to_owned()
         } else {
@@ -162,6 +165,90 @@ fn safe_target(to: &str, home: Option<&Path>) -> bool {
         && !home.is_some_and(|h| h != Path::new("/") && p.starts_with(h))
 }
 
+/// Control characters, and those that hide or reorder text on screen.
+fn deceptive(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Whether one component of a path looks like a place for keys: hidden (`.env`,
+/// `.ssh`, `.git`), called after secrets, or a key file by its name or type.
+fn private_name(name: &str) -> bool {
+    const KEY_TYPES: [&str; 18] = [
+        "pem", "key", "p8", "p12", "pfx", "jks", "keystore", "kdbx", "ppk", "asc", "gpg", "pgp",
+        "age", "ovpn", "env", "tfvars", "tfstate", "htpasswd",
+    ];
+    const DATA_TYPES: [&str; 9] = [
+        "", "txt", "json", "yaml", "yml", "toml", "ini", "conf", "cfg",
+    ];
+    let name = name.to_lowercase();
+    if name.starts_with('.') && name != ".github" {
+        return true;
+    }
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((&name, ""));
+    // `token.rs` is code; `token.txt` is a token.
+    let holds_token = DATA_TYPES.contains(&kind)
+        && stem.split(|c: char| !c.is_alphanumeric()).any(|w| {
+            matches!(
+                w,
+                "token" | "tokens" | "key" | "keys" | "apikey" | "apikeys"
+            )
+        });
+    ["secret", "credential", "passw"]
+        .iter()
+        .any(|w| name.contains(w))
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+            .iter()
+            .any(|k| name.starts_with(k))
+        || KEY_TYPES.contains(&kind)
+        || holds_token
+}
+
+/// Whether git ignores `file`, by the rules of the repository holding `root`:
+/// each directory's `.gitignore`, `info/exclude` and the user's own excludes.
+fn ignored(root: &Path, file: &Path) -> bool {
+    let top = root
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .unwrap_or(root);
+    let Ok(rest) = file.strip_prefix(top) else {
+        return true;
+    };
+    let mut exclude = GitignoreBuilder::new(top);
+    exclude.add(git_dir(top).join("info/exclude"));
+    // Later rules outrank earlier ones.
+    let mut rules = vec![Gitignore::global().0];
+    rules.extend(exclude.build());
+    let mut at = top.to_path_buf();
+    let mut parts = rest.components().peekable();
+    while let Some(part) = parts.next() {
+        rules.push(Gitignore::new(at.join(".gitignore")).0);
+        at.push(part);
+        let is_dir = parts.peek().is_some();
+        let verdict = rules
+            .iter()
+            .rev()
+            .map(|r| r.matched(&at, is_dir))
+            .find(|m| !m.is_none());
+        // Nothing below an ignored directory can be brought back.
+        if verdict.is_some_and(|m| m.is_ignore()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The directory shared by a repository's worktrees, where `info/` is.
+fn git_dir(top: &Path) -> PathBuf {
+    let dot = top.join(".git");
+    let linked = std::fs::read_to_string(&dot).ok().and_then(|t| {
+        let own = top.join(t.strip_prefix("gitdir:")?.trim());
+        let common = std::fs::read_to_string(own.join("commondir")).ok()?;
+        Some(own.join(common.trim()))
+    });
+    linked.unwrap_or(dot)
+}
+
 /// The directory of `path` that `from` names, if any.
 fn match_root(from: &str, path: &Path) -> Option<PathBuf> {
     let Some(prefix) = from.strip_suffix('*') else {
@@ -171,43 +258,16 @@ fn match_root(from: &str, path: &Path) -> Option<PathBuf> {
     let parent = Path::new(if parent.is_empty() { "/" } else { parent });
     let name = path.strip_prefix(parent).ok()?.components().next()?;
     let name = name.as_os_str().to_str()?;
-    name.starts_with(stem).then(|| parent.join(name))
+    // As in a shell, `*` does not match a hidden directory.
+    let hidden = name.starts_with('.') && stem.is_empty();
+    (name.starts_with(stem) && !hidden).then(|| parent.join(name))
 }
 
-/// Resolve `.` and `..` textually; `None` when `..` climbs past the root.
+/// An absolute path without `.`; `None` for one with `..`, which after a
+/// symlink does not lead where it reads.
 fn normalise(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out.is_absolute().then_some(out)
-}
-
-/// Follow symlinks as far as the path exists; keep the rest as written.
-fn resolve(path: &Path) -> PathBuf {
-    for existing in path.ancestors() {
-        if let Ok(real) = existing.canonicalize() {
-            let rest = path.strip_prefix(existing).unwrap_or(Path::new(""));
-            return if rest.as_os_str().is_empty() {
-                real
-            } else {
-                real.join(rest)
-            };
-        }
-        // A dangling link points somewhere unknown: match nothing.
-        if existing.is_symlink() {
-            return PathBuf::new();
-        }
-    }
-    path.to_path_buf()
+    let plain = path.is_absolute() && !path.components().any(|c| c == Component::ParentDir);
+    plain.then(|| path.components().collect())
 }
 
 /// Letters, digits, `-` and `_` only, at most `max` characters.

@@ -21,9 +21,10 @@ the agents. The ingest listener existed but nothing sent to it; the sender was a
 hook in another product. The map is readable by anyone on the local network.
 
 ## Decision
-- A sixth crate, `codescape-hook` (AGPL-3.0-only, `serde` only), is the sender.
-  It builds each report from an allowlist (label, action kind, paths inside
-  configured repositories), does the path mapping itself, always exits 0, is
+- A sixth crate, `codescape-hook` (AGPL-3.0-only; `serde`, and `ignore` for git's rules), is the sender.
+  It builds each report from an allowlist (label, action kind, paths of
+  existing files inside configured repositories that git does not ignore and that
+  are not named like secrets; built-in subagent types only), does the path mapping itself, always exits 0, is
   silent, bounded to 0.9 s and keeps no queue.
 - The sixth crate defines no Codescape wire format: it speaks the ingest JSON.
 - Ingest gains, additively, the events `pre_tool_use`, `session_start`, `leave`
