@@ -184,3 +184,25 @@ describe('a graph layer that spares itself work', () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 });
+
+describe('the graph view at rest', () => {
+  it('has measured the layout where it ended up, not where it was on the way', () => {
+    store.dispatch({ type: 'view', mode: 'graph' });
+    graphAtRest();
+    const model = store.getState().model!;
+    const live = session.pipeline.buffers;
+    const fresh = new FrameState();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 0, 500);
+    const step = () => fresh.update(store.getState(), live, camera, 600, 0.05, new THREE.Vector3());
+    step();
+    const near = fresh.extent;
+    for (let i = 0; i < model.n * 3; i++) live.positions[i] *= 10;
+    live.header[0]++; // a frame has brought the new layout
+    let frames = 0;
+    do step();
+    while (fresh.animating && ++frames < 500);
+    expect(fresh.animating).toBe(false);
+    expect(fresh.extent).toBeGreaterThan(near * 9.5);
+  });
+});
