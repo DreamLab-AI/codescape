@@ -3,6 +3,7 @@
  * external store read through `useSyncExternalStore`. Per-frame data
  * (positions, heat) never goes through here; it lives in the shared buffers.
  */
+import { placeOf } from './presence';
 import { useSyncExternalStore } from 'react';
 import { describeCommand, viewCommandOf } from './commands';
 import { updateModel, buildModel, type GraphModel } from './graph';
@@ -103,6 +104,8 @@ export interface CsState {
   tierMode: 'auto' | Tier;
   currentTier: Tier;
   actors: Record<number, Actor>;
+  /** This browser's name; the actor with this label is the person at the screen. */
+  self: string;
   presence: PresenceEvent[];
   captions: Record<number, CaptionEvent>;
   floor: FloorState;
@@ -124,10 +127,11 @@ export interface CsState {
 export const PRESENCE_CAP = 4000;
 export const ERROR_CAP = 20;
 
-export function initialState(opts: { demo: boolean; server: string }): CsState {
+export function initialState(opts: { demo: boolean; server: string; self?: string }): CsState {
   const conn = (url: string): Connection => ({ status: 'idle', url, attempts: 0 });
   return {
     demo: opts.demo,
+    self: opts.self ?? '',
     server: opts.server,
     events: conn(''),
     positions: conn(''),
@@ -162,6 +166,7 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
 }
 
 export type Action =
+  | { type: 'self'; name: string }
   | { type: 'connection'; channel: 'events' | 'positions'; patch: Partial<Connection> }
   | { type: 'snapshot'; snapshot: GraphModel['snapshot'] }
   | { type: 'snapshot_error'; message: string }
@@ -189,7 +194,8 @@ function pushError(s: CsState, message: string, ts: number): CsState['errors'] {
 
 function recordPresence(s: CsState, p: PresenceEvent): CsState {
   const prev = s.actors[p.actor];
-  const touched = p.node_ids.length ? p.node_ids[p.node_ids.length - 1] : (prev?.focus ?? null);
+  const place = placeOf(p);
+  const touched = place === undefined ? (prev?.focus ?? null) : place;
   const actor: Actor = {
     id: p.actor,
     label: p.actor_label,
@@ -212,6 +218,8 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
 
 export function reduce(s: CsState, a: Action): CsState {
   switch (a.type) {
+    case 'self':
+      return { ...s, self: a.name };
     case 'connection': {
       const cur = s[a.channel];
       return { ...s, [a.channel]: { ...cur, ...a.patch } };

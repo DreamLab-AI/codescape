@@ -18,16 +18,6 @@ export function heatAt(events: readonly PresenceEvent[], t: number, halfLifeMs =
   return heat;
 }
 
-/** Each actor's last touched node at or before `t`. */
-export function actorFocusAt(events: readonly PresenceEvent[], t: number): Map<number, number> {
-  const focus = new Map<number, number>();
-  for (const e of events) {
-    if (e.ts_ms > t) break;
-    if (e.node_ids.length) focus.set(e.actor, e.node_ids[e.node_ids.length - 1]);
-  }
-  return focus;
-}
-
 /** The last `n` distinct nodes an actor touched at or before `t`, oldest first, with event times. */
 export function trailOf(events: readonly PresenceEvent[], actor: number, t: number, n: number, windowMs = 120_000): { id: number; ts: number }[] {
   const out: { id: number; ts: number }[] = [];

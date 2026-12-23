@@ -34,6 +34,7 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-hud dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
 .cs-hud dt { color: var(--dim); }
 .cs-hud dd { margin: 0; font-family: var(--mono); font-size: 12.5px; }
+.cs-name { width: 150px; font: inherit; color: inherit; background: rgba(255,255,255,0.06); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; }
 .cs-led { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; background: #555; vertical-align: middle; }
 .cs-led.open { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
 .cs-led.connecting { background: var(--accent); }

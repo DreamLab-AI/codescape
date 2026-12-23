@@ -7,6 +7,7 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
+import { whoIsHere } from '../presence';
 import { useCs } from '../store';
 import { useScene } from './context';
 import { FLAG_HIGHLIGHT, FLAG_HOVER, FLAG_SELECTED } from './frameState';
@@ -193,8 +194,8 @@ export function Labels() {
     const pinned = new Set<number>();
     if (frame.selectedIndex >= 0) pinned.add(frame.selectedIndex);
     if (frame.hoverIndex >= 0) pinned.add(frame.hoverIndex);
-    for (const a of Object.values(actors)) {
-      const i = a.focus !== null ? m.index.get(a.focus) : undefined;
+    for (const w of whoIsHere({ actors, presence: [], self: '' }, null, Date.now())) {
+      const i = m.index.get(w.focus);
       if (i !== undefined) pinned.add(i);
     }
     const hw = size.width / 2;

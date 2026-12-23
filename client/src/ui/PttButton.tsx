@@ -57,7 +57,15 @@ export function PttButton({ session }: { session: Session }) {
     };
   });
 
-  useEffect(() => () => client.current?.dispose(), []);
+  // The voice socket carries the name, so a new name needs a new one.
+  const name = useCs((s) => s.self);
+  useEffect(
+    () => () => {
+      client.current?.dispose();
+      client.current = null;
+    },
+    [name],
+  );
 
   return (
     <div className="cs-ptt-wrap" title={err ?? reason}>
