@@ -332,10 +332,12 @@ fn subagents_are_named_after_their_session() {
     r.run(r.hook("SubagentStart", sub.clone()));
     let b = r.body();
     assert_eq!(b["event"], "session_start");
-    assert_eq!(b["actor"], "claude-3f9a/Explore-7c2b");
+    let actor = b["actor"].as_str().unwrap().to_owned();
+    assert!(actor.starts_with("claude-3f9a/Explore-"), "{actor}");
     assert_eq!(b["parent"], "claude-3f9a");
     r.run(r.hook("SubagentStop", sub));
-    assert_eq!(r.body()["event"], "leave");
+    let b = r.body();
+    assert_eq!((&b["event"], &b["actor"]), (&"leave".into(), &actor.into()));
     // A hostile agent type cannot smuggle text or break the name's shape.
     r.run(r.hook("SubagentStart", serde_json::json!({"agent_id": "../../x", "agent_type": format!("a b/\n<{}>", "z".repeat(200))})));
     let actor = r.body()["actor"].as_str().unwrap().to_owned();
@@ -471,4 +473,61 @@ fn a_stdin_left_open_does_not_hang_the_agent() {
     let _held = child.stdin.take();
     assert_eq!(child.wait().unwrap().code(), Some(0));
     assert!(start.elapsed() < Duration::from_millis(1400));
+}
+
+#[test]
+fn a_custom_subagent_type_is_free_text_and_stays_private() {
+    let mut r = rig();
+    let sub = |t: &str| serde_json::json!({"agent_id": "a85789c57b89b7ec0", "agent_type": t});
+    let kind = |r: &Rig| {
+        let b = r.body();
+        let actor = b["actor"].as_str().unwrap().to_owned();
+        let (_, name) = actor.split_once('/').unwrap();
+        name.rsplit_once('-').unwrap().0.to_owned()
+    };
+    for (given, shown) in [
+        ("Explore", "Explore"),
+        ("general-purpose", "general-purpose"),
+        ("acme-takeover", "agent"),
+        ("my-plugin:reviewer", "agent"),
+        ("", "agent"),
+    ] {
+        r.run(r.hook("SubagentStart", sub(given)));
+        assert_eq!(kind(&r), shown, "{given:?}");
+    }
+    // The owner may ask for them.
+    let (port, requests) = listen();
+    r.config = write_config(
+        r.dir.path(),
+        &format!("http://127.0.0.1:{port}"),
+        serde_json::json!([{"from": r.repo, "to": "/repos/proj"}]),
+        serde_json::json!({"custom_agent_types": true}),
+    );
+    r.requests = requests;
+    r.run(r.hook("SubagentStart", sub("acme-takeover")));
+    assert_eq!(kind(&r), "acme-takeover");
+}
+
+/// Claude Code 2.1.354 sends `a` and sixteen hex digits, and a teammate's id
+/// holds its chosen name.
+#[test]
+fn subagent_ids_tell_many_apart_and_never_show_their_text() {
+    let r = rig();
+    let mut actors = std::collections::HashSet::new();
+    // All share their first four characters.
+    let ids: Vec<String> = (0..40).map(|i| format!("a857{i:013x}")).collect();
+    for id in &ids {
+        r.run(r.hook(
+            "SubagentStart",
+            serde_json::json!({"agent_id": id, "agent_type": "Explore"}),
+        ));
+        actors.insert(r.body()["actor"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(actors.len(), ids.len(), "two subagents became one");
+    r.run(r.hook(
+        "SubagentStart",
+        serde_json::json!({"agent_id": "merger@acme", "agent_type": "Explore"}),
+    ));
+    let actor = r.body()["actor"].as_str().unwrap().to_owned();
+    assert!(!actor.contains("merg"), "{actor}");
 }

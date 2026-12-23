@@ -50,7 +50,7 @@ mkdir -p ~/.config/codescape-hook
 | `label` | First part of each agent's name (default `claude`; letters, digits, `-`, `_`) |
 | `paths[].from` | A checkout as the agent sees it. `~/` is your home. A final `*` matches the rest of one directory name, for worktrees |
 | `paths[].to` | The server's mount of that repository (the right-hand side of a `--repo label=/path`), or `""` to send paths relative to the repository root. A target under a home directory is ignored |
-| `agent_types` | `false` names every subagent `agent-xxxx` instead of by its type |
+| `custom_agent_types` | `true` also names subagents of a type you or a plugin defined. By default those are `agent-xxxxxx`, and only Claude Code's own types (`Explore`, `Plan`, `general-purpose`, …) are named |
 | `report_outside` | `true` also shows sessions working outside every mapped repository (label and action only) |
 
 The longest matching `from` wins. Because the hook does the mapping, the server
@@ -112,14 +112,14 @@ nothing. Nothing is queued or retried: if the server is away, the event is lost.
 One `POST /ingest/v1/activity` per event:
 
 ```json
-{"actor":"claude-3f9a/Explore-7c2b","kind":"agent","event":"post_tool_use",
+{"actor":"claude-3f9a/Explore-0b71e4","kind":"agent","event":"post_tool_use",
  "parent":"claude-3f9a","tool":"Read",
  "paths":["/repos/estate/codescape/client/src/store.ts"],"ts_ms":1798059156139}
 ```
 
 | Field | Content |
 |---|---|
-| `actor` | your `label`, four characters of the session id; for a subagent, `/`, its type and four characters of its id |
+| `actor` | your `label`, four characters of the session id; for a subagent, `/`, its built-in type (else `agent`) and six hex digits made from its id |
 | `parent` | a subagent's session name |
 | `event` | `pre_tool_use`, `post_tool_use`, `user_prompt`, `session_start`, `stop` or `leave` |
 | `tool` | one of `Read`, `Search`, `Edit`, `Write`, `Bash`, `Agent`, `Web`, `Tool` |
@@ -141,10 +141,10 @@ connected to), or any path that
 A session whose working directory and files are all outside the map sends only
 `leave` events, which name nobody the server has not already seen.
 
-Two things to weigh: **file names** inside mapped repositories are shown to
-everyone who can see the map, and a **custom subagent type** is part of its name
-(set `agent_types` to `false` if those names are private). The server
-additionally names to browsers only files that are in its graph.
+To weigh: **file names** inside mapped repositories are shown to everyone who
+can see the map, and `label` and, if you turn it on, `custom_agent_types` show
+words someone chose. The server additionally names to browsers only files that
+are in its graph.
 
 ## What you see
 

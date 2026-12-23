@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,14 +22,10 @@ struct ConfigFile {
     paths: Vec<Mapping>,
     #[serde(default)]
     label: Option<String>,
-    #[serde(default = "yes")]
-    agent_types: bool,
+    #[serde(default)]
+    custom_agent_types: bool,
     #[serde(default)]
     report_outside: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// One mapped repository: the checkout as the agent sees it, and as the server does.
@@ -51,7 +48,7 @@ pub struct Config {
     token_file: PathBuf,
     mappings: Vec<Mapping>,
     label: String,
-    agent_types: bool,
+    custom_agent_types: bool,
     report_outside: bool,
 }
 
@@ -90,7 +87,7 @@ impl Config {
             } else {
                 label
             },
-            agent_types: raw.agent_types,
+            custom_agent_types: raw.custom_agent_types,
             report_outside: raw.report_outside,
         })
     }
@@ -221,6 +218,27 @@ fn slug(s: &str, max: usize) -> String {
         .collect()
 }
 
+/// Subagent types that come with Claude Code. Any other type is a name someone
+/// chose, which can say what they are working on.
+const BUILT_IN_TYPES: [&str; 8] = [
+    "Explore",
+    "Plan",
+    "claude",
+    "claude-code-guide",
+    "fork",
+    "general-purpose",
+    "statusline-setup",
+    "web-fetch",
+];
+
+/// Six hex digits that tell a session's subagents apart. Hashed, because ids
+/// share their first letter and a teammate's id contains its chosen name.
+fn id_tag(id: &str) -> String {
+    let mut h = std::hash::DefaultHasher::new();
+    id.hash(&mut h);
+    format!("{:06x}", h.finish() & 0xff_ffff)
+}
+
 /// The fields of a hook event that are read. Everything else, including every
 /// prompt, command and result, is skipped by the parser.
 #[derive(Debug, Deserialize)]
@@ -301,15 +319,14 @@ pub fn report(config: &Config, input: &[u8], now_ms: u64) -> Option<Report> {
     let session = format!("{}-{session}", config.label);
     let (actor, parent) = match hook.agent_id.as_deref() {
         Some(id) => {
-            let id = id.strip_prefix("agent-").unwrap_or(id);
-            let id: String = slug(id, 64).chars().filter(|&c| c != '-').take(4).collect();
             if id.is_empty() {
                 return None;
             }
+            let id = id_tag(id);
             let kind = hook
                 .agent_type
                 .as_deref()
-                .filter(|_| config.agent_types)
+                .filter(|t| config.custom_agent_types || BUILT_IN_TYPES.contains(t))
                 .map(|t| slug(t, 24))
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| "agent".into());
