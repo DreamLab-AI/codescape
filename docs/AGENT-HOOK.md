@@ -63,8 +63,9 @@ else `$XDG_CONFIG_HOME/codescape-hook/config.json`, else
 ## Claude Code settings
 
 Merge into `~/.claude/settings.json`, with the real path to the binary. Events
-that happen during work run `async`, so the agent never waits. The two that end
-an agent run in the foreground, so they are not cancelled with the session; the
+that happen during work run `async`, so the agent never waits. `Interrupt`, where
+`async` is ignored, and the two events that end
+an agent run in the foreground, so the last two are not cancelled with the session; the
 hook gives up after 0.9 s at the very worst, inside Claude Code's 1.5 s budget
 for `SessionEnd`.
 
