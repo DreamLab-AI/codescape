@@ -240,11 +240,17 @@ export function reduce(s: CsState, a: Action): CsState {
           return { ...s, floor: floorOf(e) };
         case 'query': {
           const q = queryOf(e);
+          // Candidates without nodes ask the user to choose: an earlier answer must not stay lit under the question.
           const highlight: Highlight | null =
-            q.node_ids.length || q.path.length ? { command: q.command, ids: q.node_ids, path: q.path, edgePairs: q.edge_pairs } : s.highlight;
+            q.node_ids.length || q.path.length
+              ? { command: q.command, ids: q.node_ids, path: q.path, edgePairs: q.edge_pairs }
+              : q.candidates.length
+                ? null
+                : s.highlight;
           let next: CsState = { ...s, query: q, highlight };
+          // The server lists the chosen node among the candidates too, so they are alternatives, not a reason to wait.
           const first = q.path[0] ?? q.node_ids[0];
-          if (first !== undefined && q.candidates.length === 0 && s.model?.index.has(first)) {
+          if (first !== undefined && s.model?.index.has(first)) {
             next = reduce(next, { type: 'select', id: first, fly: true });
           }
           return next;

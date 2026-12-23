@@ -20,3 +20,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - `deploy/codescape-entrypoint.sh` builds from a read-only checkout at `${CODESCAPE_SRC:-/app/codescape}`, takes the GPU sources from `${CODESCAPE_GPU_SRC:-/app/crates/visionclaw-gpu}`, and builds the client from a writable copy whose `node_modules` falls back to `${CODESCAPE_NODE_MODULES:-/app/client/node_modules}`. Vite loads its config with `--configLoader runner` and caches under the copy, so nothing is written into a shared `node_modules`.
 - The client's Vite cache moves from `node_modules/.vite` to `client/.vite` (override `CODESCAPE_VITE_CACHE`); the bundle is written to `target/codescape-dist` (override `CODESCAPE_DIST`).
 - The `dogfood` ingest smoke test reads this repository's own `crates/`.
+- `focus`, `explain`, `callers`, `callees`, `affected` and `path` select and fly to their answer whenever there is one, with the candidates as alternatives. A name that matches nothing exactly is said to be inexact ("No exact match for X; nearest is Y"), and `callers`, `callees` and `affected` then return no nodes until one is chosen. The same holds for spoken commands.
+
+### Fixed
+- A scene link (`?repo=`) passes its repository to every REST call as well as the sockets, and a page whose snapshot and streams name different repositories says so and applies nothing.

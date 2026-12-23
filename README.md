@@ -71,7 +71,7 @@ Language buttons, `hide tests` and the community chips work on the live scene. B
 | ![Language and test filters applied at L2](docs/screenshots/04-filter-rust-no-tests.png) | ![One Leiden community isolated](docs/screenshots/06-community-isolate.png) |
 
 ### Typed commands
-The command box takes the same grammar as push-to-talk ([Voice and typed commands](#voice-and-typed-commands)). Names are resolved fuzzily and the ranked candidates are shown, so a near miss is visible rather than silently wrong.
+The command box takes the same grammar as push-to-talk ([Voice and typed commands](#voice-and-typed-commands)). Names are resolved fuzzily and the ranked candidates are shown, so a near miss is visible rather than silently wrong; without an exact match, `callers`, `callees` and `affected` ask which one you meant.
 
 | `focus on whelk` | `callers of apply_delta` |
 |---|---|

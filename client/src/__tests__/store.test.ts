@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { PresenceEvent, ServerEvent } from '../protocol';
+import type { GraphSnapshot, PresenceEvent, QueryResult, ServerEvent } from '../protocol';
 import { createStore, initialState, PRESENCE_CAP, reduce, type CsState } from '../store';
 import { node, smallSnapshot } from './fixtures';
+import served from './fixtures/query_results.json';
 
 const base = (): CsState => reduce(initialState({ demo: false, server: 'x' }), { type: 'snapshot', snapshot: smallSnapshot() });
 const srv = (s: CsState, event: ServerEvent) => reduce(s, { type: 'server', event, nowMs: 1000 });
@@ -63,14 +64,45 @@ describe('store reducers', () => {
     expect(s.selection).toBe(110);
   });
 
-  it('a query with candidates waits for disambiguation; one without selects and highlights', () => {
-    let s = base();
-    s = srv(s, { type: 'query', command: 'focus n', node_ids: [], edge_pairs: [], path: [], candidates: [['n100', 100], ['n101', 101]], answer: '2 matches' });
-    expect(s.selection).toBeNull();
-    expect(s.query?.candidates.length).toBe(2);
-    s = srv(s, { type: 'query', command: 'callers n101', node_ids: [101, 100], edge_pairs: [[100, 101]], path: [], candidates: [], answer: '' });
-    expect(s.selection).toBe(101);
-    expect(s.highlight?.ids).toEqual([101, 100]);
+  // The answers are the server's own JSON (crates/codescape-server/src/queries.rs writes the file).
+  describe("the server's answers", () => {
+    const { snapshot, answers } = served as unknown as { snapshot: GraphSnapshot; answers: Record<string, { text: string; result: QueryResult }> };
+    const loaded = () => reduce(initialState({ demo: false, server: 'x' }), { type: 'snapshot', snapshot });
+    const answer = (name: string, s = loaded()) => srv(s, { type: 'query', ...answers[name].result });
+
+    for (const name of ['unique', 'ambiguous', 'inexact', 'callers', 'explain', 'path']) {
+      it(`${name}: selects and flies to the answer, once`, () => {
+        const before = loaded();
+        const s = answer(name, before);
+        const r = answers[name].result;
+        expect(r.node_ids.length).toBeGreaterThan(0);
+        expect(s.selection).toBe(r.path[0] ?? r.node_ids[0]);
+        expect(s.cameraCue).toEqual({ kind: 'focus', n: before.cameraCue.n + 1 });
+        expect(s.highlight).toMatchObject({ ids: r.node_ids, path: r.path });
+        expect(s.query?.candidates).toEqual(r.candidates);
+      });
+    }
+
+    it('keeps the alternatives of an ambiguous name on offer', () => {
+      const s = answer('ambiguous');
+      expect(s.query!.candidates.length).toBeGreaterThan(1);
+      expect(s.query!.candidates[0][1]).toBe(s.selection);
+    });
+
+    it('waits when the server only offers candidates, and drops the old highlight', () => {
+      const lit = answer('callers');
+      const s = answer('callers_inexact', lit);
+      expect(s.query?.answer).toMatch(/^No exact match for apply_decisions; nearest is /);
+      expect(s.selection).toBe(lit.selection);
+      expect(s.cameraCue).toBe(lit.cameraCue);
+      expect(s.highlight).toBeNull();
+    });
+
+    it('leaves the view alone when nothing matched', () => {
+      const lit = answer('callers');
+      const s = answer('missing', lit);
+      expect(s).toMatchObject({ selection: lit.selection, highlight: lit.highlight, cameraCue: lit.cameraCue });
+    });
   });
 
   it('applies deltas, records when nodes appeared, and drops a removed selection', () => {

@@ -1,0 +1,491 @@
+{
+  "snapshot": {
+    "repo": "fixture",
+    "epoch": 1,
+    "revision": 1,
+    "generated_at_ms": 0,
+    "nodes": [
+      {
+        "id": 1,
+        "key": "src_decide",
+        "kind": "file",
+        "lang": "rust",
+        "label": "decide.rs",
+        "path": "src/decide.rs",
+        "span": {
+          "start_line": 1,
+          "end_line": 11
+        },
+        "parent": 11,
+        "community": 1,
+        "cluster": 1,
+        "importance": 0.20833333,
+        "tier": "l1",
+        "size": 11
+      },
+      {
+        "id": 2,
+        "key": "src_decide_apply_decision",
+        "kind": "function",
+        "lang": "rust",
+        "label": "apply_decision",
+        "path": "src/decide.rs",
+        "span": {
+          "start_line": 1,
+          "end_line": 4
+        },
+        "parent": 1,
+        "community": 1,
+        "cluster": 1,
+        "importance": 1.0,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 3,
+        "key": "src_decide_plan",
+        "kind": "struct",
+        "lang": "rust",
+        "label": "Plan",
+        "path": "src/decide.rs",
+        "span": {
+          "start_line": 5,
+          "end_line": 11
+        },
+        "parent": 1,
+        "community": 1,
+        "cluster": 1,
+        "importance": 0.0,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 4,
+        "key": "src_decide_plan_to_bytes",
+        "kind": "method",
+        "lang": "rust",
+        "label": "to_bytes",
+        "path": "src/decide.rs",
+        "span": {
+          "start_line": 8,
+          "end_line": 11
+        },
+        "parent": 1,
+        "community": 1,
+        "cluster": 1,
+        "importance": 0.20833333,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 5,
+        "key": "src_wire",
+        "kind": "file",
+        "lang": "rust",
+        "label": "wire.rs",
+        "path": "src/wire.rs",
+        "span": {
+          "start_line": 1,
+          "end_line": 11
+        },
+        "parent": 11,
+        "community": 2,
+        "cluster": 1,
+        "importance": 0.20833333,
+        "tier": "l1",
+        "size": 11
+      },
+      {
+        "id": 6,
+        "key": "src_wire_frame",
+        "kind": "struct",
+        "lang": "rust",
+        "label": "Frame",
+        "path": "src/wire.rs",
+        "span": {
+          "start_line": 1,
+          "end_line": 8
+        },
+        "parent": 5,
+        "community": 2,
+        "cluster": 1,
+        "importance": 0.0,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 7,
+        "key": "src_wire_frame_to_bytes",
+        "kind": "method",
+        "lang": "rust",
+        "label": "to_bytes",
+        "path": "src/wire.rs",
+        "span": {
+          "start_line": 4,
+          "end_line": 8
+        },
+        "parent": 5,
+        "community": 2,
+        "cluster": 1,
+        "importance": 0.20833333,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 8,
+        "key": "src_wire_encode_frame",
+        "kind": "function",
+        "lang": "rust",
+        "label": "encode_frame",
+        "path": "src/wire.rs",
+        "span": {
+          "start_line": 9,
+          "end_line": 11
+        },
+        "parent": 5,
+        "community": 2,
+        "cluster": 1,
+        "importance": 1.0,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 9,
+        "key": "tests_wire_test",
+        "kind": "file",
+        "lang": "rust",
+        "label": "wire_test.rs",
+        "path": "tests/wire_test.rs",
+        "span": {
+          "start_line": 1,
+          "end_line": 3
+        },
+        "parent": 12,
+        "community": 3,
+        "cluster": 2,
+        "importance": 0.0,
+        "tier": "l1",
+        "size": 3
+      },
+      {
+        "id": 10,
+        "key": "tests_wire_test_wire_round_trip",
+        "kind": "function",
+        "lang": "rust",
+        "label": "wire_round_trip",
+        "path": "tests/wire_test.rs",
+        "span": {
+          "start_line": 1,
+          "end_line": 3
+        },
+        "parent": 9,
+        "community": 3,
+        "cluster": 2,
+        "importance": 0.0,
+        "tier": "l2",
+        "size": 0
+      },
+      {
+        "id": 11,
+        "key": "\u0001dir:src",
+        "kind": "directory",
+        "lang": "other",
+        "label": "src",
+        "path": "src",
+        "span": null,
+        "parent": 0,
+        "community": 1,
+        "cluster": 1,
+        "importance": 0.20833333,
+        "tier": "l0",
+        "size": 2
+      },
+      {
+        "id": 12,
+        "key": "\u0001dir:tests",
+        "kind": "directory",
+        "lang": "other",
+        "label": "tests",
+        "path": "tests",
+        "span": null,
+        "parent": 0,
+        "community": 3,
+        "cluster": 2,
+        "importance": 0.0,
+        "tier": "l0",
+        "size": 1
+      }
+    ],
+    "edges": [
+      {
+        "source": 1,
+        "target": 2,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 1,
+        "target": 3,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 3,
+        "target": 4,
+        "relation": "method",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 4,
+        "target": 2,
+        "relation": "calls",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 5,
+        "target": 8,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 5,
+        "target": 6,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 6,
+        "target": 7,
+        "relation": "method",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 7,
+        "target": 8,
+        "relation": "calls",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 8,
+        "target": 2,
+        "relation": "calls",
+        "weight": 1.0,
+        "confidence": "inferred"
+      },
+      {
+        "source": 9,
+        "target": 10,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 1,
+        "target": 4,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 5,
+        "target": 7,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 11,
+        "target": 1,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 11,
+        "target": 5,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      },
+      {
+        "source": 12,
+        "target": 9,
+        "relation": "contains",
+        "weight": 1.0,
+        "confidence": "extracted"
+      }
+    ]
+  },
+  "answers": {
+    "unique": {
+      "text": "focus encode_frame",
+      "result": {
+        "command": "{\"focus\":{\"name\":\"encode_frame\"}}",
+        "node_ids": [
+          8
+        ],
+        "edge_pairs": [],
+        "path": [],
+        "candidates": [
+          [
+            "encode_frame — src/wire.rs:9",
+            8
+          ],
+          [
+            "Frame — src/wire.rs:1",
+            6
+          ]
+        ],
+        "answer": "Focused function encode_frame in src/wire.rs:9. Also: number 2 Frame — src/wire.rs:1."
+      }
+    },
+    "ambiguous": {
+      "text": "focus to_bytes",
+      "result": {
+        "command": "{\"focus\":{\"name\":\"to_bytes\"}}",
+        "node_ids": [
+          4
+        ],
+        "edge_pairs": [],
+        "path": [],
+        "candidates": [
+          [
+            "to_bytes — src/decide.rs:8",
+            4
+          ],
+          [
+            "to_bytes — src/wire.rs:4",
+            7
+          ]
+        ],
+        "answer": "Focused method to_bytes in src/decide.rs:8. Also: number 2 to_bytes — src/wire.rs:4."
+      }
+    },
+    "inexact": {
+      "text": "focus apply_decisions",
+      "result": {
+        "command": "{\"focus\":{\"name\":\"apply_decisions\"}}",
+        "node_ids": [
+          2
+        ],
+        "edge_pairs": [],
+        "path": [],
+        "candidates": [
+          [
+            "apply_decision — src/decide.rs:1",
+            2
+          ]
+        ],
+        "answer": "No exact match for apply_decisions; nearest is function apply_decision in src/decide.rs:1."
+      }
+    },
+    "missing": {
+      "text": "focus zzqqxx",
+      "result": {
+        "command": "{\"focus\":{\"name\":\"zzqqxx\"}}",
+        "node_ids": [],
+        "edge_pairs": [],
+        "path": [],
+        "candidates": [],
+        "answer": "I could not find zzqqxx."
+      }
+    },
+    "callers": {
+      "text": "callers of apply_decision",
+      "result": {
+        "command": "{\"callers\":{\"target\":{\"name\":\"apply_decision\"},\"depth\":1}}",
+        "node_ids": [
+          2,
+          4,
+          8
+        ],
+        "edge_pairs": [
+          [
+            4,
+            2
+          ],
+          [
+            8,
+            2
+          ]
+        ],
+        "path": [],
+        "candidates": [
+          [
+            "apply_decision — src/decide.rs:1",
+            2
+          ]
+        ],
+        "answer": "2 callers reach function apply_decision in src/decide.rs:1."
+      }
+    },
+    "callers_inexact": {
+      "text": "callers of apply_decisions",
+      "result": {
+        "command": "{\"callers\":{\"target\":{\"name\":\"apply_decisions\"},\"depth\":1}}",
+        "node_ids": [],
+        "edge_pairs": [],
+        "path": [],
+        "candidates": [
+          [
+            "apply_decision — src/decide.rs:1",
+            2
+          ]
+        ],
+        "answer": "No exact match for apply_decisions; nearest is function apply_decision in src/decide.rs:1. Say callers of number 1 to use it."
+      }
+    },
+    "explain": {
+      "text": "explain encode_frame",
+      "result": {
+        "command": "{\"explain\":{\"name\":\"encode_frame\"}}",
+        "node_ids": [
+          8
+        ],
+        "edge_pairs": [],
+        "path": [],
+        "candidates": [
+          [
+            "encode_frame — src/wire.rs:9",
+            8
+          ],
+          [
+            "Frame — src/wire.rs:1",
+            6
+          ]
+        ],
+        "answer": "function `encode_frame` at src/wire.rs:9-11 (rust). Out: calls 1. In: calls 1, contains 1. Community 2, importance 1.00. Inside file `wire.rs`. Top callers: to_bytes (0.21). Top callees: apply_decision (1.00)."
+      }
+    },
+    "path": {
+      "text": "path from encode_frame to apply_decision",
+      "result": {
+        "command": "{\"path\":{\"from\":{\"name\":\"encode_frame\"},\"to\":{\"name\":\"apply_decision\"}}}",
+        "node_ids": [
+          8,
+          2
+        ],
+        "edge_pairs": [
+          [
+            8,
+            2
+          ]
+        ],
+        "path": [
+          8,
+          2
+        ],
+        "candidates": [],
+        "answer": "1 hop from function encode_frame in src/wire.rs:9 to function apply_decision in src/decide.rs:1."
+      }
+    }
+  }
+}

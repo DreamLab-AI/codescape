@@ -335,12 +335,16 @@ export function demoQuery(m: GraphModel, text: string): QueryResult {
   const verb = verbM[1].split(' ')[0];
   const hits = rankLabels(m, verbM[2], 8);
   if (!hits.length) return { ...res, answer: `Nothing called “${verbM[2]}”.` };
+  // Same shape as the server's answers: the chosen node leads the candidates, and a
+  // relation is never traced from a name that only nearly matches.
   const exact = hits.filter((i) => m.labelsLower[i] === verbM[2].replace(/\s+/g, '_'));
-  if (hits.length > 1 && exact.length !== 1 && (verb === 'focus' || verb === 'find' || verb === 'show' || verb === 'go' || verb === 'select')) {
-    return { ...res, candidates: hits.map((i) => [`${m.snapshot.nodes[i].label} — ${m.snapshot.nodes[i].path ?? ''}`, m.ids[i]] as [string, number]), answer: `${hits.length} matches; say “number N”.` };
-  }
-  const target = exact[0] ?? hits[0];
+  const ranked = [...exact, ...hits.filter((i) => !exact.includes(i))].slice(0, 3);
+  const target = ranked[0];
   const id = m.ids[target];
+  const describe = (i: number) => `${m.snapshot.nodes[i].label}${m.snapshot.nodes[i].path ? ` — ${m.snapshot.nodes[i].path}` : ''}`;
+  res.candidates = ranked.map((i) => [describe(i), m.ids[i]] as [string, number]);
+  const caveat = exact.length ? '' : `No exact match for ${verbM[2]}; nearest is ${describe(target)}. `;
+  if (caveat && (verb === 'callers' || verb === 'callees' || verb === 'affected')) return { ...res, answer: `${caveat}Pick one below.` };
   if (verb === 'callers' || verb === 'callees') {
     const out: number[] = [];
     const pairs: [number, number][] = [];
@@ -365,7 +369,7 @@ export function demoQuery(m: GraphModel, text: string): QueryResult {
   const n = m.snapshot.nodes[target];
   const deg = m.adjStart[target + 1] - m.adjStart[target];
   if (verb === 'explain') {
-    return { ...res, node_ids: [id], answer: `${n.label} is a ${typeof n.kind === 'string' ? n.kind : n.kind.other} in ${n.path ?? 'the repo'} (lines ${n.span?.start_line ?? '?'}–${n.span?.end_line ?? '?'}), community ${n.community}, ${deg} links.` };
+    return { ...res, node_ids: [id], answer: `${caveat}${n.label} is a ${typeof n.kind === 'string' ? n.kind : n.kind.other} in ${n.path ?? 'the repo'} (lines ${n.span?.start_line ?? '?'}–${n.span?.end_line ?? '?'}), community ${n.community}, ${deg} links.` };
   }
-  return { ...res, node_ids: [id], answer: `${n.label} — ${n.path ?? ''}` };
+  return { ...res, node_ids: [id], answer: caveat.trim() || `Focused ${describe(target)}.` };
 }
