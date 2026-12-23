@@ -167,6 +167,8 @@ export function Labels() {
   }, [geometry, material, atlas]);
 
   const chosen = useRef<number[]>([]);
+  /** The model `chosen` indexes into: a delta renumbers the nodes. */
+  const chosenFor = useRef<unknown>(null);
   const frameNo = useRef(0);
   const lastCam = useRef(new THREE.Matrix4());
 
@@ -177,7 +179,9 @@ export function Labels() {
     frameNo.current++;
     const camMoved = !lastCam.current.equals(camera.matrixWorld);
     if (camMoved) lastCam.current.copy(camera.matrixWorld);
-    if (frameNo.current % 4 !== 0 && !(camMoved && frameNo.current % 2 === 0) && chosen.current.length) {
+    const renumbered = chosenFor.current !== m;
+    chosenFor.current = m;
+    if (!renumbered && frameNo.current % 4 !== 0 && !(camMoved && frameNo.current % 2 === 0) && chosen.current.length) {
       // Positions still move between selections: just refresh anchors below.
     } else {
       chosen.current = chooseLabels();
