@@ -1,4 +1,4 @@
-import type { CodeEdge, CodeNode, GraphSnapshot, Tier } from '../protocol';
+import type { CodeEdge, CodeNode, GraphSnapshot, Lang, Tier } from '../protocol';
 
 export function node(id: number, tier: Tier, parent: number, extra: Partial<CodeNode> = {}): CodeNode {
   return {
@@ -49,4 +49,15 @@ export function smallSnapshot(): GraphSnapshot {
       edge(100, 110, 'imports'),
     ],
   };
+}
+
+/** A snapshot with these files (`path`, lines) under their top-level directories. */
+export function estate(files: [string, number, Lang?][], edges: CodeEdge[] = []): GraphSnapshot {
+  const tops = [...new Set(files.map(([p]) => (p.includes('/') ? p.slice(0, p.indexOf('/')) : '.')))];
+  const nodes: CodeNode[] = tops.map((t, k) => node(k + 1, 'l0', 0, { path: t, label: t }));
+  files.forEach(([path, size, lang = 'rust'], k) => {
+    const top = tops.indexOf(path.includes('/') ? path.slice(0, path.indexOf('/')) : '.') + 1;
+    nodes.push(node(100 + k, 'l1', top, { path, size, lang, label: path.slice(path.lastIndexOf('/') + 1) }));
+  });
+  return { repo: 'estate', epoch: 1, revision: 1, generated_at_ms: 1, nodes, edges };
 }

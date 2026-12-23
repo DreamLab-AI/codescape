@@ -22,6 +22,26 @@ export interface Coverage {
   by_extension: Record<string, number>;
 }
 
+/** Why a file is not the repository's own work. */
+export type Origin = 'vendored' | 'minified' | 'generated';
+
+/** Dependencies between two top-level directories, read from package manifests. */
+export interface EstateLink {
+  from: string;
+  to: string;
+  uses: { by: string; package: string }[];
+}
+
+/** `GET /api/graph/estate`; older servers have no such route. */
+export interface Estate {
+  revision: number;
+  /** Top-level directories that are repositories; empty when the scene is one repository. */
+  repositories: string[];
+  links: EstateLink[];
+  /** File node id → origin. */
+  origins: Record<string, Origin>;
+}
+
 /** One link of a node: `in` runs from `id` to the node asked about. */
 export interface Neighbour {
   id: number;
@@ -62,6 +82,10 @@ export class Api {
 
   health(signal?: AbortSignal): Promise<Health> {
     return fetch(this.url('/api/health'), { signal }).then((r) => json<Health>(r));
+  }
+
+  estate(signal?: AbortSignal): Promise<Estate> {
+    return fetch(this.url('/api/graph/estate'), { signal }).then((r) => json<Estate>(r));
   }
 
   snapshot(tier: Tier, signal?: AbortSignal): Promise<GraphSnapshot> {

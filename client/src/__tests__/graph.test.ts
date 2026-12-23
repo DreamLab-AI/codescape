@@ -15,14 +15,18 @@ describe('graph model', () => {
   });
 
   it('assigns every node a top-level root, inheriting through parents', () => {
-    const m = buildModel(smallSnapshot());
-    // Fixture L0 nodes have no path, so the root is the label; files and symbols use their path.
-    expect(m.roots).toEqual(['n1', 'src', 'tests']);
+    const small = smallSnapshot();
+    const [, ...rest] = small.nodes;
+    const nodes = [node(1, 'l0', 0, { path: 'src' }), node(2, 'l0', 0, { path: 'tests' }), ...rest, node(130, 'l2', 0, { path: null }), node(131, 'l2', 0, { path: '@xenova' })];
+    const m = buildModel({ ...small, nodes });
+    expect(m.roots).toEqual(['src', 'tests']);
+    // Packages from outside belong to no directory, whatever an older server calls their path.
+    expect([m.root[m.index.get(130)!], m.root[m.index.get(131)!]]).toEqual([-1, -1]);
     expect(m.roots[m.root[m.index.get(10)!]]).toBe('src');
     expect(m.roots[m.root[m.index.get(11)!]]).toBe('tests');
     // The fixture gives symbol 110 the path src/f11.rs, so it follows its path, not its parent file.
     expect(m.roots[m.root[m.index.get(110)!]]).toBe('src');
-    const inherited = buildModel({ ...smallSnapshot(), nodes: [...smallSnapshot().nodes, node(120, 'l2', 11, { path: null })] });
+    const inherited = buildModel({ ...small, nodes: [...nodes, node(120, 'l2', 11, { path: null })] });
     expect(inherited.roots[inherited.root[inherited.index.get(120)!]]).toBe('tests');
     expect(topDir(node(5, 'l0', 0, { path: 'loom' }))).toBe('loom');
     expect(topDir(node(6, 'l2', 5, { path: null })).length).toBe(0);
