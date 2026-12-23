@@ -3,14 +3,13 @@
  * FramePipeline (worker); the ack is sent once the worker reports the frame applied,
  * which is what lets the server pace partial frames (ADR-2141 semantics).
  */
-import { decodeAgentActions, encodeAck, OPCODE_AGENT_ACTION, PROTOCOL_V3, PROTOCOL_V5 } from '../protocol';
+import { encodeAck, PROTOCOL_V3, PROTOCOL_V5 } from '../protocol';
 import type { Applied, FramePipeline } from './FramePipeline';
 import { ReconnectingSocket, type SocketStatus } from './ReconnectingSocket';
 
 export interface PositionsHooks {
   onStatus(status: SocketStatus, attempts: number, detail?: string): void;
   onApplied(r: Applied): void;
-  onAgentActions?(actions: ReturnType<typeof decodeAgentActions>): void;
 }
 
 export class PositionsSocket {
@@ -48,8 +47,6 @@ export class PositionsSocket {
     if (op === PROTOCOL_V5 || op === PROTOCOL_V3) {
       this.received++;
       this.pipeline.push(data);
-    } else if (op === OPCODE_AGENT_ACTION) {
-      this.hooks.onAgentActions?.(decodeAgentActions(data));
     }
   }
 }

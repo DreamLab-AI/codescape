@@ -291,7 +291,7 @@ function rankLabels(m: GraphModel, q: string, limit: number): number[] {
   const needle = q.toLowerCase().replace(/\s+/g, '_');
   const scored: [number, number][] = [];
   for (let i = 0; i < m.n; i++) {
-    const l = m.labelsLower[i];
+    const l = m.snapshot.nodes[i].label.toLowerCase();
     if (l === needle) scored.push([i, 3 + m.importance[i]]);
     else if (l.startsWith(needle)) scored.push([i, 2 + m.importance[i]]);
     else if (l.includes(needle)) scored.push([i, 1 + m.importance[i]]);
@@ -337,7 +337,7 @@ export function demoQuery(m: GraphModel, text: string): QueryResult {
   if (!hits.length) return { ...res, answer: `Nothing called “${verbM[2]}”.` };
   // Same shape as the server's answers: the chosen node leads the candidates, and a
   // relation is never traced from a name that only nearly matches.
-  const exact = hits.filter((i) => m.labelsLower[i] === verbM[2].replace(/\s+/g, '_'));
+  const exact = hits.filter((i) => m.snapshot.nodes[i].label.toLowerCase() === verbM[2].replace(/\s+/g, '_'));
   const ranked = [...exact, ...hits.filter((i) => !exact.includes(i))].slice(0, 3);
   const target = ranked[0];
   const id = m.ids[target];

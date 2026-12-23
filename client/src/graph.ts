@@ -39,7 +39,6 @@ export interface GraphModel {
   /** File-level import edges as index pairs (symbol imports lifted to their files, deduplicated). */
   fileImports: Uint32Array;
   /** Lower-cased labels for search. */
-  labelsLower: string[];
   langs: Lang[];
   /** Top-level directory names present, sorted; each is an L0 node. */
   roots: string[];
@@ -80,7 +79,6 @@ export function buildModel(snapshot: GraphSnapshot, prev?: GraphModel): GraphMod
     }
     return r;
   };
-  const labelsLower: string[] = new Array(n);
   const langSet = new Set<Lang>();
   for (let i = 0; i < n; i++) {
     const nd = nodes[i];
@@ -94,7 +92,6 @@ export function buildModel(snapshot: GraphSnapshot, prev?: GraphModel): GraphMod
     isTest[i] = known ? prev!.isTest[was] : looksLikeTest(nd) ? 1 : 0;
     const td = topDir(nd);
     if (td !== '') root[i] = rootOf(td);
-    labelsLower[i] = known ? prev!.labelsLower[was] : nd.label.toLowerCase();
     if (nd.tier !== 'l0') langSet.add(nd.lang);
   }
   // Sort roots by name and remap the per-node indices to the sorted order.
@@ -185,7 +182,6 @@ export function buildModel(snapshot: GraphSnapshot, prev?: GraphModel): GraphMod
     adjList,
     calls: Uint32Array.from(calls),
     fileImports: Uint32Array.from(fileImports),
-    labelsLower,
     langs: [...langSet].sort(),
     roots,
   };
@@ -302,14 +298,12 @@ export function updateModel(prev: GraphModel, d: GraphDelta): GraphModel {
     community: prev.community.slice(),
     importance: prev.importance.slice(),
     isTest: prev.isTest.slice(),
-    labelsLower: prev.labelsLower.slice(),
   };
   for (const i of moved) {
     const nd = snapshot.nodes[i];
     next.community[i] = nd.community;
     next.importance[i] = nd.importance;
     next.isTest[i] = looksLikeTest(nd) ? 1 : 0;
-    next.labelsLower[i] = nd.label.toLowerCase();
   }
   return next;
 }
