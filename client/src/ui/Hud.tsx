@@ -1,4 +1,5 @@
 /** Top-left stats. */
+import { useState } from 'react';
 import type { Session } from '../session';
 import { useCs } from '../store';
 
@@ -9,6 +10,42 @@ function floorText(f: ReturnType<typeof useFloor>, labelOf: (id: number) => stri
 }
 const useFloor = () => useCs((s) => s.floor);
 
+/** This browser's name; press it to change it. */
+function Name({ session }: { session: Session }) {
+  const name = useCs((s) => s.self);
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === null) {
+    return (
+      <button className="cs-link" onClick={() => setDraft(name)} title="The name others see. Press to change it.">
+        {name}
+      </button>
+    );
+  }
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        session.rename(draft);
+        setDraft(null);
+      }}
+    >
+      <input
+        className="cs-name"
+        aria-label="Your name"
+        value={draft}
+        maxLength={40}
+        autoFocus
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => setDraft(null)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setDraft(null);
+        }}
+      />
+    </form>
+  );
+}
+
 export function Hud({ session }: { session: Session }) {
   const hud = useCs((s) => s.hud);
   const model = useCs((s) => s.model);
@@ -16,6 +53,7 @@ export function Hud({ session }: { session: Session }) {
   const fault = useCs((s) => s.fault);
   const floor = useFloor();
   const actors = useCs((s) => s.actors);
+  const demo = useCs((s) => s.demo);
   const tier = useCs((s) => s.currentTier);
   const tierMode = useCs((s) => s.tierMode);
   const ev = useCs((s) => s.events.status);
@@ -40,6 +78,14 @@ export function Hud({ session }: { session: Session }) {
         </div>
       )}
       <dl>
+        {!demo && (
+          <>
+            <dt>you</dt>
+            <dd>
+              <Name session={session} />
+            </dd>
+          </>
+        )}
         <dt>nodes</dt>
         <dd>{nodes.toLocaleString()}</dd>
         <dt>edges</dt>

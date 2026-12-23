@@ -5,11 +5,12 @@
  */
 import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { hslToRgb } from '../graph';
+import { whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
-import { actorFocusAt, trailOf } from '../timeline';
+import { trailOf } from '../timeline';
 import { useScene } from './context';
 import { springFactor } from './lod';
 
@@ -39,20 +40,23 @@ function haloTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c);
 }
 
-function ActorHalo({ actor, texture, focusId }: { actor: Actor; texture: THREE.Texture; focusId: number | null }) {
+function ActorHalo({ who, texture }: { who: Present; texture: THREE.Texture }) {
+  const { actor, focus, opacity, self } = who;
   const { frame } = useScene();
   const caption = useCs((s) => s.captions[actor.id]);
+  const known = useCs((s) => s.model?.index.has(focus) ?? false);
   const sprite = useRef<THREE.Sprite>(null);
   const pos = useRef<THREE.Vector3 | null>(null);
   const bubble = useRef<THREE.Group>(null);
   const [r, g, b] = hslToRgb(actorHue(actor.id), 0.85, 0.62);
   const material = useMemo(() => new THREE.SpriteMaterial({ map: texture, color: new THREE.Color(r, g, b), transparent: true, depthWrite: false, depthTest: false }), [texture, r, g, b]);
   useEffect(() => () => material.dispose(), [material]);
+  material.opacity = opacity;
 
   useFrame((state, dt) => {
     const m = frame.model;
     if (!m || !sprite.current) return;
-    const i = focusId !== null ? m.index.get(focusId) : undefined;
+    const i = m.index.get(focus);
     if (i === undefined) {
       sprite.current.visible = false;
       return;
@@ -72,13 +76,16 @@ function ActorHalo({ actor, texture, focusId }: { actor: Actor; texture: THREE.T
     <>
       <sprite ref={sprite} material={material} renderOrder={5} />
       <group ref={bubble}>
-        <Html center zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: 'translateY(-34px)' }}>
-          <div className="cs-actor-tag" style={{ borderColor: actorCss(actor.id) }}>
-            <span className="cs-actor-dot" style={{ background: actorCss(actor.id) }} />
-            {actor.label}
-            {recentCaption && <div className={`cs-bubble${recentCaption.partial ? ' partial' : ''}`}>{recentCaption.text}</div>}
-          </div>
-        </Html>
+        {/* No tag for yourself: it would sit on the node you are reading. Others' go above the node's own label. */}
+        {!self && known && (
+          <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: 'translate(-50%, calc(-100% - 34px))' }}>
+            <div className="cs-actor-tag" style={{ borderColor: actorCss(actor.id), opacity }}>
+              <span className="cs-actor-dot" style={{ background: actorCss(actor.id) }} />
+              {actor.label}
+              {recentCaption && <div className={`cs-bubble${recentCaption.partial ? ' partial' : ''}`}>{recentCaption.text}</div>}
+            </div>
+          </Html>
+        )}
       </group>
     </>
   );
@@ -150,14 +157,20 @@ export function Presence() {
   const texture = useMemo(() => haloTexture(), []);
   useEffect(() => () => texture.dispose(), [texture]);
   const t = timeline.mode === 'live' ? null : timeline.t;
-  const actors = useMemo(() => Object.values(actorsMap), [actorsMap]);
-  const focusAt = useMemo(() => (t === null ? null : actorFocusAt(presence, t)), [presence, t]);
+  const self = useCs((s) => s.self);
+  // Nobody announces that they have gone, so look again now and then.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick((k) => k + 1), 5000);
+    return () => clearInterval(timer);
+  }, []);
+  const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, self }, t, Date.now()), [actorsMap, presence, self, t, tick]);
+  const actors = useMemo(() => here.map((w) => w.actor), [here]);
   return (
     <>
-      {actors.map((a) => {
-        const focusId = focusAt ? (focusAt.get(a.id) ?? null) : a.focus;
-        return <ActorHalo key={a.id} actor={a} texture={texture} focusId={focusId} />;
-      })}
+      {here.map((w) => (
+        <ActorHalo key={w.actor.id} who={w} texture={texture} />
+      ))}
       <Trails actors={actors} t={t} />
     </>
   );

@@ -3,6 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
+import { browserName, cleanName, keepName } from './presence';
 import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
@@ -58,7 +59,6 @@ export class Session {
   private unanswered: { text: string; view: boolean }[] = [];
   /** The last utterance heard on the voice socket. */
   private heard = '';
-  readonly name: string;
   /** Links this page's sockets server-side (`?session=`). */
   readonly sessionKey = newSessionKey();
   private readonly repo: string | null;
@@ -66,16 +66,33 @@ export class Session {
   constructor(loc: Location = window.location) {
     this.endpoints = resolveEndpoints(loc);
     this.demo = isDemo(loc.search);
-    this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label }));
-    installStore(this.store);
     const params = new URLSearchParams(loc.search);
-    this.name = params.get('name') ?? 'desktop';
+    const self = this.demo ? '' : (cleanName(params.get('name')) ?? browserName());
+    this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label, self }));
+    installStore(this.store);
     this.repo = params.get('repo');
     this.api = new Api(this.endpoints.http, this.repo);
     this.pipeline = new FramePipeline(
       (r) => this.onApplied(r),
       (reason, b) => this.store.dispatch({ type: 'error', message: `frame rejected (${reason}, 0x${b.toString(16)})`, nowMs: Date.now() }),
     );
+  }
+
+  /** This browser's name, as everyone else sees it. */
+  get name(): string {
+    return this.store.getState().self;
+  }
+
+  /** Take a new name, for this visit and later ones. */
+  rename(raw: string): void {
+    const name = cleanName(raw);
+    if (!name || name === this.name || this.demo) return;
+    keepName(name);
+    // The old name leaves the scene; the new one arrives where we are.
+    this.send({ type: 'focus', node_id: 0 });
+    this.store.dispatch({ type: 'self', name });
+    this.send({ type: 'hello', name, kind: 'human' });
+    this.send({ type: 'focus', node_id: this.store.getState().selection ?? 0 });
   }
 
   start(): void {

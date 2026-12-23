@@ -592,7 +592,12 @@ impl RepoEngine {
             let c = self.collab.lock();
             (
                 c.registry.heat(now),
-                c.registry.actors().map(|a| (a.id, a.focus)).collect(),
+                // Nothing says an actor has left, so one idle this long is not shown.
+                c.registry
+                    .actors()
+                    .filter(|a| now.saturating_sub(a.last_seen_ms) < STALE_ACTOR_MS)
+                    .map(|a| (a.id, a.focus))
+                    .collect(),
             )
         };
         // The heat clock only matters while something is warm; a cold, settled
@@ -1052,10 +1057,8 @@ mod tests {
 
     use super::*;
 
-    /// Every revision the ingestor takes reaches the clients, including an analytics
-    /// pass that changed nothing, so consecutive deltas always chain.
-    #[test]
-    fn broadcast_deltas_chain_without_gaps() {
+    /// An engine over one file.
+    fn small_engine() -> (tempfile::TempDir, Arc<RepoEngine>) {
         use clap::Parser;
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("repo/src");
@@ -1072,6 +1075,41 @@ mod tests {
         ])
         .unwrap();
         let (engine, _threads) = RepoEngine::open(&cfg, &cfg.repos[0]).unwrap();
+        (dir, engine)
+    }
+
+    #[test]
+    fn an_actor_idle_past_the_limit_is_left_out_of_the_frame() {
+        let (_dir, engine) = small_engine();
+        let node = engine.current().snapshot.nodes[0].id;
+        *engine.positions.write() = Arc::new(PositionsFrame {
+            version: 1,
+            index: Arc::new(HashMap::from([(node, 0)])),
+            pos: vec![[0.0; 3]],
+            vel: vec![[0.0; 3]],
+        });
+        let then = now_ms();
+        engine.record_presence(PresenceEvent {
+            actor: 9_000,
+            actor_label: "ann".into(),
+            actor_kind: "human".into(),
+            kind: PresenceKind::Focus,
+            node_ids: vec![node],
+            paths: vec![],
+            text: None,
+            ts_ms: then,
+        });
+        let shown = |at: u64| engine.base_records(at).actors.len();
+        assert_eq!(shown(then + STALE_ACTOR_MS - 1), 1);
+        assert_eq!(shown(then + STALE_ACTOR_MS), 0);
+    }
+
+    /// Every revision the ingestor takes reaches the clients, including an analytics
+    /// pass that changed nothing, so consecutive deltas always chain.
+    #[test]
+    fn broadcast_deltas_chain_without_gaps() {
+        let (dir, engine) = small_engine();
+        let src = dir.path().join("repo/src");
         let mut rx = engine.events.subscribe();
         let mut held = engine.current().snapshot.revision;
         engine.recompute_analytics();

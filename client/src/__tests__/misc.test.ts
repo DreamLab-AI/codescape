@@ -6,7 +6,7 @@ import { buildModel } from '../graph';
 import { FramePipeline } from '../net/FramePipeline';
 import { backoffDelay, detectPrefix, isDemo, resolveEndpoints } from '../net/config';
 import { applyPositionFrame, createNodeBuffers, encodeV5Frame, type PresenceEvent } from '../protocol';
-import { actorFocusAt, heatAt, trailOf } from '../timeline';
+import { heatAt, trailOf } from '../timeline';
 import { smallSnapshot } from './fixtures';
 
 describe('local command grammar', () => {
@@ -180,9 +180,7 @@ describe('timeline replay', () => {
     expect(h.get(20)).toBeCloseTo(0.6 * Math.pow(0.5, 0.5), 6);
     expect(heatAt(log, 10_000).has(11)).toBe(false);
   });
-  it('actor focus and trails at a time', () => {
-    expect(actorFocusAt(log, 45_000).get(1)).toBe(10);
-    expect(actorFocusAt(log, 60_000).get(1)).toBe(12);
+  it('trails at a time', () => {
     expect(trailOf(log, 1, 60_000, 5).map((x) => x.id)).toEqual([10, 11, 12]);
     expect(trailOf(log, 1, 60_000, 2).map((x) => x.id)).toEqual([11, 12]);
   });
