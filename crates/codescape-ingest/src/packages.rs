@@ -64,18 +64,19 @@ struct Wanted {
     inherited: bool,
 }
 
-fn lexical(path: &Path) -> String {
+/// `path` as the manifest in `dir` means it, relative to the root; `None` when it
+/// leads out of the tree.
+fn inside(dir: &str, path: &str) -> Option<String> {
     let mut out = PathBuf::new();
-    for c in path.components() {
+    for c in Path::new(dir).join(path).components() {
         match c {
-            Component::ParentDir => {
-                out.pop();
-            }
+            Component::ParentDir if out.pop() => {}
             Component::Normal(p) => out.push(p),
-            _ => {}
+            Component::CurDir => {}
+            _ => return None,
         }
     }
-    out.to_string_lossy().replace('\\', "/")
+    Some(out.to_string_lossy().replace('\\', "/"))
 }
 
 pub(crate) fn top(path: &str) -> &str {
@@ -291,7 +292,7 @@ fn cargo_wanted(dir: &str, key: &str, value: &serde_json::Value) -> Wanted {
     let text = |k: &str| value.get(k).and_then(|v| v.as_str());
     Wanted {
         name: text("package").unwrap_or(key).to_string(),
-        dir: text("path").map(|p| lexical(&Path::new(dir).join(p))),
+        dir: text("path").and_then(|p| inside(dir, p)),
         inherited: value.get("workspace").and_then(|w| w.as_bool()) == Some(true),
     }
 }
@@ -464,5 +465,17 @@ mod tests {
             [pair("c/x", "b/core"), pair("c/y", "b/core")],
             "z asks for a crate called w, not for the workspace's"
         );
+    }
+
+    #[test]
+    fn a_path_out_of_the_tree_leads_nowhere_in_it() {
+        let (_, deps) = found(
+            &[
+                ("a/Cargo.toml", "[package]\nname='a'\n[dependencies]\nx = { path = '../../b' }\ny = { path = '/b' }\n"),
+                ("b/Cargo.toml", "[package]\nname='b'\n"),
+            ],
+            &["a", "b"],
+        );
+        assert_eq!(deps, []);
     }
 }
