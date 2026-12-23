@@ -154,14 +154,14 @@ describe('where agents are stays visible at overview', () => {
       for (let i = 0; i < 400; i++) frame.update(s, pipe.buffers, cam, 1000, 0.016, new THREE.Vector3());
       return [10, 11].map((id) => frame.weight[s.model!.index.get(id)!]);
     };
-    const s = reduce(start(), { type: 'snapshot', snapshot: smallSnapshot() });
+    const s = { ...reduce(start(), { type: 'snapshot', snapshot: smallSnapshot() }), view: 'graph' as const };
     expect(weights(s)).toEqual([0, 0]);
     expect(weights(send(s, ev('claude-aaaa', 'read', Date.now(), 10)))).toEqual([1, 0]);
   });
 
   it('asks the server to stream files while an agent is there', async () => {
     vi.useFakeTimers();
-    const l = live();
+    const l = live('?view=graph');
     l.events().open();
     l.events().message(hello());
     await l.landSnapshot(smallSnapshot());

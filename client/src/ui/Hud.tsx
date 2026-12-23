@@ -1,5 +1,7 @@
 /** Top-left stats. */
 import { useState } from 'react';
+import { short } from '../colours';
+import { mapOf } from '../map/estate';
 import type { Session } from '../session';
 import { useCs } from '../store';
 
@@ -59,6 +61,11 @@ export function Hud({ session }: { session: Session }) {
   const ev = useCs((s) => s.events.status);
   const pos = useCs((s) => s.positions.status);
   const labelOf = (id: number) => actors[id]?.label ?? `#${id}`;
+  const estate = useCs((s) => s.estate);
+  const [open, setOpen] = useState(false);
+  const tops = mapOf({ model, estate })?.places.filter((p) => p.depth === 0) ?? [];
+  const files = tops.reduce((n, p) => n + p.fileCount, 0);
+  const lines = tops.reduce((n, p) => n + p.lines, 0);
   const nodes = model?.n ?? hello?.nodes ?? 0;
   const edges = model?.snapshot.edges.length ?? hello?.edges ?? 0;
   return (
@@ -77,7 +84,20 @@ export function Hud({ session }: { session: Session }) {
           {fault}
         </div>
       )}
-      <dl>
+      <div>
+        {estate?.repositories.length ? `${estate.repositories.length} repositories · ` : ''}
+        {files.toLocaleString('en-GB')} files · <span className="cs-nowrap">{short(lines)} lines</span>
+      </div>
+      {(ev !== 'open' || pos !== 'open') && !demo && (
+        <div className="cs-warn cs-small" role="status">
+          <span className={`cs-led ${ev === 'open' ? pos : ev}`} />
+          not live: connecting to the server
+        </div>
+      )}
+      <button className="cs-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? 'hide details' : 'details'}
+      </button>
+      <dl hidden={!open}>
         {!demo && (
           <>
             <dt>you</dt>
@@ -87,9 +107,9 @@ export function Hud({ session }: { session: Session }) {
           </>
         )}
         <dt>nodes</dt>
-        <dd>{nodes.toLocaleString()}</dd>
+        <dd>{nodes.toLocaleString('en-GB')}</dd>
         <dt>edges</dt>
-        <dd>{edges.toLocaleString()}</dd>
+        <dd>{edges.toLocaleString('en-GB')}</dd>
         <dt>revision</dt>
         <dd>{model?.snapshot.revision ?? hello?.revision ?? '–'}</dd>
         <dt>engine</dt>
@@ -98,7 +118,9 @@ export function Hud({ session }: { session: Session }) {
           {hud.settled ? ' · settled' : ''}
         </dd>
         <dt>fps</dt>
-        <dd className={hud.fps < 30 ? 'cs-warn' : ''}>{hud.fps}</dd>
+        <dd className={hud.fps > 0 && hud.fps < 30 ? 'cs-warn' : ''} title="Nothing is drawn while nothing moves">
+          {hud.fps || 'at rest'}
+        </dd>
         <dt>lag</dt>
         <dd className={hud.lag > 2 ? 'cs-warn' : ''}>
           {hud.lag} <span className="cs-dim">seq {hud.lastSeq}</span>

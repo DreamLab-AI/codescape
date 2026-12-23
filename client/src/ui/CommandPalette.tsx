@@ -47,7 +47,8 @@ export function CommandPalette({ session }: { session: Session }) {
         ref={input}
         className="cs-input"
         value={text}
-        placeholder="focus parseCommand · callers of apply_delta · path from a to b · help   (/ or Ctrl+K)"
+        placeholder="focus parseCommand · callers of apply_delta · help   ( / )"
+        title="Ask the map: press / or Ctrl+K. Also: path from a to b"
         aria-label="Command"
         spellCheck={false}
         onChange={(e) => setText(e.target.value)}

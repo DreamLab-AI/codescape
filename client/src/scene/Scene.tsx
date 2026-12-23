@@ -1,57 +1,112 @@
-/** The R3F canvas: frame driver (derived state first), then every layer. */
+/** The R3F canvas: frame driver (derived state first), then every layer. Drawn on demand (redraw.ts). */
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import type { Session } from '../session';
-import { dispatch } from '../store';
+import { dispatch, useCs } from '../store';
 import { CameraRig } from './Camera';
 import { SceneContext, useScene } from './context';
 import { Edges } from './Edges';
+import { Folders } from './Folders';
 import { FrameState } from './frameState';
 import { Hulls } from './Hulls';
 import { Labels } from './Labels';
+import { MapLinks } from './MapLinks';
 import { BG, Nodes } from './Nodes';
 import { Presence } from './Presence';
+import { FrameRate, heatChanged, sceneChanged } from './redraw';
+
+/** On the map, live frames only carry heat: look for a visible change this often. */
+const HEAT_MS = 700;
 
 function FrameDriver() {
   const { session, frame } = useScene();
-  const { camera, size } = useThree();
-  const fps = useRef({ ema: 60, last: 0 });
-  // Negative priority: runs before every layer's useFrame without taking over rendering.
+  const { camera, size, invalidate } = useThree();
+  const rate = useMemo(() => new FrameRate(), []);
+
+  useEffect(() => {
+    let shown = session.store.getState();
+    const unsub = session.store.subscribe(() => {
+      const now = session.store.getState();
+      if (sceneChanged(shown, now)) invalidate();
+      shown = now;
+    });
+    let looked = 0;
+    session.onFrame = () => {
+      if (!frame.map) return invalidate();
+      const now = performance.now();
+      if (now - looked < HEAT_MS) return;
+      looked = now;
+      if (heatChanged(frame.heat, session.pipeline.buffers.heat)) invalidate();
+    };
+    const timer = setInterval(() => {
+      const fps = rate.read(performance.now());
+      if (fps !== session.store.getState().hud.fps) dispatch({ type: 'hud', patch: { fps } });
+    }, 500);
+    invalidate();
+    return () => {
+      unsub();
+      session.onFrame = null;
+      clearInterval(timer);
+    };
+  }, [session, frame, invalidate, rate]);
+
+  // Negative priority: after the camera has moved (-2, -1) and before every layer, without
+  // taking over rendering. The last frame of a movement must show where it ended.
   useFrame((state, dt) => {
     const controls = state.controls as unknown as { target?: THREE.Vector3 } | null;
     const target = controls?.target ?? frame.centre;
-    frame.update(session.store.getState(), session.pipeline.buffers, camera as THREE.PerspectiveCamera, size.height, Math.min(dt, 0.1), target);
+    frame.update(session.store.getState(), session.pipeline.buffers, camera as THREE.PerspectiveCamera, size.height, Math.min(dt, 0.05), target);
     session.sceneRadius = frame.sceneRadius;
-    if (dt > 0) fps.current.ema = fps.current.ema * 0.92 + (1 / dt) * 0.08;
-    if (state.clock.elapsedTime - fps.current.last > 0.5) {
-      fps.current.last = state.clock.elapsedTime;
-      dispatch({ type: 'hud', patch: { fps: Math.round(fps.current.ema) } });
-    }
-  }, -1);
+    rate.frame(performance.now());
+    if (frame.animating) invalidate();
+  }, -0.5);
   return null;
+}
+
+/**
+ * A low-latency context: the browser may show it without a trip through its
+ * compositor's queue, which here halved the cost of a frame. `?sync=1` asks for
+ * an ordinary one, should a driver tear.
+ */
+function renderer(defaults: Record<string, unknown>): THREE.WebGLRenderer {
+  const canvas = defaults.canvas as HTMLCanvasElement;
+  const plain = new URLSearchParams(window.location.search).get('sync') === '1';
+  const attributes: WebGLContextAttributes = { alpha: false, antialias: true, depth: true, stencil: false, powerPreference: 'high-performance', desynchronized: !plain };
+  const context = canvas.getContext('webgl2', attributes) ?? undefined;
+  return new THREE.WebGLRenderer({ ...defaults, canvas, ...attributes, context });
 }
 
 export function SceneView({ session }: { session: Session }) {
   const frame = useMemo(() => new FrameState(), []);
   const ctx = useMemo(() => ({ session, frame }), [session, frame]);
+  const map = useCs((s) => s.view === 'map');
   return (
     <Canvas
       className="cs-canvas"
       dpr={[1, 2]}
-      gl={{ antialias: true, powerPreference: 'high-performance', alpha: false }}
+      gl={renderer as never}
       camera={{ fov: 50, near: 0.5, far: 20000, position: [0, 0, 1200] }}
       onCreated={({ gl, scene }) => {
         gl.setClearColor(BG, 1);
         scene.background = BG.clone();
       }}
-      frameloop="always"
+      frameloop="demand"
     >
       <SceneContext.Provider value={ctx}>
         <FrameDriver />
         <CameraRig />
-        <Hulls />
-        <Edges />
+        {map ? (
+          <>
+            <Folders />
+            <MapLinks />
+          </>
+        ) : (
+          <>
+            <Hulls />
+            <Edges />
+          </>
+        )}
         <Nodes />
         <Presence />
         <Labels />

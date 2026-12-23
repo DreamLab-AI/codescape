@@ -1,7 +1,7 @@
 import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { linkGroups, modelNeighbours } from '../inspect';
+import { fileGroups, linkGroups, modelNeighbours } from '../inspect';
 import { buildModel } from '../graph';
 import { Inspector } from '../ui/Inspector';
 import { Legend, unmappedKinds } from '../ui/Legend';
@@ -92,6 +92,16 @@ describe('inspector', () => {
       { title: 'Callees', ids: [110] },
     ]);
   });
+  it('gives a file its files, both ways, and what it takes from outside', () => {
+    l = live();
+    const outside = (id: number, label: string) => node(id, 'l2', 0, { kind: 'external', path: null, label });
+    const m = buildModel({ ...smallSnapshot(), nodes: [...smallSnapshot().nodes, outside(120, 'serde'), outside(121, 'super')], edges: [edge(10, 11, 'imports'), edge(10, 120, 'imports'), edge(10, 121, 'imports'), edge(110, 100)] });
+    expect(fileGroups(m, m.index.get(10)!)).toEqual([
+      { title: 'Depends on', ids: [11] },
+      { title: 'Used by', ids: [11] },
+      { title: 'From outside', ids: [120] },
+    ]);
+  });
 });
 
 describe('legend', () => {
@@ -105,6 +115,7 @@ describe('legend', () => {
   it('says what was not mapped, and names communities', async () => {
     l = live('', (url) => (url.startsWith('/api/health') ? { coverage } : undefined));
     await l.landSnapshot(smallSnapshot());
+    l.session.store.dispatch({ type: 'colour_by', by: 'community' });
     await show(<Legend />);
     expect(host.textContent).toContain('11 files not mapped: .gd 3, .nix 1, .png2 5, .a 1, .b 1 and 2 more kinds');
     const swatch = host.querySelector('.cs-swatch') as HTMLButtonElement;

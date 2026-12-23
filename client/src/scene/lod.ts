@@ -51,6 +51,14 @@ function smooth(e0: number, e1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** Pixel radii between which a file on the map opens to show its symbols. */
+export const FILE_OPEN_PX = [34, 80] as const;
+
+/** 0 while a file is one dot, 1 once its symbols show, by its radius on screen. */
+export function fileOpenness(radiusPx: number): number {
+  return smooth(FILE_OPEN_PX[0], FILE_OPEN_PX[1], radiusPx);
+}
+
 /** Zoom level 0..2 for one region from its projected screen radius in pixels. */
 export function regionZoom(radiusPx: number): number {
   return smooth(REGION_PX.openFiles[0], REGION_PX.openFiles[1], radiusPx) + smooth(REGION_PX.openSymbols[0], REGION_PX.openSymbols[1], radiusPx);
@@ -68,6 +76,9 @@ export function tierWeights(z: number): [number, number, number] {
 
 /** Context opacity for nodes outside the focus neighbourhood. */
 export const CONTEXT_ALPHA = 0.15;
+
+/** The same on the map, where the rest still has to be readable as a place. */
+export const MAP_CONTEXT_ALPHA = 0.3;
 
 export interface ContextStyle {
   alpha: number;

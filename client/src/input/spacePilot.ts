@@ -97,6 +97,8 @@ export class SpacePilotDevice {
   onState: (s: SpacePilotState, productName: string) => void = () => {};
   /** Called on each rising edge of a button bit with the 1-based button index. */
   onButton: (index: number) => void = () => {};
+  /** Called when the puck reports a position: the scene is not drawn until something asks. */
+  onAxes: () => void = () => {};
 
   private device: HIDDevice | null = null;
   private readonly onReport = (evt: HIDInputReportEvent) => this.ingest(evt.reportId, evt.data);
@@ -163,7 +165,10 @@ export class SpacePilotDevice {
   /** Feed a report directly (tests, or a replayed capture). */
   ingest(reportId: number, data: DataView): void {
     const r = parseReport(reportId, data);
-    if (r.axes) Object.assign(this.sample, r.axes);
+    if (r.axes) {
+      Object.assign(this.sample, r.axes);
+      this.onAxes();
+    }
     if (r.buttons !== undefined) {
       const rising = r.buttons & ~this.buttons;
       this.buttons = r.buttons;

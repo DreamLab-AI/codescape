@@ -24,6 +24,8 @@ export interface LiveStats {
 
 /** Deltas held while a snapshot loads; past this the oldest go, and the gap they leave reloads again. */
 const PENDING_CAP = 256;
+/** How long after an edit the estate is read again. */
+const ESTATE_DELAY_MS = 3000;
 /** A server lag report counts this long: the server repeats it every second while it lasts. */
 export const LAG_TTL_MS = 3000;
 
@@ -34,6 +36,8 @@ export class Session {
   readonly pipeline: FramePipeline;
   readonly demo: boolean;
   readonly live: LiveStats = { framesApplied: 0, framesReceived: 0, lastSeq: 0, unknown: 0, lastFrameAt: 0 };
+  /** Called when a position frame has been applied; the scene sets it. */
+  onFrame: (() => void) | null = null;
   /** Scene radius estimate, refreshed by the scene from the live positions. */
   sceneRadius = 400;
   private positions: PositionsSocket | null = null;
@@ -44,6 +48,7 @@ export class Session {
   private snapshotAttempts = 0;
   /** A snapshot request (or its retry) is outstanding; there is never more than one. */
   private loading = false;
+  private estateTimer: ReturnType<typeof setTimeout> | null = null;
   private loadTimer: ReturnType<typeof setTimeout> | null = null;
   /** Bumped by stop(), so a request from before it is ignored when it lands. */
   private run = 0;
@@ -68,7 +73,8 @@ export class Session {
     this.demo = isDemo(loc.search);
     const params = new URLSearchParams(loc.search);
     const self = this.demo ? '' : (cleanName(params.get('name')) ?? browserName());
-    this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label, self }));
+    const view = params.get('view') === 'graph' ? 'graph' : 'map';
+    this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label, self, view }));
     installStore(this.store);
     this.repo = params.get('repo');
     this.api = new Api(this.endpoints.http, this.repo);
@@ -100,6 +106,7 @@ export class Session {
     let lastSel: number | null = null;
     let lastTier: Tier | null = null;
     let lastActors: unknown = null;
+    let lastViewMode: unknown = null;
     this.unsub = this.store.subscribe(() => {
       const s = this.store.getState();
       if (s.modelVersion !== lastModel && s.model) {
@@ -112,7 +119,8 @@ export class Session {
         this.send({ type: 'focus', node_id: s.selection ?? 0 });
       }
       const tier = s.tierMode === 'auto' ? s.currentTier : s.tierMode;
-      if (tier !== lastTier || selChanged || s.actors !== lastActors) {
+      if (tier !== lastTier || selChanged || s.actors !== lastActors || s.view !== lastViewMode) {
+        lastViewMode = s.view;
         lastTier = tier;
         lastActors = s.actors;
         this.sendView();
@@ -130,6 +138,8 @@ export class Session {
     this.events?.stop();
     this.feed?.stop();
     this.timers = [];
+    if (this.estateTimer) clearTimeout(this.estateTimer);
+    this.estateTimer = null;
     if (this.loadTimer) clearTimeout(this.loadTimer);
     this.loadTimer = null;
     this.run++;
@@ -153,13 +163,11 @@ export class Session {
 
   /** Socket URL with the session, repo, name and (for positions) initial tier. */
   socketUrl(kind: 'events' | 'positions' | 'voice'): string {
-    const s = this.store.getState();
-    const tier = s.tierMode === 'auto' ? s.currentTier : s.tierMode;
     return withQuery(this.endpoints[kind], {
       session: this.sessionKey,
       repo: this.repo,
       name: kind === 'positions' ? null : this.name,
-      tier: kind === 'positions' ? tier : null,
+      tier: kind === 'positions' ? this.currentView().tier : null,
     });
   }
 
@@ -248,6 +256,7 @@ export class Session {
         held.forEach((d) => this.onDelta(d));
         if (!this.checkRepo()) this.startPositions();
         this.loadCoverage(run);
+        this.loadEstate();
       })
       .catch((err: unknown) => {
         if (run !== this.run) return;
@@ -262,6 +271,23 @@ export class Session {
       .health()
       .then((h) => {
         if (run === this.run) this.store.dispatch({ type: 'coverage', coverage: h.coverage ?? null });
+      })
+      .catch(() => undefined);
+  }
+
+  /** Soon rather than now: edits come in bursts, and one answer covers them. */
+  private estateSoon(): void {
+    if (this.estateTimer) clearTimeout(this.estateTimer);
+    this.estateTimer = setTimeout(() => this.loadEstate(), ESTATE_DELAY_MS);
+  }
+
+  /** Without it (an older server) the map shows folders and the imports between them. */
+  private loadEstate(): void {
+    const run = this.run;
+    this.api
+      .estate()
+      .then((estate) => {
+        if (run === this.run && estate.links && estate.origins) this.store.dispatch({ type: 'estate', estate });
       })
       .catch(() => undefined);
   }
@@ -283,6 +309,8 @@ export class Session {
     if (e.to_revision <= held) return;
     if (e.from_revision === held) {
       this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+      // New files have to be judged, and an analytics pass may follow a manifest edit.
+      if (this.store.getState().estate) this.estateSoon();
       return;
     }
     this.pending.push(e);
@@ -388,6 +416,7 @@ export class Session {
     this.live.unknown = r.unknown;
     this.live.lastFrameAt = performance.now();
     this.positions?.ack(r);
+    this.onFrame?.();
     // Records for ids we do not know mean our snapshot is behind (missed delta): resync, at most every 5 s.
     if (r.unknown > 0 && !this.demo && performance.now() - this.lastResync > 5000) {
       this.lastResync = performance.now();
@@ -419,7 +448,8 @@ export class Session {
   /** The View this client wants: the streamed tier plus the focused file's symbols. */
   currentView(): Extract<ClientEvent, { type: 'view' }> {
     const s = this.store.getState();
-    let tier: Tier = s.tierMode === 'auto' ? s.currentTier : s.tierMode;
+    // The map places everything itself; frames only bring it the files' heat.
+    let tier: Tier = s.view === 'map' ? 'l1' : s.tierMode === 'auto' ? s.currentTier : s.tierMode;
     // Files with an agent in them are drawn at overview, so their positions must stream.
     if (tier === 'l0' && s.tierMode === 'auto' && agentNodes(s, Date.now()).size) tier = 'l1';
     const focusFiles: number[] = [];
@@ -500,7 +530,7 @@ export class Session {
         d({ type: 'back' });
         return;
       case 'show_all':
-        d({ type: 'filter', patch: { langs: [], community: null, hideTests: false } });
+        d({ type: 'filter', patch: { langs: [], community: null, hideTests: false, hideForeign: false } });
         return;
       case 'hide_tests':
         d({ type: 'filter', patch: { hideTests: true } });

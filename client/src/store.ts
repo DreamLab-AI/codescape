@@ -7,7 +7,7 @@ import { placeOf } from './presence';
 import { useSyncExternalStore } from 'react';
 import { describeCommand, viewCommandOf } from './commands';
 import { updateModel, buildModel, type GraphModel } from './graph';
-import type { Coverage } from './net/api';
+import type { Coverage, Estate } from './net/api';
 import {
   captionOf,
   deltaOf,
@@ -56,6 +56,8 @@ export interface Filter {
   /** Isolated community, or null for all. */
   community: number | null;
   hideTests: boolean;
+  /** Hide vendored, minified and generated files. */
+  hideForeign: boolean;
   /** Top-level directories (repositories in an estate scene) hidden from the scene. */
   hiddenRoots: string[];
 }
@@ -88,7 +90,17 @@ export interface Highlight {
   edgePairs: [number, number][];
 }
 
+/** `map`: folders as discs, the same every time. `graph`: the live force layout. */
+export type ViewMode = 'map' | 'graph';
+export type ColourBy = 'language' | 'community';
+
 export interface CsState {
+  view: ViewMode;
+  colourBy: ColourBy;
+  /** Repositories, the dependencies between them and foreign files; null until (or unless) the server says. */
+  estate: Estate | null;
+  /** The selected folder's path (map view), or null. Never set together with `selection`. */
+  place: string | null;
   demo: boolean;
   server: string;
   events: Connection;
@@ -137,9 +149,14 @@ export interface CsState {
 export const PRESENCE_CAP = 4000;
 export const ERROR_CAP = 20;
 
-export function initialState(opts: { demo: boolean; server: string; self?: string }): CsState {
+export function initialState(opts: { demo: boolean; server: string; self?: string; view?: ViewMode }): CsState {
   const conn = (url: string): Connection => ({ status: 'idle', url, attempts: 0 });
+  const view = opts.view ?? 'map';
   return {
+    view,
+    colourBy: view === 'map' ? 'language' : 'community',
+    estate: null,
+    place: null,
     demo: opts.demo,
     self: opts.self ?? '',
     server: opts.server,
@@ -156,7 +173,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     history: [],
     focusHops: 2,
     highlight: null,
-    filter: { langs: [], community: null, hideTests: false, hiddenRoots: [] },
+    filter: { langs: [], community: null, hideTests: false, hideForeign: false, hiddenRoots: [] },
     tierMode: 'auto',
     currentTier: 'l0',
     actors: {},
@@ -182,6 +199,11 @@ export type Action =
   | { type: 'snapshot'; snapshot: GraphModel['snapshot'] }
   | { type: 'snapshot_error'; message: string }
   | { type: 'fault'; message: string | null }
+  | { type: 'view'; mode: ViewMode }
+  | { type: 'colour_by'; by: ColourBy }
+  | { type: 'estate'; estate: Estate | null }
+  /** Select a folder, or nothing. */
+  | { type: 'place'; path: string | null; fly?: boolean }
   | { type: 'coverage'; coverage: Coverage | null }
   /** `asked`: the utterance a `query` event answers, when this page knows it. */
   | { type: 'server'; event: ServerEvent; nowMs: number; asked?: string }
@@ -245,6 +267,7 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
   // Following an actor moves our selection with them.
   if (s.follow === p.actor && touched !== null && touched !== s.selection) {
     next.selection = touched;
+    next.place = null;
     next.cameraCue = { kind: 'focus', n: s.cameraCue.n + 1 };
   }
   return next;
@@ -267,6 +290,18 @@ export function reduce(s: CsState, a: Action): CsState {
       return { ...s, snapshotError: a.message };
     case 'fault':
       return { ...s, fault: a.message };
+    case 'view':
+      if (a.mode === s.view) return s;
+      return { ...s, view: a.mode, colourBy: a.mode === 'map' ? 'language' : 'community', place: null, cameraCue: { kind: 'overview', n: s.cameraCue.n + 1 } };
+    case 'colour_by':
+      return { ...s, colourBy: a.by };
+    case 'estate':
+      return { ...s, estate: a.estate };
+    case 'place': {
+      const cameraCue: CsState['cameraCue'] = a.fly ? { kind: a.path === null ? 'overview' : 'focus', n: s.cameraCue.n + 1 } : s.cameraCue;
+      if (s.selection === null) return { ...s, place: a.path, cameraCue };
+      return { ...s, place: a.path, selection: null, history: [...s.history, s.selection].slice(-50), highlight: null, follow: null, cameraCue };
+    }
     case 'coverage':
       return { ...s, coverage: a.coverage };
     case 'server': {
@@ -339,7 +374,7 @@ export function reduce(s: CsState, a: Action): CsState {
       return s;
     }
     case 'select': {
-      if (a.id === s.selection) {
+      if (a.id === s.selection && (a.id !== null || s.place === null)) {
         return a.fly ? { ...s, cameraCue: { kind: 'focus', n: s.cameraCue.n + 1 } } : s;
       }
       const history = s.selection !== null ? [...s.history, s.selection].slice(-50) : s.history;
@@ -347,6 +382,7 @@ export function reduce(s: CsState, a: Action): CsState {
         ...s,
         // Choosing another node yourself ends following.
         follow: a.id === null ? s.follow : null,
+        place: null,
         selection: a.id,
         history,
         highlight: a.id === null ? null : s.highlight,
@@ -358,7 +394,7 @@ export function reduce(s: CsState, a: Action): CsState {
     case 'back': {
       if (!s.history.length) return { ...s, selection: null, highlight: null };
       const history = s.history.slice(0, -1);
-      return { ...s, selection: s.history[s.history.length - 1], history, cameraCue: { kind: 'focus', n: s.cameraCue.n + 1 } };
+      return { ...s, selection: s.history[s.history.length - 1], place: null, history, cameraCue: { kind: 'focus', n: s.cameraCue.n + 1 } };
     }
     case 'toggle_hide_tests':
       return { ...s, filter: { ...s.filter, hideTests: !s.filter.hideTests } };

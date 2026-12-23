@@ -59,7 +59,9 @@ function ActorHalo({ who, texture, colour, rank }: { who: Present; texture: THRE
   useEffect(() => () => material.dispose(), [material]);
   material.opacity = opacity;
 
-  useFrame((state, dt) => {
+  useFrame((state, delta) => {
+    // After a rest the last frame may be minutes old.
+    const dt = Math.min(delta, 0.05);
     const m = frame.model;
     if (!m || !sprite.current) return;
     const i = m.index.get(focus);
@@ -70,16 +72,18 @@ function ActorHalo({ who, texture, colour, rank }: { who: Present; texture: THRE
     const target = new THREE.Vector3(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]);
     if (!pos.current) pos.current = target.clone();
     pos.current.lerp(target, springFactor(dt, 0.25));
+    if (pos.current.distanceTo(target) > frame.sceneRadius * 2e-4) state.invalidate();
+    else pos.current.copy(target);
     sprite.current.visible = true;
     sprite.current.position.copy(pos.current);
     // Actors sharing a node ring it one outside another; a subagent's ring is smaller.
-    const px = (actor.agent?.parent ? 30 : 40) + 12 * Math.min(rank, 4) + 3 * Math.sin(state.clock.elapsedTime * 3 + actor.id);
+    const px = (actor.agent?.parent ? 30 : 40) + 12 * Math.min(rank, 4);
     const fov = (state.camera as THREE.PerspectiveCamera).fov;
     const s = (px / state.size.height) * 2 * Math.tan((fov * Math.PI) / 360);
     sprite.current.scale.set(s, s, 1);
   });
 
-  return <sprite ref={sprite} material={material} renderOrder={5} />;
+  return <sprite ref={sprite} material={material} renderOrder={6} />;
 }
 
 function TagLine({ who, colour, now }: { who: Present; colour: number; now: number }) {
@@ -138,23 +142,29 @@ function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]
   );
 }
 
+/** Where the panels are, relative to the canvas. */
+export function panelRects(canvas: Element): PanelRect[] {
+  const o = canvas.getBoundingClientRect();
+  return Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
+  });
+}
+
 /** Keep tag stacks clear of one another and of the panels. */
 function Declutter({ elements }: { elements: Map<number, HTMLDivElement> }) {
   const { frame } = useScene();
-  const count = useRef(0);
+  const measured = useRef(-Infinity);
   const panels = useRef<PanelRect[]>([]);
+  // Every frame: when drawing stops, the last one has to be right.
   useFrame(({ camera, size, gl }) => {
-    const turn = count.current++;
-    if (turn % 4) return;
     const m = frame.model;
     if (!m || !elements.size) return;
     // Panels open, fold and grow now and then; asking where they are costs a layout.
-    if (turn % 32 === 0) {
-      const o = gl.domElement.getBoundingClientRect();
-      panels.current = Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
-        const r = el.getBoundingClientRect();
-        return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
-      });
+    const now = performance.now();
+    if (now - measured.current > 500) {
+      measured.current = now;
+      panels.current = panelRects(gl.domElement);
     }
     const at = new THREE.Vector3();
     const boxes: { el: HTMLDivElement; x: number; y: number; w: number; h: number }[] = [];
@@ -187,7 +197,7 @@ function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
     const material = new LineMaterial({ vertexColors: true, linewidth: 3.5, transparent: true, opacity: 0.85, depthWrite: false, depthTest: false });
     const object = new LineSegments2(new LineSegmentsGeometry(), material);
     object.frustumCulled = false;
-    object.renderOrder = 4;
+    object.renderOrder = 5;
     object.raycast = () => undefined;
     return object;
   }, []);
