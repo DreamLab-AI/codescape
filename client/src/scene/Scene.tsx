@@ -16,12 +16,14 @@ import { BG, Nodes } from './Nodes';
 import { Presence } from './Presence';
 import { FrameRate, frameStale, sceneChanged, Throttle } from './redraw';
 
+/** The device's pixel ratio, within these bounds. */
+const DPR: [number, number] = [1, 2];
 /** On the map, live frames only carry heat and communities: look for a visible change this often. */
 const HEAT_MS = 700;
 
 export function FrameDriver() {
   const { session, frame } = useScene();
-  const { camera, size, gl, invalidate } = useThree();
+  const { camera, size, gl, invalidate, setDpr } = useThree();
   const rate = useMemo(() => new FrameRate(), []);
   /** What the last frame was built from. */
   const built = useRef<{ model: FrameState['model']; map: FrameState['map'] }>({ model: null, map: null });
@@ -63,6 +65,21 @@ export function FrameDriver() {
     return () => el.removeEventListener('webglcontextrestored', redraw);
   }, [gl, invalidate]);
 
+  // Moving to another screen changes the pixel ratio without resizing anything.
+  useEffect(() => {
+    let media: MediaQueryList | undefined;
+    const watch = () => {
+      media = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
+      media?.addEventListener('change', changed, { once: true });
+    };
+    const changed = () => {
+      setDpr(DPR);
+      watch();
+    };
+    watch();
+    return () => media?.removeEventListener('change', changed);
+  }, [setDpr]);
+
   // Negative priority: after the camera has moved (-2, -1) and before every layer, without
   // taking over rendering. The last frame of a movement must show where it ended.
   useFrame((state, dt) => {
@@ -100,7 +117,7 @@ export function SceneView({ session }: { session: Session }) {
   return (
     <Canvas
       className="cs-canvas"
-      dpr={[1, 2]}
+      dpr={DPR}
       gl={renderer as never}
       camera={{ fov: 50, near: 0.5, far: 20000, position: [0, 0, 1200] }}
       onCreated={({ gl, scene }) => {

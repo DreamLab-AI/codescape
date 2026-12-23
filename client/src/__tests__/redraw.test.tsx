@@ -76,6 +76,24 @@ describe('the frame driver asks for a frame', () => {
   });
 });
 
+describe('a change of pixel ratio', () => {
+  it('resizes the drawing buffer, though the window keeps its size', async () => {
+    const media: { query: string; changed: () => void }[] = [];
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      addEventListener: (_: string, changed: () => void) => void media.push({ query, changed }),
+      removeEventListener: () => undefined,
+    }));
+    vi.stubGlobal('devicePixelRatio', 1);
+    await show(<FrameDriver />);
+    expect(media.at(-1)!.query).toBe('(resolution: 1dppx)');
+    vi.stubGlobal('devicePixelRatio', 2);
+    media.at(-1)!.changed();
+    expect(r3f.three.setDpr).toHaveBeenCalledWith([1, 2]);
+    // And watches for the next one.
+    expect(media.at(-1)!.query).toBe('(resolution: 2dppx)');
+  });
+});
+
 describe('a position frame on the map', () => {
   /** The scene at rest on the map, with four nodes drawn from the live buffers. */
   async function atRest(): Promise<NodeBuffers> {
