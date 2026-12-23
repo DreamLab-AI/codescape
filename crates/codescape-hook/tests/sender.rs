@@ -799,3 +799,13 @@ fn a_burst_against_a_server_that_never_answers_stays_quick() {
         }
     });
 }
+
+#[test]
+fn a_token_that_could_add_a_header_is_not_used() {
+    let r = rig();
+    for token in ["tok\r\nX-Other: 1", "two words", "", "t\u{e9}"] {
+        std::fs::write(r.dir.path().join("token"), token).unwrap();
+        r.run(r.hook("Stop", serde_json::json!({})));
+        r.nothing();
+    }
+}

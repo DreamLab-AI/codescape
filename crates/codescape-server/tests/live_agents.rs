@@ -40,6 +40,8 @@ fn start(with_token: bool) -> Server {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/a.rs"), "pub fn a() {}\n").unwrap();
     std::fs::write(repo.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+    // A file, but none that the graph holds.
+    std::fs::write(repo.join("src/acme.key"), "x").unwrap();
     std::fs::write(dir.path().join("token"), TOKEN).unwrap();
     let (port, ingest) = (free_port(), free_port());
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_codescape-server"));
@@ -187,7 +189,7 @@ async fn a_late_browser_sees_the_agents_and_departures_remove_them() {
         "claude-bbbb",
         "post_tool_use",
         "Read",
-        Some("src/not-there.rs"),
+        Some("src/acme.key"),
     ));
     assert!(s.health()["last_activity_ms"].as_u64().unwrap() > 0);
 
@@ -283,6 +285,22 @@ async fn a_network_client_cannot_pass_itself_off_as_an_agent() {
             (Some("bob"), Some("human"))
         );
     }
+
+    // The XR room, as a second member sees it.
+    let mut members = vec![];
+    for name in ["claude-aaaa", "bob"] {
+        let url = format!("ws://127.0.0.1:{}/ws/presence", s.port);
+        let mut c = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        c.send(json!({"type": "auth", "metadata": {"display_name": name}}))
+            .await;
+        let joined = c.next("joined", |_| true).await;
+        members.push((c, joined));
+    }
+    let seen = members[1].1["members"].to_string();
+    assert!(
+        seen.contains("display_name") && !seen.contains("claude-aaaa"),
+        "{seen}"
+    );
 
     // The voice socket.
     let url = format!("ws://127.0.0.1:{}/ws/voice?name=claude-aaaa", s.port);

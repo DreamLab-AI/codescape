@@ -1,9 +1,12 @@
 /** Agents on the map: who they are, what they are doing, and when they have gone. */
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentRows, familyId, feedNotice, placeTags, shortName, TAG_LIFT, type TagBox } from '../agents';
 import { agentNodes, whoIsHere } from '../presence';
+import { FramePipeline } from '../net/FramePipeline';
+import { FrameState } from '../scene/frameState';
 import { parseServerEvent, type PresenceEvent } from '../protocol';
 import { createStore, initialState, installStore, PRESENCE_CAP, reduce, type CsState } from '../store';
 import { Agents } from '../ui/Agents';
@@ -139,6 +142,21 @@ describe('where agents are stays visible at overview', () => {
     s = reduce(s, { type: 'server', event: { type: 'presence', actor: 5, actor_label: 'ann', actor_kind: 'human', kind: 'focus', node_ids: [13], paths: [], text: null, ts_ms: 3000 }, nowMs: 0 });
     expect([...agentNodes(s, 4000)].sort()).toEqual([10, 11]);
     expect([...agentNodes(s, 11 * 60_000)]).toEqual([]);
+  });
+
+  it('draws those files, and only those, at a zoom that folds the rest', () => {
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.z = 1e6;
+    const weights = (s: CsState) => {
+      const pipe = new FramePipeline(() => undefined);
+      pipe.setModel(s.model!);
+      const frame = new FrameState();
+      for (let i = 0; i < 400; i++) frame.update(s, pipe.buffers, cam, 1000, 0.016, new THREE.Vector3());
+      return [10, 11].map((id) => frame.weight[s.model!.index.get(id)!]);
+    };
+    const s = reduce(start(), { type: 'snapshot', snapshot: smallSnapshot() });
+    expect(weights(s)).toEqual([0, 0]);
+    expect(weights(send(s, ev('claude-aaaa', 'read', Date.now(), 10)))).toEqual([1, 0]);
   });
 
   it('asks the server to stream files while an agent is there', async () => {
