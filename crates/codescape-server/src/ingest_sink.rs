@@ -103,7 +103,7 @@ impl EngineSink {
 
     /// Take an agent, and its subagents, out of every repository.
     fn depart(&self, label: &str, ts: u64) {
-        for (label, actor, parent) in self.st.agents.depart(label, ts) {
+        for (label, actor, parent, ts) in self.st.agents.depart(label, ts) {
             self.st.agents.heard(now_ms());
             for repo in &self.st.repos {
                 repo.record_departure(PresenceEvent {

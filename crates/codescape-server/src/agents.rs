@@ -176,15 +176,17 @@ impl Agents {
     }
 
     /// Mark `label` and its subagents as gone at `ts`; returns those that were
-    /// here, as `(label, id, parent)`. An unknown name is nobody.
-    pub fn depart(&self, label: &str, ts: u64) -> Vec<(String, u32, Option<String>)> {
+    /// here, as `(label, id, parent, time)`. An unknown name is nobody. The time is
+    /// never before the agent's last event, or browsers would ignore it.
+    pub fn depart(&self, label: &str, ts: u64) -> Vec<(String, u32, Option<String>, u64)> {
         let mut s = self.0.lock();
         let mut gone = Vec::new();
         for (l, a) in &mut s.agents {
             let theirs = l == label || a.parent.as_deref() == Some(label);
             if theirs && a.departed_ms.is_none() {
-                a.departed_ms = Some(ts);
-                gone.push((l.clone(), a.id, a.parent.clone()));
+                let at = ts.max(a.last_ms);
+                a.departed_ms = Some(at);
+                gone.push((l.clone(), a.id, a.parent.clone(), at));
             }
         }
         gone.sort();
@@ -248,6 +250,18 @@ mod tests {
         assert!(a.is_agent_name("s/x"), "still reserved");
         assert_eq!(id(&a, "s", None, 20_060), s, "resumed, under its old id");
         assert!(a.present().contains(&s));
+    }
+
+    /// Browsers ignore what is older than the agent's last event, so a departure
+    /// never is.
+    #[test]
+    fn a_departure_is_not_older_than_the_last_event() {
+        let a = Agents::default();
+        id(&a, "s", None, 1000);
+        id(&a, "s/x", Some("s"), 1005);
+        let gone = a.depart("s", 1002);
+        let times: Vec<u64> = gone.iter().map(|g| g.3).collect();
+        assert_eq!(times, [1002, 1005]);
     }
 
     #[test]
