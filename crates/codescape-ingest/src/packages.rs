@@ -182,6 +182,9 @@ impl Packages {
 
     /// Whether code in `from` can name something in `to`.
     pub(crate) fn allows(&self, from: &str, to: &str) -> bool {
+        if !speaks_to(from, to) {
+            return false;
+        }
         let rust = from.ends_with(".rs") && to.ends_with(".rs");
         let ecosystem = if rust {
             Ecosystem::Cargo
@@ -201,6 +204,47 @@ impl Packages {
             _ => !apart,
         }
     }
+}
+
+/// The language a file is written in, for who can name whom; `None` where any
+/// other file might be named (documents, configuration, shaders).
+fn family(rel: &str) -> Option<&'static str> {
+    let (_, ext) = rel.rsplit_once('.')?;
+    Some(match ext {
+        "rs" => "rust",
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" => "js",
+        "py" | "pyi" => "python",
+        "go" => "go",
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "cu" | "cuh" => "c",
+        "sh" | "bash" | "zsh" | "fish" => "shell",
+        _ => return None,
+    })
+}
+
+/// Whether the language of `from` can name anything in `to` at all. graphicle
+/// matches bare names over the whole corpus, so `use app` found an `app!` in a
+/// test, and `launch` a shell script.
+fn speaks_to(from: &str, to: &str) -> bool {
+    let Some(a) = family(from) else { return true };
+    if a == "rust" && !same_target(from, to) {
+        return false;
+    }
+    // JSON belongs to JavaScript: a `tsconfig.json` gives names to paths.
+    match family(to).or(to.ends_with(".json").then_some("js")) {
+        Some(b) => a == b,
+        None => true,
+    }
+}
+
+/// Tests, benches and examples are programs of their own: nothing outside the
+/// directory can use what is in it.
+fn same_target(from: &str, to: &str) -> bool {
+    ["tests", "benches", "examples"].iter().all(|kind| {
+        let mut dirs = to.match_indices('/').map(|(i, _)| &to[..=i]);
+        dirs.find(|d| d.trim_end_matches('/').rsplit('/').next() == Some(kind))
+            // `src/tests/` is a module of its crate like any other.
+            .is_none_or(|d| from.starts_with(d) || d.contains("src/"))
+    })
 }
 
 /// `dir` and every directory above it, ending with the root (`""`).
@@ -353,7 +397,18 @@ mod tests {
             !p.allows("app/tool/src/a.rs", "app/core/src/a.rs"),
             "crates of one repository too"
         );
-        assert!(p.allows("app/core/src/a.rs", "app/core/tests/b.rs"));
+        assert!(p.allows("app/core/tests/b.rs", "app/core/src/a.rs"));
+        assert!(p.allows("app/core/tests/b.rs", "app/core/tests/common/mod.rs"));
+        assert!(p.allows("app/core/src/a.rs", "app/core/src/tests/mod.rs"));
+        for (from, to) in [
+            ("app/core/src/a.rs", "app/core/tests/b.rs"),
+            ("app/core/src/a.rs", "app/scripts/launch.sh"),
+            ("app/core/src/a.rs", "app/web/tsconfig.json"),
+            ("app/web/a.ts", "app/tools/a.py"),
+        ] {
+            assert!(!p.allows(from, to), "{from} cannot name {to}");
+        }
+        assert!(p.allows("app/web/package.json", "app/scripts/launch.sh"));
         assert!(p.allows("site/src/a.ts", "lib/ui/index.ts"));
         assert!(!p.allows("site/src/a.ts", "app/web/b.ts"));
         assert!(
