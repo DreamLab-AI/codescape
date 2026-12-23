@@ -127,6 +127,16 @@ describe('choosing a folder', () => {
   });
 });
 
+describe('getting back to the whole map', () => {
+  const cue = (s: CsState) => [s.cameraCue.kind, s.cameraCue.n];
+  it('is one press of Map, even when the map is already shown', () => {
+    const s = state({ type: 'place', path: 'lib', fly: true });
+    const t = reduce(s, { type: 'view', mode: 'map' });
+    expect(t.place).toBeNull();
+    expect(cue(t)).toEqual(['overview', s.cameraCue.n + 1]);
+  });
+});
+
 describe('links on the map', () => {
   it('are the manifests between repositories, and imports inside one', () => {
     const s = state();

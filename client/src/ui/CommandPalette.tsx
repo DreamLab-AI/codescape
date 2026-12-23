@@ -22,6 +22,9 @@ export function CommandPalette({ session }: { session: Session }) {
         e.preventDefault();
         input.current?.focus();
       } else if (e.key === 'Escape' && !typing) {
+        // With nothing left to let go of, step back to the whole of it.
+        const { selection, place } = session.store.getState();
+        if (selection === null && place === null) dispatch({ type: 'camera', kind: 'overview' });
         dispatch({ type: 'select', id: null });
         dispatch({ type: 'clear_query' });
       } else if (e.key === 'Backspace' && !typing && e.altKey) {
@@ -30,7 +33,7 @@ export function CommandPalette({ session }: { session: Session }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [session]);
 
   const run = (t: string) => {
     const v = t.trim();

@@ -291,8 +291,12 @@ export function reduce(s: CsState, a: Action): CsState {
     case 'fault':
       return { ...s, fault: a.message };
     case 'view':
-      if (a.mode === s.view) return s;
-      return { ...s, view: a.mode, colourBy: a.mode === 'map' ? 'language' : 'community', place: null, cameraCue: { kind: 'overview', n: s.cameraCue.n + 1 } };
+    {
+      // Pressing the view already shown is the way back to all of it.
+      const cameraCue: CsState['cameraCue'] = { kind: 'overview', n: s.cameraCue.n + 1 };
+      if (a.mode === s.view) return { ...s, place: null, cameraCue };
+      return { ...s, view: a.mode, colourBy: a.mode === 'map' ? 'language' : 'community', place: null, cameraCue };
+    }
     case 'colour_by':
       return { ...s, colourBy: a.by };
     case 'estate':
