@@ -764,6 +764,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codescape-hook"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "codescape-ingest"
 version = "0.1.0"
 dependencies = [

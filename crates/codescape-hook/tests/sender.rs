@@ -1,0 +1,474 @@
+//! The built binary against a loopback listener: what crosses the wire, and
+//! that the hook never slows or breaks its caller.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "tok-0123456789abcdef0123456789abcdef";
+/// Marks every value that must never be transmitted.
+const SECRET: &str = "S3CR3T";
+
+struct Rig {
+    dir: tempfile::TempDir,
+    repo: PathBuf,
+    config: PathBuf,
+    requests: mpsc::Receiver<String>,
+}
+
+fn listen() -> (u16, mpsc::Receiver<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = s.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf);
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let want = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= end + 4 + want {
+                        break;
+                    }
+                }
+            }
+            let _ = s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n");
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        }
+    });
+    (port, rx)
+}
+
+fn write_config(
+    dir: &Path,
+    url: &str,
+    paths: serde_json::Value,
+    extra: serde_json::Value,
+) -> PathBuf {
+    std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
+    let mut c = serde_json::json!({"url": url, "token_file": dir.join("token"), "paths": paths, "label": "claude"});
+    for (k, v) in extra.as_object().unwrap() {
+        c[k] = v.clone();
+    }
+    let p = dir.join("config.json");
+    std::fs::write(&p, c.to_string()).unwrap();
+    p
+}
+
+fn rig() -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join(format!("home-{SECRET}/proj"));
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/a.rs"), "fn a() {}").unwrap();
+    let (port, requests) = listen();
+    let config = write_config(
+        &root,
+        &format!("http://127.0.0.1:{port}"),
+        serde_json::json!([{"from": repo, "to": "/repos/proj"}]),
+        serde_json::json!({}),
+    );
+    Rig {
+        dir,
+        repo,
+        config,
+        requests,
+    }
+}
+
+/// Run the hook; assert it is silent and exits 0; return how long it took.
+fn run_with(config: Option<&Path>, stdin: &[u8]) -> Duration {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_codescape-hook"));
+    cmd.env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(c) = config {
+        cmd.arg("--config").arg(c);
+    }
+    let start = Instant::now();
+    let mut child = cmd.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let _ = input.write_all(stdin);
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "always exit 0");
+    assert!(
+        out.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    start.elapsed()
+}
+
+impl Rig {
+    fn run(&self, input: serde_json::Value) {
+        run_with(Some(&self.config), input.to_string().as_bytes());
+    }
+
+    /// The body of the one request sent, checked for the token header.
+    fn body(&self) -> serde_json::Value {
+        let req = self
+            .requests
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a request");
+        assert!(
+            req.starts_with("POST /ingest/v1/activity HTTP/1.1\r\n"),
+            "{req}"
+        );
+        assert!(req.contains(&format!("Authorization: Bearer {TOKEN}\r\n")));
+        let (_, body) = req.split_once("\r\n\r\n").unwrap();
+        assert!(!body.contains(SECRET), "leaked: {body}");
+        assert!(!body.contains(TOKEN), "token in body: {body}");
+        serde_json::from_str(body).unwrap()
+    }
+
+    fn nothing(&self) {
+        assert!(
+            self.requests
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "nothing may be sent"
+        );
+    }
+
+    fn hook(&self, event: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "session_id": "3f9a1c22-9d1e-4a5b-8c11-000000000000",
+            "transcript_path": format!("/home/{SECRET}/.claude/t.jsonl"),
+            "cwd": self.repo,
+            "permission_mode": "default",
+            "hook_event_name": event,
+        });
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    fn tool(&self, name: &str, input: serde_json::Value) -> serde_json::Value {
+        self.hook(
+            "PostToolUse",
+            serde_json::json!({"tool_name": name, "tool_input": input,
+                "tool_response": {"stdout": SECRET, "content": SECRET}, "error": SECRET}),
+        )
+    }
+}
+
+fn keys(v: &serde_json::Value) -> Vec<&str> {
+    let mut k: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    k.sort_unstable();
+    k
+}
+
+#[test]
+fn an_edit_sends_label_action_and_mapped_path_only() {
+    let r = rig();
+    r.run(r.tool(
+        "Edit",
+        serde_json::json!({"file_path": r.repo.join("src/a.rs"),
+        "old_string": SECRET, "new_string": SECRET}),
+    ));
+    let b = r.body();
+    assert_eq!(
+        keys(&b),
+        ["actor", "event", "kind", "paths", "tool", "ts_ms"]
+    );
+    assert_eq!(b["actor"], "claude-3f9a");
+    assert_eq!(b["kind"], "agent");
+    assert_eq!(b["event"], "post_tool_use");
+    assert_eq!(b["tool"], "Edit");
+    assert_eq!(b["paths"], serde_json::json!(["/repos/proj/src/a.rs"]));
+}
+
+#[test]
+fn commands_patterns_urls_and_unknown_tool_names_are_never_sent() {
+    let r = rig();
+    for (tool, input, want) in [
+        (
+            "Bash",
+            serde_json::json!({"command": format!("curl -H {SECRET} {}", r.repo.join("src/a.rs").display()), "description": SECRET}),
+            "Bash",
+        ),
+        (
+            "Grep",
+            serde_json::json!({"pattern": SECRET, "glob": SECRET}),
+            "Search",
+        ),
+        (
+            "Glob",
+            serde_json::json!({"pattern": format!("/home/{SECRET}/**")}),
+            "Search",
+        ),
+        (
+            "WebFetch",
+            serde_json::json!({"url": format!("https://{SECRET}"), "prompt": SECRET}),
+            "Web",
+        ),
+        ("WebSearch", serde_json::json!({"query": SECRET}), "Web"),
+        (
+            "Agent",
+            serde_json::json!({"prompt": SECRET, "description": SECRET}),
+            "Agent",
+        ),
+        (
+            &format!("mcp__{SECRET}__send"),
+            serde_json::json!({"path": r.repo.join("src/a.rs"), "body": SECRET}),
+            "Tool",
+        ),
+    ] {
+        r.run(r.tool(tool, input));
+        let b = r.body();
+        assert_eq!(b["tool"], want, "{tool}");
+        assert_eq!(b["paths"], serde_json::json!([]), "{tool}");
+    }
+}
+
+#[test]
+fn a_prompt_and_an_answer_are_never_sent() {
+    let r = rig();
+    r.run(r.hook("UserPromptSubmit", serde_json::json!({"prompt": SECRET})));
+    let b = r.body();
+    assert_eq!(keys(&b), ["actor", "event", "kind", "paths", "ts_ms"]);
+    assert_eq!(b["event"], "user_prompt");
+    r.run(r.hook(
+        "Stop",
+        serde_json::json!({"last_assistant_message": SECRET,
+        "background_tasks": [{"command": SECRET}]}),
+    ));
+    assert_eq!(r.body()["event"], "stop");
+}
+
+#[test]
+fn paths_outside_the_map_are_dropped() {
+    let r = rig();
+    let root = r.repo.parent().unwrap().to_path_buf();
+    std::fs::write(root.join(format!("{SECRET}.txt")), "x").unwrap();
+    std::os::unix::fs::symlink(&root, r.repo.join("out")).unwrap();
+    std::os::unix::fs::symlink(
+        root.join(format!("{SECRET}.txt")),
+        r.repo.join("src/leak.txt"),
+    )
+    .unwrap();
+    std::fs::write(r.repo.join(".env"), "x").unwrap();
+    let sneaky = [
+        format!("/etc/{SECRET}"),
+        format!("{}/../{SECRET}.txt", r.repo.display()),
+        format!("{}/src/../../{SECRET}.txt", r.repo.display()),
+        format!("{}-{SECRET}/a.rs", r.repo.display()),
+        format!("{}/out/{SECRET}.txt", r.repo.display()),
+        format!("{}/src/leak.txt", r.repo.display()),
+        format!("{}/.env", r.repo.display()),
+        format!("{}/.ssh/id_{SECRET}", r.repo.display()),
+        format!("{}/a\n{SECRET}", r.repo.display()),
+        format!("../{SECRET}.txt"),
+        format!("{}/src", r.repo.display()),
+        r.repo.display().to_string(),
+    ];
+    for p in sneaky {
+        r.run(r.tool("Read", serde_json::json!({"file_path": p})));
+        assert_eq!(r.body()["paths"], serde_json::json!([]), "{p:?}");
+    }
+}
+
+#[test]
+fn a_session_outside_every_mapped_repository_stays_invisible() {
+    let r = rig();
+    let away = format!("/home/{SECRET}/private");
+    for (event, extra) in [
+        ("SessionStart", serde_json::json!({})),
+        ("UserPromptSubmit", serde_json::json!({"prompt": SECRET})),
+        (
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": SECRET}}),
+        ),
+        (
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Read", "tool_input": {"file_path": format!("{away}/x")}}),
+        ),
+        ("Stop", serde_json::json!({})),
+    ] {
+        let mut v = r.hook(event, extra);
+        v["cwd"] = away.clone().into();
+        r.run(v);
+        r.nothing();
+    }
+    // Touching a mapped file from outside does show.
+    let mut v = r.tool(
+        "Read",
+        serde_json::json!({"file_path": r.repo.join("src/a.rs")}),
+    );
+    v["cwd"] = away.into();
+    r.run(v);
+    assert_eq!(
+        r.body()["paths"],
+        serde_json::json!(["/repos/proj/src/a.rs"])
+    );
+}
+
+#[test]
+fn subagents_are_named_after_their_session() {
+    let r = rig();
+    let sub = serde_json::json!({"agent_id": "agent-7c2b9e001122", "agent_type": "Explore"});
+    r.run(r.hook("SubagentStart", sub.clone()));
+    let b = r.body();
+    assert_eq!(b["event"], "session_start");
+    assert_eq!(b["actor"], "claude-3f9a/Explore-7c2b");
+    assert_eq!(b["parent"], "claude-3f9a");
+    r.run(r.hook("SubagentStop", sub));
+    assert_eq!(r.body()["event"], "leave");
+    // A hostile agent type cannot smuggle text or break the name's shape.
+    r.run(r.hook("SubagentStart", serde_json::json!({"agent_id": "../../x", "agent_type": format!("a b/\n<{}>", "z".repeat(200))})));
+    let actor = r.body()["actor"].as_str().unwrap().to_owned();
+    assert_eq!(actor.matches('/').count(), 1, "{actor}");
+    assert!(
+        actor.len() < 64 && !actor.contains(['\n', '<', ' ', '.']),
+        "{actor}"
+    );
+}
+
+#[test]
+fn session_end_and_starting_a_command() {
+    let r = rig();
+    r.run(r.hook(
+        "PreToolUse",
+        serde_json::json!({"tool_name": "Bash", "tool_input": {"command": SECRET}}),
+    ));
+    let b = r.body();
+    assert_eq!(
+        (b["event"].as_str(), b["tool"].as_str()),
+        (Some("pre_tool_use"), Some("Bash"))
+    );
+    // Sent wherever the session now is: it may have changed directory.
+    let mut v = r.hook("SessionEnd", serde_json::json!({"reason": "other"}));
+    v["cwd"] = format!("/home/{SECRET}").into();
+    r.run(v);
+    assert_eq!(r.body()["event"], "leave");
+}
+
+#[test]
+fn worktrees_and_relative_targets() {
+    let mut r = rig();
+    let root = r.repo.parent().unwrap().to_path_buf();
+    let wt = root.join("wt/proj-fix");
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    std::fs::write(wt.join("src/a.rs"), "x").unwrap();
+    let (port, requests) = listen();
+    r.config = write_config(
+        r.dir.path(),
+        &format!("http://127.0.0.1:{port}"),
+        serde_json::json!([{"from": format!("{}/wt/proj-*", root.display()), "to": ""}]),
+        serde_json::json!({}),
+    );
+    r.requests = requests;
+    let mut v = r.tool(
+        "Write",
+        serde_json::json!({"file_path": wt.join("src/a.rs")}),
+    );
+    v["cwd"] = wt.display().to_string().into();
+    r.run(v);
+    assert_eq!(r.body()["paths"], serde_json::json!(["src/a.rs"]));
+}
+
+#[test]
+fn a_target_under_a_home_directory_is_never_sent() {
+    let mut r = rig();
+    let (port, requests) = listen();
+    r.config = write_config(
+        r.dir.path(),
+        &format!("http://127.0.0.1:{port}"),
+        serde_json::json!([{"from": r.repo, "to": format!("/home/{SECRET}/proj")}]),
+        serde_json::json!({}),
+    );
+    r.requests = requests;
+    r.run(r.tool(
+        "Read",
+        serde_json::json!({"file_path": r.repo.join("src/a.rs")}),
+    ));
+    r.nothing();
+}
+
+#[test]
+fn silent_and_harmless_when_unconfigured_or_fed_rubbish() {
+    let r = rig();
+    run_with(None, b"{\"session_id\":\"x\"}");
+    run_with(Some(Path::new("/nonexistent/config.json")), b"{}");
+    for junk in [
+        &b""[..],
+        b"not json",
+        b"[1,2]",
+        b"{\"session_id\":5}",
+        &[0xff; 100],
+        &b"[".repeat(100_000),
+    ] {
+        run_with(Some(&r.config), junk);
+    }
+    // A very large tool response is skipped over, not choked on.
+    let mut big = r.tool(
+        "Read",
+        serde_json::json!({"file_path": r.repo.join("src/a.rs")}),
+    );
+    big["tool_response"] = "x".repeat(3 << 20).into();
+    r.run(big);
+    assert_eq!(r.body()["tool"], "Read");
+    r.nothing();
+}
+
+#[test]
+fn a_dead_or_silent_server_costs_almost_nothing() {
+    let r = rig();
+    let input = r.hook("Stop", serde_json::json!({})).to_string();
+    // Accepts and never answers.
+    let mute = TcpListener::bind("127.0.0.1:0").unwrap();
+    for url in [
+        format!("http://127.0.0.1:{}", mute.local_addr().unwrap().port()),
+        "http://127.0.0.1:1".into(),
+        "http://192.0.2.1:4101".into(),
+        "https://127.0.0.1:1".into(),
+        "nonsense".into(),
+    ] {
+        let c = write_config(
+            r.dir.path(),
+            &url,
+            serde_json::json!([{"from": r.repo, "to": ""}]),
+            serde_json::json!({}),
+        );
+        let took = run_with(Some(&c), input.as_bytes());
+        assert!(took < Duration::from_millis(1400), "{url}: {took:?}");
+    }
+}
+
+#[test]
+fn a_stdin_left_open_does_not_hang_the_agent() {
+    let r = rig();
+    let start = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codescape-hook"))
+        .env_clear()
+        .arg("--config")
+        .arg(&r.config)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _held = child.stdin.take();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(start.elapsed() < Duration::from_millis(1400));
+}
