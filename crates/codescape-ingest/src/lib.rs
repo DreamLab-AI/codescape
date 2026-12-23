@@ -225,6 +225,9 @@ pub struct Ingestor {
     tree: estate::Tree,
     snapshot: GraphSnapshot,
     view: view::View,
+    /// Counts every change to any of the above. A change that draws nothing new
+    /// takes no revision, so the revision cannot tell.
+    generation: u64,
 }
 
 /// An exact rebuild of the graph, not yet in use.
@@ -240,6 +243,8 @@ struct Settled {
 /// Analytics worked out beside a graph that is still answering questions
 /// ([`Ingestor::prepare_analytics`]).
 pub struct Prepared {
+    /// [`Ingestor::generation`] it was made from.
+    generation: u64,
     settled: Option<Settled>,
     delta: GraphDelta,
     /// The next snapshot and its indexes, or `None` when nothing changed.
@@ -412,6 +417,7 @@ impl Ingestor {
             tree,
             snapshot: GraphSnapshot::default(),
             view: view::View::default(),
+            generation: 0,
             cfg,
         };
         let mut snapshot = map::assemble(&me.graph, &mut me.interner, None, &me.loc)?.snapshot;
@@ -555,6 +561,7 @@ impl Ingestor {
         if changed.is_empty() {
             return Ok(None);
         }
+        self.generation += 1;
         // A manifest among the changes decides which links are allowed.
         let manifest_changed = changed.iter().any(|p| {
             p.file_name()
@@ -704,6 +711,7 @@ impl Ingestor {
             ),
         };
         Ok(Prepared {
+            generation: self.generation,
             settled,
             delta,
             moved,
@@ -716,14 +724,16 @@ impl Ingestor {
     /// the graph has changed since: prepare again.
     pub fn adopt(&mut self, prepared: Prepared) -> Option<(GraphDelta, f32)> {
         let Prepared {
+            generation,
             settled,
             delta,
             moved,
             retained,
         } = prepared;
-        if delta.from_revision != self.snapshot.revision {
+        if generation != self.generation {
             return None;
         }
+        self.generation += 1;
         if let Some(s) = settled {
             self.graph = s.graph;
             self.context = s.context;

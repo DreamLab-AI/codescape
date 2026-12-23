@@ -1714,3 +1714,44 @@ fn prepared_analytics_are_adopted_only_by_the_graph_they_were_made_from() {
     ing.snapshot().validate().unwrap();
     assert!(!ing.search("delta", 5).is_empty());
 }
+
+/// A change that leaves the drawn graph as it was takes no revision, yet it is a
+/// change: older analytics must not undo it.
+#[test]
+fn analytics_from_before_an_edit_nobody_can_see_are_not_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("estate");
+    for repo in ["app", "other"] {
+        std::fs::create_dir_all(root.join(repo).join(".git")).unwrap();
+        write(
+            &root,
+            &format!("{repo}/Cargo.toml"),
+            &format!("[package]\nname='{repo}'\n[dependencies]\n# none\n"),
+        );
+        write(
+            &root,
+            &format!("{repo}/src/lib.rs"),
+            &format!("pub fn {repo}_one() {{}}\n"),
+        );
+    }
+    let cfg = config(&root, &dir.path().join("out"));
+    let (mut ing, _) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    write(&root, "app/src/lib.rs", "pub fn app_two() {}\n");
+    ing.apply_changed(&["app/src/lib.rs".into()])
+        .unwrap()
+        .unwrap();
+    let early = ing.prepare_analytics().unwrap();
+    write(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname='app'\n[dependencies]\nother='1'\n",
+    );
+    assert!(ing
+        .apply_changed(&["app/Cargo.toml".into()])
+        .unwrap()
+        .is_none());
+    assert_eq!(ing.estate().links.len(), 1);
+    assert!(ing.adopt(early).is_none(), "an older graph's answer");
+    assert_eq!(ing.estate().links.len(), 1, "the edit is kept");
+    assert!(ing.links_stale(), "and still due");
+}
