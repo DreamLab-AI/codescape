@@ -124,7 +124,7 @@ describe('store reducers', () => {
     s = srv(s, { type: 'floor', state: 'held', holder: 3, queue: [4] });
     expect(s.floor).toEqual({ state: 'held', holder: 3, queue: [4] });
     s = srv(s, { type: 'lag', behind: 4 });
-    expect(s.hud.lag).toBe(4);
+    expect(s.serverLag).toEqual({ behind: 4, atMs: 1000 });
     s = srv(s, { type: 'caption', actor: 3, text: 'hi', partial: true, ts_ms: 1 });
     expect(s.captions[3]).toEqual({ actor: 3, text: 'hi', partial: true, ts_ms: 1 });
     s = srv(s, { type: 'error', message: 'bad' });

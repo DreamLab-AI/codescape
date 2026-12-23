@@ -23,6 +23,8 @@ export interface LiveStats {
 
 /** Deltas held while a snapshot loads; past this the oldest go, and the gap they leave reloads again. */
 const PENDING_CAP = 256;
+/** A server lag report counts this long: the server repeats it every second while it lasts. */
+export const LAG_TTL_MS = 3000;
 
 export class Session {
   readonly store: Store;
@@ -356,14 +358,15 @@ export class Session {
   }
 
   private publishHud(): void {
-    const received = this.positions ? this.positions.framesReceived : this.live.framesReceived;
+    const report = this.store.getState().serverLag;
+    const serverLag = report && Date.now() - report.atMs <= LAG_TTL_MS ? report.behind : 0;
     this.store.dispatch({
       type: 'hud',
       patch: {
         framesApplied: this.live.framesApplied,
         lastSeq: this.live.lastSeq,
         unknownRecords: this.live.unknown,
-        lag: Math.max(this.pipeline.inFlight, received - this.live.framesApplied, this.store.getState().hud.lag > 0 ? this.store.getState().hud.lag : 0),
+        lag: Math.max(this.pipeline.inFlight, serverLag),
       },
     });
   }

@@ -26,3 +26,4 @@ All notable changes to this repository are recorded here. The format follows [Ke
 ### Fixed
 - A scene link (`?repo=`) passes its repository to every REST call as well as the sockets, and a page whose snapshot and streams name different repositories says so and applies nothing.
 - The desktop client follows graph revisions: a lost delta reloads the snapshot once, duplicates are ignored, deltas that arrive during a load wait for it, and `hello` is compared after a reconnect. An analytics pass that changes nothing is now broadcast as an empty delta, as it takes a revision; `/ws/events` repeats `hello` after dropping events.
+- The lag shown is the server's last report, for at most 3 s, or the frames waiting in the decoder. It used to keep its highest value. The server repeats a report each second while it lasts and sends one zero when it ends.

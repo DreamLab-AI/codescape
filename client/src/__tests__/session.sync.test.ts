@@ -131,3 +131,32 @@ describe('graph revisions', () => {
     expect(l.session.store.getState().hud.settled).toBe(false);
   });
 });
+
+describe('lag', () => {
+  const lag = () => l.session.store.getState().hud.lag;
+
+  it('shows the server report, holds it while repeated, and drops it on zero', async () => {
+    await connected();
+    l.events().message({ type: 'lag', behind: 7 });
+    vi.advanceTimersByTime(500);
+    expect(lag()).toBe(7);
+    for (let k = 0; k < 6; k++) {
+      vi.advanceTimersByTime(1000);
+      l.events().message({ type: 'lag', behind: 3 });
+    }
+    vi.advanceTimersByTime(500);
+    expect(lag()).toBe(3);
+    l.events().message({ type: 'lag', behind: 0 });
+    vi.advanceTimersByTime(500);
+    expect(lag()).toBe(0);
+  });
+
+  it('expires after 3 s without another report', async () => {
+    await connected();
+    l.events().message({ type: 'lag', behind: 7 });
+    vi.advanceTimersByTime(2500);
+    expect(lag()).toBe(7);
+    vi.advanceTimersByTime(1000);
+    expect(lag()).toBe(0);
+  });
+});

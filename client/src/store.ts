@@ -64,7 +64,7 @@ export interface Hud {
   fps: number;
   framesApplied: number;
   lastSeq: number;
-  /** Frames received but not yet applied, plus the server's `lag` report. */
+  /** Frames behind: waiting in the decoder, or reported by the server in the last few seconds. */
   lag: number;
   unknownRecords: number;
   settled: boolean;
@@ -111,6 +111,8 @@ export interface CsState {
   asked: string;
   follow: number | null;
   hud: Hud;
+  /** The server's last `lag` report. */
+  serverLag: { behind: number; atMs: number } | null;
   errors: { ts: number; message: string }[];
   /** Incremented to ask the camera to fly to the selection / overview. */
   cameraCue: { kind: 'focus' | 'overview' | 'zoom_in' | 'zoom_out'; n: number };
@@ -149,6 +151,7 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
     asked: '',
     follow: null,
     hud: { fps: 0, framesApplied: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
+    serverLag: null,
     errors: [],
     cameraCue: { kind: 'overview', n: 0 },
   };
@@ -268,7 +271,7 @@ export function reduce(s: CsState, a: Action): CsState {
           return next;
         }
         case 'lag':
-          return { ...s, hud: { ...s.hud, lag: e.behind } };
+          return { ...s, serverLag: { behind: e.behind, atMs: a.nowMs } };
         case 'progress':
           return { ...s, hud: { ...s.hud, progress: { phase: e.phase, done: e.done, total: e.total } } };
         case 'error':
