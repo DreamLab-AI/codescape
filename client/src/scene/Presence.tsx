@@ -4,7 +4,7 @@
  * caption floats as a speech bubble at their focus.
  */
 import { Html } from '@react-three/drei';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
@@ -43,6 +43,8 @@ function haloTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c);
 }
 
+/** A trail segment fades away over this long, and a little over to draw its end. */
+const TRAIL_FADE_MS = 125_000;
 /** A tag names what an agent is doing only while that is news. */
 const FRESH_MS = 30_000;
 /** Names listed at one node before the rest are counted. */
@@ -277,6 +279,14 @@ export function Presence() {
   const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, self }, t, Date.now()), [actorsMap, presence, self, t, tick]);
   const actors = useMemo(() => here.map((w) => w.actor), [here]);
   const elements = useMemo(() => new Map<number, HTMLDivElement>(), []);
+  // Fading writes to materials and buffers directly, which asks for no frame by
+  // itself. Whoever is past fading in full, or has a trail, is drawn again as it ages.
+  const { invalidate } = useThree();
+  const at = t ?? Date.now();
+  // A trail of one node has no segment to fade.
+  const fading = (a: Actor) => (trailOf(presence, a.id, at, TRAIL_LEN, TRAIL_FADE_MS).length > 1 ? tick : '');
+  const faded = here.map((w) => `${w.actor.id}:${w.opacity.toFixed(2)}:${fading(w.actor)}`).join();
+  useEffect(() => invalidate(), [faded, invalidate]);
   // No tag for yourself: it would sit on the node you are reading.
   const places = new Map<number, Present[]>();
   for (const w of here) if (!w.self) places.set(w.focus, [...(places.get(w.focus) ?? []), w]);

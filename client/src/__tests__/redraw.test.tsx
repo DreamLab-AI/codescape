@@ -8,6 +8,7 @@ import { Edges } from '../scene/Edges';
 import { FrameState } from '../scene/frameState';
 import { Hulls } from '../scene/Hulls';
 import { edge, estate } from './fixtures';
+import { Presence } from '../scene/Presence';
 import { FrameDriver } from '../scene/Scene';
 import { createStore, initialState, installStore, type Store } from '../store';
 import { createNodeBuffers, type NodeBuffers } from '../protocol';
@@ -30,6 +31,7 @@ vi.mock('three/examples/jsm/geometries/ConvexGeometry.js', async () => {
     },
   };
 });
+vi.mock('@react-three/drei', () => ({ Html: () => null, OrbitControls: () => null }));
 vi.mock('@react-three/fiber', () => ({
   Canvas: () => null,
   useFrame: (fn: (state: unknown, dt: number) => void) => void r3f.frames.push(fn),
@@ -222,5 +224,30 @@ describe('the graph view at rest', () => {
     while (fresh.animating && ++frames < 500);
     expect(fresh.animating).toBe(false);
     expect(fresh.extent).toBeGreaterThan(near * 9.5);
+  });
+});
+
+describe('an actor that idles', () => {
+  it('fades on a scene that is otherwise at rest', async () => {
+    vi.useFakeTimers();
+    store.dispatch({ type: 'server', event: { type: 'presence', actor: 1, actor_label: 'me', actor_kind: 'human', kind: 'focus', node_ids: [100], paths: [], text: null, ts_ms: Date.now() }, nowMs: Date.now() });
+    await show(<Presence />);
+    // In full for two minutes: nothing to draw.
+    invalidate.mockClear();
+    await act(async () => void vi.advanceTimersByTime(60_000));
+    expect(invalidate).not.toHaveBeenCalled();
+    await act(async () => void vi.advanceTimersByTime(120_000));
+    expect(invalidate).toHaveBeenCalled();
+  });
+});
+
+describe('a trail', () => {
+  it('fades segment by segment while its owner is still shown in full', async () => {
+    vi.useFakeTimers();
+    for (const id of [100, 101]) store.dispatch({ type: 'server', event: { type: 'presence', actor: 1, actor_label: 'me', actor_kind: 'human', kind: 'focus', node_ids: [id], paths: [], text: null, ts_ms: Date.now() }, nowMs: Date.now() });
+    await show(<Presence />);
+    invalidate.mockClear();
+    await act(async () => void vi.advanceTimersByTime(10_000));
+    expect(invalidate).toHaveBeenCalled();
   });
 });
