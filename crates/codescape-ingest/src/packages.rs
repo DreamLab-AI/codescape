@@ -55,10 +55,13 @@ pub(crate) struct Packages {
     reach: Vec<HashSet<usize>>,
 }
 
+#[derive(Clone)]
 struct Wanted {
     name: String,
     /// Directory given by `path`, relative to the root.
     dir: Option<String>,
+    /// `workspace = true`: the workspace manifest above says what it is.
+    inherited: bool,
 }
 
 fn lexical(path: &Path) -> String {
@@ -95,8 +98,8 @@ impl Packages {
     ) -> Self {
         let mut packages = Vec::new();
         let mut wanted: Vec<Vec<Wanted>> = Vec::new();
-        // `alias = { package = "real" }` may sit in the workspace manifest above.
-        let mut aliases: HashMap<String, HashMap<String, String>> = HashMap::new();
+        // `[workspace.dependencies]`, by the directory of the manifest.
+        let mut shared: HashMap<String, HashMap<String, Wanted>> = HashMap::new();
         let mut manifests = manifests.to_vec();
         manifests.sort();
         for rel in &manifests {
@@ -107,7 +110,7 @@ impl Packages {
             let dir = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
             let cargo = rel.ends_with(".toml");
             let found = if cargo {
-                cargo_manifest(&path, &dir, &mut aliases)
+                cargo_manifest(&path, &dir, &mut shared)
             } else {
                 npm_manifest(&path)
             };
@@ -141,15 +144,18 @@ impl Packages {
         for (i, deps) in wanted.iter().enumerate() {
             let me = &packages[i];
             for d in deps {
+                let d = if d.inherited {
+                    let workspace = above(&me.dir).find_map(|dir| shared.get(dir));
+                    workspace.and_then(|w| w.get(&d.name)).unwrap_or(d)
+                } else {
+                    d
+                };
                 let by_path = d
                     .dir
                     .as_ref()
                     .and_then(|p| by_dir.get(&(me.ecosystem, p.clone())));
-                let real = above(&me.dir)
-                    .find_map(|dir| aliases.get(dir)?.get(&d.name))
-                    .unwrap_or(&d.name);
                 let named = || {
-                    let all = by_name.get(&(me.ecosystem, real.as_str()))?;
+                    let all = by_name.get(&(me.ecosystem, d.name.as_str()))?;
                     let near = all
                         .iter()
                         .find(|&&k| member(&packages[k].dir) == member(&me.dir));
@@ -280,42 +286,46 @@ fn closure(n: usize, edges: &[(usize, usize)]) -> Vec<HashSet<usize>> {
         .collect()
 }
 
+/// The dependency `key = value` of the manifest in `dir`.
+fn cargo_wanted(dir: &str, key: &str, value: &serde_json::Value) -> Wanted {
+    let text = |k: &str| value.get(k).and_then(|v| v.as_str());
+    Wanted {
+        name: text("package").unwrap_or(key).to_string(),
+        dir: text("path").map(|p| lexical(&Path::new(dir).join(p))),
+        inherited: value.get("workspace").and_then(|w| w.as_bool()) == Some(true),
+    }
+}
+
 fn cargo_manifest(
     path: &Path,
     dir: &str,
-    aliases: &mut HashMap<String, HashMap<String, String>>,
+    shared: &mut HashMap<String, HashMap<String, Wanted>>,
 ) -> Option<(String, Vec<Wanted>)> {
     let doc = graphicle::cargo_introspect::load_toml(path).ok()?;
+    let doc = serde_json::to_value(doc).ok()?;
     let tables = ["dependencies", "dev-dependencies", "build-dependencies"];
     if let Some(t) = doc
         .get("workspace")
         .and_then(|w| w.get("dependencies"))
-        .and_then(|d| d.as_table())
+        .and_then(|d| d.as_object())
     {
-        let renamed = t
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.get("package")?.as_str()?.to_string())));
-        aliases.insert(dir.to_string(), renamed.collect());
+        let all = t.iter().map(|(k, v)| (k.clone(), cargo_wanted(dir, k, v)));
+        shared.insert(dir.to_string(), all.collect());
     }
     let name = doc.get("package")?.get("name")?.as_str()?.to_string();
     let mut deps = Vec::new();
-    let targets = doc.get("target").and_then(|t| t.as_table());
+    let targets = doc.get("target").and_then(|t| t.as_object());
     let places =
         std::iter::once(&doc).chain(targets.into_iter().flat_map(|t| t.iter().map(|(_, v)| v)));
     for place in places {
         for t in tables {
             for (k, v) in place
                 .get(t)
-                .and_then(|d| d.as_table())
+                .and_then(|d| d.as_object())
                 .into_iter()
                 .flatten()
             {
-                let real = v.get("package").and_then(|p| p.as_str()).unwrap_or(k);
-                let at = v.get("path").and_then(|p| p.as_str());
-                deps.push(Wanted {
-                    name: real.to_string(),
-                    dir: at.map(|p| lexical(&Path::new(dir).join(p))),
-                });
+                deps.push(cargo_wanted(dir, k, v));
             }
         }
     }
@@ -342,7 +352,11 @@ fn npm_manifest(path: &Path) -> Option<(String, Vec<Wanted>)> {
     }
     let deps = names
         .into_keys()
-        .map(|name| Wanted { name, dir: None })
+        .map(|name| Wanted {
+            name,
+            dir: None,
+            inherited: false,
+        })
         .collect();
     Some((name, deps))
 }
@@ -414,6 +428,41 @@ mod tests {
         assert!(
             p.allows("app/web/a.ts", "app/other/b.ts"),
             "one repository, no crates: left alone"
+        );
+    }
+
+    /// The dependencies found in `files`, as `(directory, directory)`.
+    fn found(files: &[(&str, &str)], members: &[&str]) -> (Packages, Vec<(String, String)>) {
+        let (tmp, names) = tree(files);
+        let members = members.iter().map(|m| m.to_string()).collect();
+        let p = Packages::read(tmp.path(), &names, members, |_| false);
+        let dir = |i: usize| p.packages[i].dir.clone();
+        let deps = p.dependencies.iter().map(|&(a, b)| (dir(a), dir(b)));
+        let deps = deps.collect();
+        (p, deps)
+    }
+
+    fn pair(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    #[test]
+    fn an_inherited_dependency_is_the_one_its_workspace_names() {
+        let (_, deps) = found(
+            &[
+                ("a/core/Cargo.toml", "[package]\nname='core'\n"),
+                ("b/core/Cargo.toml", "[package]\nname='core'\n"),
+                ("c/Cargo.toml", "[workspace.dependencies]\ncore = { path = '../b/core' }\nw = { package = 'core', path = '../b/core' }\n"),
+                ("c/x/Cargo.toml", "[package]\nname='x'\n[dependencies]\ncore.workspace = true\n"),
+                ("c/y/Cargo.toml", "[package]\nname='y'\n[build-dependencies]\nw = { workspace = true }\n"),
+                ("c/z/Cargo.toml", "[package]\nname='z'\n[dependencies]\nw = '1'\n"),
+            ],
+            &["a", "b", "c"],
+        );
+        assert_eq!(
+            deps,
+            [pair("c/x", "b/core"), pair("c/y", "b/core")],
+            "z asks for a crate called w, not for the workspace's"
         );
     }
 }
