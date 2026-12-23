@@ -40,6 +40,14 @@ export interface Actor {
   /** Wire id of the node the actor last touched or focused. */
   focus: number | null;
   lastSeenMs: number;
+  /** For an agent: what it is doing, its session, and the last file it named. */
+  agent?: { action: string; parent?: string; file: string | null };
+}
+
+/** Whether the server takes agent activity, and when some last arrived. */
+export interface Feed {
+  on: boolean;
+  lastMs: number | null;
 }
 
 export interface Filter {
@@ -104,6 +112,8 @@ export interface CsState {
   tierMode: 'auto' | Tier;
   currentTier: Tier;
   actors: Record<number, Actor>;
+  /** Null until a server says (an older one never does). */
+  feed: Feed | null;
   /** This browser's name; the actor with this label is the person at the screen. */
   self: string;
   presence: PresenceEvent[];
@@ -150,6 +160,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     tierMode: 'auto',
     currentTier: 'l0',
     actors: {},
+    feed: null,
     presence: [],
     captions: {},
     floor: { state: 'free' },
@@ -192,8 +203,18 @@ function pushError(s: CsState, message: string, ts: number): CsState['errors'] {
   return [...s.errors, { ts, message }].slice(-ERROR_CAP);
 }
 
+const sameEvent = (a: PresenceEvent, b: PresenceEvent) =>
+  a.actor === b.actor && a.ts_ms === b.ts_ms && a.kind === b.kind && a.agent?.action === b.agent?.action && a.node_ids.join() === b.node_ids.join() && a.paths.join() === b.paths.join();
+
 function recordPresence(s: CsState, p: PresenceEvent): CsState {
   const prev = s.actors[p.actor];
+  if (p.agent) {
+    // A roster repeats what a reconnecting page already has.
+    if (s.presence.some((e) => sameEvent(e, p))) return s;
+    if (s.feed) s = { ...s, feed: { ...s.feed, lastMs: Math.max(s.feed.lastMs ?? 0, p.ts_ms) } };
+    // Hooks run in the background: an older event may arrive after a newer one.
+    if (prev?.label === p.actor_label && p.ts_ms < prev.lastSeenMs) return { ...s, presence: [...s.presence, p] };
+  }
   const place = placeOf(p);
   const touched = place === undefined ? (prev?.focus ?? null) : place;
   const actor: Actor = {
@@ -203,10 +224,16 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
     focus: touched,
     lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, p.ts_ms),
   };
+  if (p.agent) actor.agent = { action: p.agent.action, parent: p.agent.parent, file: p.paths[0] ?? prev?.agent?.file ?? null };
   const presence = s.presence.length >= PRESENCE_CAP ? [...s.presence.slice(s.presence.length - PRESENCE_CAP + 1), p] : [...s.presence, p];
   const next: CsState = { ...s, actors: { ...s.actors, [p.actor]: actor }, presence };
   if (p.kind === 'say' && p.text) {
     next.captions = { ...s.captions, [p.actor]: { actor: p.actor, text: p.text, partial: false, ts_ms: p.ts_ms } };
+  }
+  if (p.agent?.action === 'left') {
+    const { [p.actor]: _gone, ...captions } = next.captions;
+    next.captions = captions;
+    if (s.follow === p.actor) next.follow = null;
   }
   // Following an actor moves our selection with them.
   if (s.follow === p.actor && touched !== null && touched !== s.selection) {
@@ -257,6 +284,16 @@ export function reduce(s: CsState, a: Action): CsState {
           return { ...s, hud: { ...s.hud, settled: true } };
         case 'presence':
           return recordPresence(s, presenceOf(e));
+        case 'roster': {
+          // Agents this page knows that the server no longer lists have gone.
+          const listed = new Set(e.agents.map((p) => p.actor_label));
+          const actors = { ...s.actors };
+          for (const a of Object.values(actors)) {
+            if (a.agent && !listed.has(a.label)) actors[a.id] = { ...a, focus: null, agent: { ...a.agent, action: 'left' } };
+          }
+          const follow = s.follow !== null && actors[s.follow]?.agent?.action === 'left' ? null : s.follow;
+          return e.agents.reduce(recordPresence, { ...s, actors, follow, feed: { on: e.feed, lastMs: e.last_activity_ms } });
+        }
         case 'caption': {
           const c = captionOf(e);
           return { ...s, captions: { ...s.captions, [c.actor]: c } };
@@ -301,6 +338,8 @@ export function reduce(s: CsState, a: Action): CsState {
       const history = s.selection !== null ? [...s.history, s.selection].slice(-50) : s.history;
       return {
         ...s,
+        // Choosing another node yourself ends following.
+        follow: a.id === null ? s.follow : null,
         selection: a.id,
         history,
         highlight: a.id === null ? null : s.highlight,
@@ -331,10 +370,9 @@ export function reduce(s: CsState, a: Action): CsState {
     case 'hud':
       return { ...s, hud: { ...s.hud, ...a.patch } };
     case 'follow': {
-      const next = { ...s, follow: a.actor };
       const f = a.actor !== null ? s.actors[a.actor]?.focus : null;
-      if (f !== null && f !== undefined) return reduce(next, { type: 'select', id: f, fly: true });
-      return next;
+      const at = f !== null && f !== undefined ? reduce(s, { type: 'select', id: f, fly: true }) : s;
+      return { ...at, follow: a.actor };
     }
     case 'clear_query':
       return { ...s, query: null };

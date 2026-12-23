@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { SceneView } from './scene/Scene';
 import { Session } from './session';
+import { Agents } from './ui/Agents';
 import { useCs } from './store';
 import { Captions } from './ui/Captions';
 import { CommandPalette } from './ui/CommandPalette';
@@ -53,10 +54,13 @@ function Shell({ session }: { session: Session }) {
       {model ? <SceneView session={session} /> : <Connecting session={session} />}
       {model && (
         <>
-          <Hud session={session} />
+          <div className="cs-left">
+            <Hud session={session} />
+            <Agents />
+            <Repos />
+          </div>
           <Inspector session={session} />
           <Legend />
-          <Repos />
           <CommandPalette session={session} />
           <div className="cs-bottom">
             <Captions />

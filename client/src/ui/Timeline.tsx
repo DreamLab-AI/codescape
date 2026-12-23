@@ -1,5 +1,6 @@
 /** Scrubber over the presence log: rewind, replay, pause, live. */
 import { useEffect, useMemo, useRef } from 'react';
+import { familyId } from '../agents';
 import { actorCss } from '../scene/Presence';
 import { dispatch, getStore, useCs } from '../store';
 import { logRange } from '../timeline';
@@ -12,6 +13,7 @@ function fmt(ms: number): string {
 export function Timeline() {
   const presence = useCs((s) => s.presence);
   const tl = useCs((s) => s.timeline);
+  const actors = useCs((s) => s.actors);
   const range = logRange(presence);
   const raf = useRef(0);
 
@@ -61,7 +63,7 @@ export function Timeline() {
       )}
       <div className="cs-track">
         {marks.map((m) => (
-          <span key={m.key} className="cs-mark" style={{ left: `${frac(m.x) * 100}%`, background: actorCss(m.actor) }} />
+          <span key={m.key} className="cs-mark" style={{ left: `${frac(m.x) * 100}%`, background: actorCss(actors[m.actor] ? familyId(actors[m.actor], actors) : m.actor) }} />
         ))}
         <input
           type="range"

@@ -3,7 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { browserName, cleanName, keepName } from './presence';
+import { agentNodes, browserName, cleanName, keepName } from './presence';
 import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
@@ -99,6 +99,7 @@ export class Session {
     let lastModel = 0;
     let lastSel: number | null = null;
     let lastTier: Tier | null = null;
+    let lastActors: unknown = null;
     this.unsub = this.store.subscribe(() => {
       const s = this.store.getState();
       if (s.modelVersion !== lastModel && s.model) {
@@ -111,8 +112,9 @@ export class Session {
         this.send({ type: 'focus', node_id: s.selection ?? 0 });
       }
       const tier = s.tierMode === 'auto' ? s.currentTier : s.tierMode;
-      if (tier !== lastTier || selChanged) {
+      if (tier !== lastTier || selChanged || s.actors !== lastActors) {
         lastTier = tier;
+        lastActors = s.actors;
         this.sendView();
       }
     });
@@ -417,7 +419,9 @@ export class Session {
   /** The View this client wants: the streamed tier plus the focused file's symbols. */
   currentView(): Extract<ClientEvent, { type: 'view' }> {
     const s = this.store.getState();
-    const tier: Tier = s.tierMode === 'auto' ? s.currentTier : s.tierMode;
+    let tier: Tier = s.tierMode === 'auto' ? s.currentTier : s.tierMode;
+    // Files with an agent in them are drawn at overview, so their positions must stream.
+    if (tier === 'l0' && s.tierMode === 'auto' && agentNodes(s, Date.now()).size) tier = 'l1';
     const focusFiles: number[] = [];
     if (s.model && s.selection !== null) {
       const i = s.model.index.get(s.selection);
