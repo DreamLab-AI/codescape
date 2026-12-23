@@ -4,6 +4,7 @@ import { voiceAvailable, VoiceClient } from '../audio/voice';
 import type { Session } from '../session';
 import { parseServerEvent } from '../protocol';
 import { useCs } from '../store';
+import { Icon } from './icons';
 
 export function PttButton({ session }: { session: Session }) {
   const avail = useMemo(() => voiceAvailable(), []);
@@ -82,7 +83,7 @@ export function PttButton({ session }: { session: Session }) {
         onPointerCancel={end}
         style={{ boxShadow: talking ? `0 0 0 ${2 + Math.min(14, level * 120)}px rgba(255,120,80,0.35)` : undefined }}
       >
-        🎙
+        <Icon name="mic" size={24} />
       </button>
       {err && <span className="cs-warn">{err}</span>}
     </div>

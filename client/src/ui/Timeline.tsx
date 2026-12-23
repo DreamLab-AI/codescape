@@ -4,6 +4,7 @@ import { familyId } from '../agents';
 import { actorCss } from '../scene/Presence';
 import { dispatch, getStore, useCs } from '../store';
 import { logRange } from '../timeline';
+import { Icon } from './icons';
 
 function fmt(ms: number): string {
   const d = new Date(ms);
@@ -49,16 +50,16 @@ export function Timeline() {
 
   return (
     <div className="cs-panel cs-timeline" aria-label="Timeline">
-      <button title="Rewind 30 s" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'paused', t: (tl.t ?? Date.now()) - 30_000 } })}>
-        ⏪
+      <button title="Rewind 30 s" aria-label="Rewind 30 seconds" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'paused', t: (tl.t ?? Date.now()) - 30_000 } })}>
+        <Icon name="rewind" />
       </button>
       {tl.mode === 'replay' ? (
-        <button title="Pause" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'paused', t: tl.t ?? Date.now() } })}>
-          ⏸
+        <button title="Pause" aria-label="Pause" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'paused', t: tl.t ?? Date.now() } })}>
+          <Icon name="pause" />
         </button>
       ) : (
-        <button title={`Replay at ${tl.speed}×`} onClick={() => dispatch({ type: 'timeline', patch: { mode: 'replay', t: tl.t ?? start } })}>
-          ▶
+        <button title={`Replay at ${tl.speed}×`} aria-label="Replay" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'replay', t: tl.t ?? start } })}>
+          <Icon name="play" />
         </button>
       )}
       <div className="cs-track">
