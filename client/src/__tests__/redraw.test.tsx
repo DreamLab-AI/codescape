@@ -9,7 +9,7 @@ import { FrameState } from '../scene/frameState';
 import { Hulls } from '../scene/Hulls';
 import { edge, estate } from './fixtures';
 import { Presence } from '../scene/Presence';
-import { FrameDriver } from '../scene/Scene';
+import { FrameDriver, renderer } from '../scene/Scene';
 import { createStore, initialState, installStore, type Store } from '../store';
 import { createNodeBuffers, type NodeBuffers } from '../protocol';
 import type { Session } from '../session';
@@ -249,5 +249,23 @@ describe('a trail', () => {
     invalidate.mockClear();
     await act(async () => void vi.advanceTimersByTime(10_000));
     expect(invalidate).toHaveBeenCalled();
+  });
+});
+
+describe('the low-latency canvas', () => {
+  const asked = (search: string): WebGLContextAttributes => {
+    window.history.replaceState(null, '', `/${search}`);
+    const getContext = vi.fn((_: string, attributes: WebGLContextAttributes) => (attributes ? null : null));
+    const el = document.createElement('canvas');
+    el.getContext = getContext as unknown as typeof el.getContext;
+    expect(() => renderer({ canvas: el })).toThrow(); // jsdom has no WebGL
+    return getContext.mock.calls[0][1];
+  };
+
+  it('keeps its drawing buffer, or it may be shown cleared', () => {
+    expect(asked('')).toMatchObject({ desynchronized: true, preserveDrawingBuffer: true });
+  });
+  it('is an ordinary one with ?sync=1', () => {
+    expect(asked('?sync=1')).toMatchObject({ desynchronized: false, preserveDrawingBuffer: false });
   });
 });

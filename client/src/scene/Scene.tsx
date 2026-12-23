@@ -99,13 +99,15 @@ export function FrameDriver() {
 
 /**
  * A low-latency context: the browser may show it without a trip through its
- * compositor's queue, which here halved the cost of a frame. `?sync=1` asks for
- * an ordinary one, should a driver tear.
+ * compositor's queue, which here halved the cost of a frame. The screen may then
+ * read the buffer at any time, so it is kept between frames: a cleared one would
+ * flicker, and on demand there may be no next frame to cover it. `?sync=1` asks
+ * for an ordinary context, should a driver tear.
  */
 export function renderer(defaults: Record<string, unknown>): THREE.WebGLRenderer {
   const canvas = defaults.canvas as HTMLCanvasElement;
   const plain = new URLSearchParams(window.location.search).get('sync') === '1';
-  const attributes: WebGLContextAttributes = { alpha: false, antialias: true, depth: true, stencil: false, powerPreference: 'high-performance', desynchronized: !plain };
+  const attributes: WebGLContextAttributes = { alpha: false, antialias: true, depth: true, stencil: false, powerPreference: 'high-performance', desynchronized: !plain, preserveDrawingBuffer: !plain };
   const context = canvas.getContext('webgl2', attributes) ?? undefined;
   return new THREE.WebGLRenderer({ ...defaults, canvas, ...attributes, context });
 }
