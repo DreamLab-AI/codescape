@@ -141,6 +141,14 @@ export interface PresenceEvent {
   paths: string[];
   text: string | null;
   ts_ms: number;
+  /** Present on agents' events only. */
+  agent?: AgentState;
+}
+
+export interface AgentState {
+  action: string;
+  /** A subagent's session. */
+  parent?: string;
 }
 
 export interface CaptionEvent {
@@ -187,7 +195,9 @@ export type ServerEvent =
   | ({ type: 'query' } & QueryResult)
   | { type: 'lag'; behind: number }
   | { type: 'progress'; phase: string; done: number; total: number | null }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  /** On connect: the agents here now, as their recent events. */
+  | { type: 'roster'; agents: PresenceEvent[]; feed: boolean; last_activity_ms: number | null };
 
 export type ServerEventType = ServerEvent['type'];
 
@@ -209,6 +219,7 @@ const SERVER_TYPES: ReadonlySet<string> = new Set([
   'lag',
   'progress',
   'error',
+  'roster',
 ]);
 
 /** Parse one `/ws/events` text frame; `null` for anything that is not a known event. */

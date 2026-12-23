@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { kHop, communityRgb, type GraphModel } from '../graph';
 import { frameVersion, tierIndex, type NodeBuffers } from '../protocol';
+import { agentNodes } from '../presence';
 import type { CsState } from '../store';
 import { heatAt } from '../timeline';
 import { contextStyle, regionZoom, springFactor, streamedWeight, zoomFromDistance } from './lod';
@@ -59,6 +60,19 @@ export class FrameState {
   private lastRegionZoom = new Float32Array(0);
   private heatOverride: Map<number, number> | null = null;
   private heatOverrideAt = -1;
+  /** Where agents are and have been, refreshed when the store's events change or every second. */
+  private agents = new Set<number>();
+  private agentsFrom: [unknown, unknown, unknown, number] = [null, null, null, 0];
+  private agentsKey = '';
+
+  private refreshAgents(s: CsState): void {
+    const second = Math.floor(Date.now() / 1000);
+    const [actors, presence, timeline, at] = this.agentsFrom;
+    if (actors === s.actors && presence === s.presence && timeline === s.timeline && at === second) return;
+    this.agentsFrom = [s.actors, s.presence, s.timeline, second];
+    this.agents = agentNodes(s, Date.now());
+    this.agentsKey = [...this.agents].join(',');
+  }
 
   colour(c: number): [number, number, number] {
     let v = this.palette.get(c);
@@ -182,7 +196,8 @@ export class FrameState {
     const sel = s.selection !== null ? (model.index.get(s.selection) ?? -1) : -1;
     const hov = s.hover !== null ? (model.index.get(s.hover) ?? -1) : -1;
     const timelineT = s.timeline.mode === 'live' ? null : s.timeline.t;
-    const stateKey = `${s.tierMode}|${s.currentTier}|${s.modelVersion}|${sel}|${hov}|${s.focusHops}|${s.highlight ? s.highlight.ids.length + ':' + s.highlight.command : ''}|${s.filter.langs.join(',')}|${s.filter.community}|${s.filter.hideTests}|${s.filter.hiddenRoots.join(',')}|${timelineT === null ? 'live' : Math.round(timelineT / 250)}`;
+    this.refreshAgents(s);
+    const stateKey = `${this.agentsKey}|${s.tierMode}|${s.currentTier}|${s.modelVersion}|${sel}|${hov}|${s.focusHops}|${s.highlight ? s.highlight.ids.length + ':' + s.highlight.command : ''}|${s.filter.langs.join(',')}|${s.filter.community}|${s.filter.hideTests}|${s.filter.hiddenRoots.join(',')}|${timelineT === null ? 'live' : Math.round(timelineT / 250)}`;
     if (stateKey !== this.lastStateKey) {
       this.lastStateKey = stateKey;
       this.selectedIndex = sel;
@@ -275,7 +290,8 @@ export class FrameState {
     // far as the server streams (View tier, plus the focused file's symbols);
     // deeper nodes stay collapsed into their parent instead of sitting at
     // stale seed positions. The demo streams everything.
-    const streamTier = s.demo ? 2 : tierIndex(s.tierMode === 'auto' ? s.currentTier : s.tierMode);
+    let streamTier = s.demo ? 2 : tierIndex(s.tierMode === 'auto' ? s.currentTier : s.tierMode);
+    if (s.tierMode === 'auto' && this.agents.size) streamTier = streamTier || 1;
     let focusFile = -1;
     if (sel >= 0) {
       let j = sel;
@@ -292,7 +308,7 @@ export class FrameState {
       const w = streamedWeight(t, z, streamTier, model.parent[i] === focusFile);
       const vis = this.visible[i];
       // Selected / highlighted nodes stay open regardless of zoom.
-      const pinned = (this.flags[i] & (FLAG_SELECTED | FLAG_HIGHLIGHT)) !== 0;
+      const pinned = (this.flags[i] & (FLAG_SELECTED | FLAG_HIGHLIGHT)) !== 0 || (model.tier[i] <= streamTier && this.agents.has(model.ids[i]));
       const ww = pinned ? 1 : w;
       this.weight[i] = vis ? ww : 0;
       const p = model.parent[i];

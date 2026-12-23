@@ -71,6 +71,9 @@ pub async fn voice(
         .clone()
         .filter(|n| !n.trim().is_empty() && n.len() <= 128)
         .unwrap_or_else(|| st.anon_label("voice"));
+    if st.agents.is_agent_name(&label) {
+        return Err(actix_web::error::ErrorForbidden(super::ws::AGENT_REFUSAL));
+    }
     // One voice connection per actor: refuse a second one before upgrading
     // (looked up, never allocated, so a refused handshake costs nothing).
     if let Some(id) = st.lookup_actor(&label) {
@@ -387,7 +390,7 @@ async fn voice_loop(
                         // "this" is what the page has selected, however it was selected.
                         let focus = view.get().0.focus;
                         ctx.lock().focus = focus;
-                        repo.record_presence(PresenceEvent { actor, actor_label: label.clone(), actor_kind: "human".into(), kind: PresenceKind::Say, node_ids: focus.into_iter().collect(), paths: vec![], text: Some(text.clone()), ts_ms: now_ms() });
+                        repo.record_presence(PresenceEvent { actor, actor_label: label.clone(), actor_kind: "human".into(), kind: PresenceKind::Say, node_ids: focus.into_iter().collect(), paths: vec![], text: Some(text.clone()), ts_ms: now_ms(), agent: None });
                         let mut press2 = press.subscribe();
                         let (st2, repo2, ctx2, view2, mut sess2) = (st.clone(), repo.clone(), ctx.clone(), view.clone(), session.clone());
                         tokio::spawn(async move {

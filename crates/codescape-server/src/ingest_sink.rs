@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use actix_web::web;
 use codescape_collab::resolve_paths;
-use codescape_model::events::{PresenceEvent, PresenceKind};
+use codescape_model::events::{AgentState, PresenceEvent, PresenceKind};
 use codescape_model::wire::agent_action_frame;
+use codescape_server::agents::Admission;
 use codescape_server::ingest_api::{presence_text, AcceptReport, ActivityBody, ActivitySink};
 use codescape_server::now_ms;
 use codescape_server::xr::action_for;
@@ -100,6 +101,29 @@ impl EngineSink {
         out
     }
 
+    /// Take an agent, and its subagents, out of every repository.
+    fn depart(&self, label: &str, ts: u64) {
+        for (label, actor, parent, ts) in self.st.agents.depart(label, ts) {
+            self.st.agents.heard(now_ms());
+            for repo in &self.st.repos {
+                repo.record_departure(PresenceEvent {
+                    actor,
+                    actor_label: label.clone(),
+                    actor_kind: "agent".into(),
+                    kind: PresenceKind::Focus,
+                    node_ids: vec![],
+                    paths: vec![],
+                    text: None,
+                    ts_ms: ts,
+                    agent: Some(AgentState {
+                        action: "left".into(),
+                        parent: parent.clone(),
+                    }),
+                });
+            }
+        }
+    }
+
     fn record(
         &self,
         repo: &Arc<RepoEngine>,
@@ -155,6 +179,12 @@ impl EngineSink {
                 .collect();
             let _ = repo.actions.send(Arc::new(agent_action_frame(&evs)));
         }
+        // Browsers are told only about files that are in the graph: a path the
+        // repository ignores (build output, local secrets) is not named.
+        let rels: Vec<String> = rels
+            .into_iter()
+            .filter(|r| pubd.files.contains_key(r.as_str()))
+            .collect();
         let n = ids.len();
         repo.record_presence(PresenceEvent {
             actor,
@@ -165,6 +195,10 @@ impl EngineSink {
             paths: rels,
             text,
             ts_ms: ts,
+            agent: Some(AgentState {
+                action: body.action().into(),
+                parent: body.parent.clone(),
+            }),
         });
         (n, queued)
     }
@@ -177,11 +211,34 @@ impl ActivitySink for EngineSink {
             .ts_ms
             .filter(|&t| t <= now + MAX_CLOCK_SKEW_MS)
             .unwrap_or(now);
-        // Authenticated by the ingest token: no per-address allocation cap.
-        let actor = match self.st.actor_id(&body.actor, None) {
-            Ok(a) => a,
-            Err(e) => {
-                tracing::warn!(error = %e, "activity dropped");
+        if body.event == "leave" {
+            self.depart(&body.actor, ts);
+            return AcceptReport::default();
+        }
+        self.st.agents.heard(now);
+        let starts = matches!(body.event.as_str(), "session_start" | "user_prompt");
+        let admission =
+            self.st
+                .agents
+                .admit(&body.actor, body.parent.as_deref(), ts, now, starts, |n| {
+                    self.st.agent_id(n)
+                });
+        let actor = match admission {
+            Admission::Here { id, reused } => {
+                if reused {
+                    // The forgotten agent's history is not the new one's.
+                    for repo in &self.st.repos {
+                        repo.forget_actor(id);
+                    }
+                }
+                id
+            }
+            Admission::Late => {
+                tracing::debug!(actor = %body.actor, "activity from before the agent left; dropped");
+                return AcceptReport::default();
+            }
+            Admission::Full => {
+                tracing::warn!("too many agents at once; activity dropped");
                 return AcceptReport::default();
             }
         };

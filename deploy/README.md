@@ -180,7 +180,7 @@ Adding a sibling means: its `.gitignore` and source directories as `:ro` binds u
 
 - A file secret mounted at `/run/secrets/codescape-ingest-token`, named by `CODESCAPE_INGEST_TOKEN_FILE`. VisionClaw's launcher mints it on first use under its `secrets/`.
 - Without the file the ingest listener does not start.
-- The agentbox activity-sink hook ([agentbox ADR-2144](https://github.com/DreamLab-AI/agentbox/blob/feat/codescape-activity-sink/docs/adr/ADR-2144-activity-sink-hook.md)) reads the same token and posts to `http://codescape:4101/ingest/v1/activity`.
+- The sender for Claude Code is [`codescape-hook`](../docs/AGENT-HOOK.md): it reads the same token and posts to `/ingest/v1/activity`. A sender outside the container network needs a route to `:4101` that the host chooses; keep it off the LAN.
 
 ## PTX
 

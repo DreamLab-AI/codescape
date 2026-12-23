@@ -30,6 +30,7 @@ flowchart BT
   ingest[codescape-ingest<br/>AGPL-3.0-only]
   layout[codescape-layout<br/>AGPL-3.0-only]
   server[codescape-server<br/>AGPL-3.0-only]
+  hook[codescape-hook<br/>AGPL-3.0-only<br/>no codescape dependency]
   wire[visionclaw-wire<br/>crates.io, MIT OR Apache-2.0]
   graphicle[graphicle<br/>git rev 003f9360, Apache-2.0]
   cust[cust 0.3.2<br/>feature cuda]
@@ -52,7 +53,7 @@ Arrows point from dependency to dependent. Rules:
 - `codescape-ingest` is the only crate that depends on graphicle, and no graphicle type crosses its public API.
 - `codescape-layout`'s `cuda` feature depends on `cust` only; the PTX is read at runtime from `CODESCAPE_PTX_DIR`. (In VisionClaw it once depended on `visionclaw-gpu` for compiled-in PTX; that edge was removed before import, ADR-2143 A5.)
 - `codescape-server` holds every network adapter.
-- A sixth crate would need a Codescape wire format, which is forbidden.
+- `codescape-hook` (ADR-0002) is the sender run by agents' hooks. It depends on no other member and posts the ingest JSON; it introduces no wire format, and a Codescape wire format remains forbidden.
 
 ## Wire mapping
 
@@ -72,6 +73,10 @@ Codescape produces VisionClaw's frozen V3 record (52 bytes) inside V5 envelopes 
 
 Other frames: `0x23` agent action with the existing `AgentActionType` values; `0x34` acks pace the sender; `initialGraphLoad` (text) carries file-tier topology to XR; `0x43` pose frames on `/ws/presence`. Topology, selection, captions and query results are JSON on `/ws/events`.
 
+## Agents
+
+Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest listener (ADR-0002). Ingest is the only source of the `agent` kind. A session and its subagents are separate actors with per-boot ids; `leave` removes a session with its subagents, and ten minutes of silence removes anyone. At most 512 agents are here at once, so people always have room, and ids are reused. A browser that connects or has missed events receives a `roster`. `/api/health` reports `agent_feed` and `last_activity_ms`. Viewing needs no sign-in (owner decision, 2026-12-23), so the sender's allowlist is the privacy boundary.
+
 ## Invariants
 
 `isolation.rs` below is `crates/codescape-server/tests/isolation.rs`. The cargo-metadata checks run with `--locked`, in the default and the `--all-features` (`cuda`) resolution.
@@ -88,8 +93,10 @@ Other frames: `0x23` agent action with the existing `AgentActionType` values; `0
 | I7 | PTX is refused unless `c_params` is 212 B, the launched kernels' arities match (`force_pass_kernel` 30, `cluster_cohesion_kernel` 13, `integrate_pass_kernel` 24) and `ptx-build-manifest.txt` says `provenance=compiled` with a content tag matching the file | `crates/codescape-layout/src/abi.rs:34,40,103,187`; `crates/codescape-layout/src/ptx_source.rs:107` binds the file to the manifest's `rewritten` tag; `content_tag` (FNV-1a 64) `:142`, pinned by `content_tag_matches_fnv1a_64_vectors` `:180`. ABI-parse fixtures `crates/codescape-layout/tests/fixtures/*.ptx` (the only committed PTX; never loaded at runtime) | enforced; gap: a hand-written manifest passes |
 | I8 | `RUVECTOR_PG_CONNINFO` set means the server exits 2 at boot | `crates/codescape-server/src/config.rs:15,311`; `isolation.rs` `server_refuses_to_boot_with_a_ruvector_connection_string` `:272` spawns the binary | enforced |
 | I9 | `client/**` reaches no file outside `client/` and only allowlisted packages | `client/src/__tests__/isolation.test.ts:19` (allowlist), `:71` (walk), `:111`, `:118` | enforced, no exceptions (the VisionClaw `binaryProtocol.ts` exception was replaced by the committed byte fixture at import) |
-| I10 | No dependency on the VisionClaw repository: no `git+` source naming VisionClaw (or its former name AR-AI-Knowledge-Graph), and no path package outside this repository | `isolation.rs` `no_dependency_comes_from_the_visionclaw_repository` `:215` (both feature sets; exactly the five members are path packages); matcher control `the_visionclaw_repo_matcher_catches_known_urls` `:254` | **enforced** |
+| I10 | No dependency on the VisionClaw repository: no `git+` source naming VisionClaw (or its former name AR-AI-Knowledge-Graph), and no path package outside this repository | `isolation.rs` `no_dependency_comes_from_the_visionclaw_repository` `:215` (both feature sets; exactly the six members are path packages); matcher control `the_visionclaw_repo_matcher_catches_known_urls` `:254` | **enforced** |
 | I11 | A permissively licensed crate ships with no AGPL or GPL-3.0 crate (normal and build dependencies, transitively) | `isolation.rs` `no_permissive_crate_depends_on_an_agpl_crate` `:324` (both feature sets; at least two permissive members checked) | **enforced** |
+| I12 | A browser cannot pass itself off as an agent: names registered through ingest and the `agent` kind are refused to network clients | `crates/codescape-server/src/agents.rs`; `crates/codescape-server/tests/live_agents.rs` `a_network_client_cannot_pass_itself_off_as_an_agent` | enforced for the 4,096 most recent agents since boot |
+| I13 | The agent hook sends only a label, an action kind and the paths of existing files inside mapped repositories, never ignored or secret-looking ones | `crates/codescape-hook/tests/sender.rs` | enforced |
 
 Not invariants yet (recorded so nobody cites them as enforced):
 
@@ -104,7 +111,7 @@ flowchart LR
   N -->|codescape:4100, prefix stripped,<br/>X-Forwarded-*| S[codescape service :4100]
   L[Host loopback :4100] --> S
   XR[Godot XR client] -->|/wss| S
-  H[agentbox activity hook] -->|bearer, :4101,<br/>container network only| I[codescape service :4101]
+  H[codescape-hook<br/>in Claude Code] -->|bearer, :4101,<br/>never published| I[codescape service :4101]
   S --> ASR[nemotron-asr]
   S --> TTS[pocket-tts]
   S -.-> LOOM[Loom door]

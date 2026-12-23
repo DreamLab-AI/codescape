@@ -7,11 +7,16 @@ import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { doingOf, familyId, placeTags, shortName, TAG_LIFT, type PanelRect } from '../agents';
 import { hslToRgb } from '../graph';
-import { whoIsHere, type Present } from '../presence';
+import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
 import { useScene } from './context';
+import { BG } from './Nodes';
 import { springFactor } from './lod';
 
 export function actorHue(id: number): number {
@@ -20,8 +25,6 @@ export function actorHue(id: number): number {
 export function actorCss(id: number): string {
   return `hsl(${actorHue(id)} 85% 62%)`;
 }
-
-const TRAIL_LEN = 12;
 
 function haloTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -40,16 +43,19 @@ function haloTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c);
 }
 
-function ActorHalo({ who, texture }: { who: Present; texture: THREE.Texture }) {
-  const { actor, focus, opacity, self } = who;
+/** A tag names what an agent is doing only while that is news. */
+const FRESH_MS = 30_000;
+/** Names listed at one node before the rest are counted. */
+const TAG_LINES = 4;
+
+function ActorHalo({ who, texture, colour, rank }: { who: Present; texture: THREE.Texture; colour: number; rank: number }) {
+  const { actor, focus, opacity } = who;
   const { frame } = useScene();
-  const caption = useCs((s) => s.captions[actor.id]);
-  const known = useCs((s) => s.model?.index.has(focus) ?? false);
   const sprite = useRef<THREE.Sprite>(null);
   const pos = useRef<THREE.Vector3 | null>(null);
-  const bubble = useRef<THREE.Group>(null);
-  const [r, g, b] = hslToRgb(actorHue(actor.id), 0.85, 0.62);
-  const material = useMemo(() => new THREE.SpriteMaterial({ map: texture, color: new THREE.Color(r, g, b), transparent: true, depthWrite: false, depthTest: false }), [texture, r, g, b]);
+  const [r, g, b] = hslToRgb(actorHue(colour), 0.85, 0.62);
+  // A ring a fixed number of pixels across: it marks a place, so it must not grow with the zoom.
+  const material = useMemo(() => new THREE.SpriteMaterial({ map: texture, color: new THREE.Color(r, g, b), transparent: true, depthWrite: false, depthTest: false, sizeAttenuation: false }), [texture, r, g, b]);
   useEffect(() => () => material.dispose(), [material]);
   material.opacity = opacity;
 
@@ -66,61 +72,141 @@ function ActorHalo({ who, texture }: { who: Present; texture: THREE.Texture }) {
     pos.current.lerp(target, springFactor(dt, 0.25));
     sprite.current.visible = true;
     sprite.current.position.copy(pos.current);
-    const s = (frame.sceneRadius / 400) * (14 + 2 * Math.sin(state.clock.elapsedTime * 3 + actor.id));
+    // Actors sharing a node ring it one outside another; a subagent's ring is smaller.
+    const px = (actor.agent?.parent ? 30 : 40) + 12 * Math.min(rank, 4) + 3 * Math.sin(state.clock.elapsedTime * 3 + actor.id);
+    const fov = (state.camera as THREE.PerspectiveCamera).fov;
+    const s = (px / state.size.height) * 2 * Math.tan((fov * Math.PI) / 360);
     sprite.current.scale.set(s, s, 1);
-    bubble.current?.position.copy(pos.current);
   });
 
-  const recentCaption = caption && Date.now() - caption.ts_ms < 8000 ? caption : null;
+  return <sprite ref={sprite} material={material} renderOrder={5} />;
+}
+
+function TagLine({ who, colour, now }: { who: Present; colour: number; now: number }) {
+  const { actor, opacity } = who;
+  const caption = useCs((s) => s.captions[actor.id]);
+  const recent = caption && now - caption.ts_ms < 8000 ? caption : null;
+  const fresh = actor.agent && now - actor.lastSeenMs < FRESH_MS;
+  const { doing, file } = doingOf(actor);
   return (
-    <>
-      <sprite ref={sprite} material={material} renderOrder={5} />
-      <group ref={bubble}>
-        {/* No tag for yourself: it would sit on the node you are reading. Others' go above the node's own label. */}
-        {!self && known && (
-          <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: 'translate(-50%, calc(-100% - 34px))' }}>
-            <div className="cs-actor-tag" style={{ borderColor: actorCss(actor.id), opacity }}>
-              <span className="cs-actor-dot" style={{ background: actorCss(actor.id) }} />
-              {actor.label}
-              {recentCaption && <div className={`cs-bubble${recentCaption.partial ? ' partial' : ''}`}>{recentCaption.text}</div>}
-            </div>
-          </Html>
-        )}
-      </group>
-    </>
+    <div className="cs-actor-tag" style={{ borderColor: actorCss(colour), opacity }}>
+      <span className="cs-actor-dot" style={{ background: actorCss(colour) }} />
+      {actor.agent?.parent ? shortName(actor.label) : actor.label}
+      {fresh && (
+        <span className="cs-actor-doing">
+          {doing}
+          {file ? ` ${file}` : ''}
+        </span>
+      )}
+      {recent && <div className={`cs-bubble${recent.partial ? ' partial' : ''}`}>{recent.text}</div>}
+    </div>
   );
 }
 
+/** One stack of names per node, so actors in the same place do not print over each other. */
+function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]; now: number; elements: Map<number, HTMLDivElement> }) {
+  const actors = useCs((s) => s.actors);
+  const follow = useCs((s) => s.follow);
+  const { frame } = useScene();
+  const known = useCs((s) => s.model?.index.has(focus) ?? false);
+  const group = useRef<THREE.Group>(null);
+  useFrame(() => {
+    const i = frame.model?.index.get(focus);
+    if (i !== undefined) group.current?.position.set(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]);
+  });
+  // The followed one first, then whoever moved last.
+  const listed = [...who].sort((a, b) => Number(b.actor.id === follow) - Number(a.actor.id === follow) || b.actor.lastSeenMs - a.actor.lastSeenMs);
+  return (
+    <group ref={group} userData={{ tag: focus }}>
+      {known && (
+        <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: `translate(-50%, calc(-100% - ${TAG_LIFT}px))` }}>
+          <div
+            className="cs-tags"
+            ref={(el) => {
+              if (el) elements.set(focus, el);
+              else elements.delete(focus);
+            }}
+          >
+            {listed.slice(0, TAG_LINES).map((w) => (
+              <TagLine key={w.actor.id} who={w} colour={familyId(w.actor, actors)} now={now} />
+            ))}
+            {listed.length > TAG_LINES && <div className="cs-actor-more">+{listed.length - TAG_LINES} more here</div>}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
+
+/** Keep tag stacks clear of one another and of the panels. */
+function Declutter({ elements }: { elements: Map<number, HTMLDivElement> }) {
+  const { frame } = useScene();
+  const count = useRef(0);
+  const panels = useRef<PanelRect[]>([]);
+  useFrame(({ camera, size, gl }) => {
+    const turn = count.current++;
+    if (turn % 4) return;
+    const m = frame.model;
+    if (!m || !elements.size) return;
+    // Panels open, fold and grow now and then; asking where they are costs a layout.
+    if (turn % 32 === 0) {
+      const o = gl.domElement.getBoundingClientRect();
+      panels.current = Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
+      });
+    }
+    const at = new THREE.Vector3();
+    const boxes: { el: HTMLDivElement; x: number; y: number; w: number; h: number }[] = [];
+    elements.forEach((el, focus) => {
+      const i = m.index.get(focus);
+      if (i === undefined) return;
+      at.set(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]).project(camera);
+      if (at.z > 1) return; // behind the camera, where it is not drawn
+      boxes.push({ el, x: ((at.x + 1) / 2) * size.width, y: ((1 - at.y) / 2) * size.height, w: el.offsetWidth, h: el.offsetHeight });
+    });
+    placeTags(boxes, panels.current, { w: size.width, h: size.height }).forEach((p, k) => {
+      const { style } = boxes[k].el;
+      style.visibility = p ? '' : 'hidden';
+      if (p) style.transform = `translate(${Math.round(p.dx)}px, ${Math.round(p.dy)}px)`;
+    });
+  });
+  return null;
+}
+
+/** Wide lines from node to node, fading into the background with age. */
 function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
+  const everyone = useCs((s) => s.actors);
   const { frame } = useScene();
   const presence = useCs((s) => s.presence);
-  const material = useMemo(() => new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, opacity: 0.9 }), []);
-  const geometry = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    const max = 32 * TRAIL_LEN * 2;
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(max * 4), 4).setUsage(THREE.DynamicDrawUsage));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
-    return g;
-  }, []);
-  useEffect(() => () => {
-    geometry.dispose();
-    material.dispose();
-  }, [geometry, material]);
   const trails = useMemo(() => {
     const now = t ?? Date.now();
     return actors.slice(0, 32).map((a) => ({ actor: a, nodes: trailOf(presence, a.id, now, TRAIL_LEN) }));
   }, [actors, presence, t]);
+  const lines = useMemo(() => {
+    const material = new LineMaterial({ vertexColors: true, linewidth: 3.5, transparent: true, opacity: 0.85, depthWrite: false, depthTest: false });
+    const object = new LineSegments2(new LineSegmentsGeometry(), material);
+    object.frustumCulled = false;
+    object.renderOrder = 4;
+    object.raycast = () => undefined;
+    return object;
+  }, []);
+  useEffect(() => () => {
+    lines.geometry.dispose();
+    lines.material.dispose();
+  }, [lines]);
+  const count = useRef(0);
+  const buffers = useMemo(() => ({ pos: new Float32Array(32 * TRAIL_LEN * 6), col: new Float32Array(32 * TRAIL_LEN * 6) }), []);
 
-  useFrame(() => {
+  useFrame(({ size }) => {
     const m = frame.model;
     if (!m) return;
-    const pos = geometry.getAttribute('position').array as Float32Array;
-    const col = geometry.getAttribute('color').array as Float32Array;
+    lines.material.resolution.set(size.width, size.height);
+    const { pos, col } = buffers;
     let v = 0;
     const now = t ?? Date.now();
     for (const { actor, nodes } of trails) {
-      const [r, g, b] = hslToRgb(actorHue(actor.id), 0.85, 0.62);
+      const [r, g, b] = hslToRgb(actorHue(familyId(actor, everyone)), 0.85, 0.62);
       for (let k = 1; k < nodes.length; k++) {
         const a = m.index.get(nodes[k - 1].id);
         const c = m.index.get(nodes[k].id);
@@ -128,26 +214,40 @@ function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
         const age = Math.max(0, now - nodes[k].ts) / 120_000;
         const fade = (k / nodes.length) * Math.max(0, 1 - age);
         for (const [idx, f] of [
-          [a, fade * 0.6],
+          [a, fade * 0.5],
           [c, fade],
         ] as const) {
-          pos[v * 3] = frame.display[idx * 3];
-          pos[v * 3 + 1] = frame.display[idx * 3 + 1];
-          pos[v * 3 + 2] = frame.display[idx * 3 + 2];
-          col[v * 4] = r;
-          col[v * 4 + 1] = g;
-          col[v * 4 + 2] = b;
-          col[v * 4 + 3] = f;
+          pos.set(frame.display.subarray(idx * 3, idx * 3 + 3), v * 3);
+          col[v * 3] = BG.r + (r - BG.r) * f;
+          col[v * 3 + 1] = BG.g + (g - BG.g) * f;
+          col[v * 3 + 2] = BG.b + (b - BG.b) * f;
           v++;
         }
       }
     }
-    geometry.getAttribute('position').needsUpdate = true;
-    geometry.getAttribute('color').needsUpdate = true;
-    geometry.setDrawRange(0, v);
+    lines.visible = v > 0;
+    if (!v) return;
+    // A new geometry only when the segment count changes; otherwise rewrite in place.
+    if (count.current !== v) {
+      count.current = v;
+      lines.geometry.dispose();
+      const geometry = new LineSegmentsGeometry();
+      geometry.setPositions(pos.slice(0, v * 3));
+      geometry.setColors(col.slice(0, v * 3));
+      lines.geometry = geometry;
+    } else {
+      for (const [name, data] of [
+        ['instanceStart', pos],
+        ['instanceColorStart', col],
+      ] as const) {
+        const attribute = lines.geometry.getAttribute(name) as THREE.InterleavedBufferAttribute;
+        (attribute.data.array as Float32Array).set(data.subarray(0, v * 3));
+        attribute.data.needsUpdate = true;
+      }
+    }
   });
 
-  return <lineSegments geometry={geometry} material={material} frustumCulled={false} renderOrder={4} raycast={() => null} />;
+  return <primitive object={lines} />;
 }
 
 export function Presence() {
@@ -166,11 +266,23 @@ export function Presence() {
   }, []);
   const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, self }, t, Date.now()), [actorsMap, presence, self, t, tick]);
   const actors = useMemo(() => here.map((w) => w.actor), [here]);
+  const elements = useMemo(() => new Map<number, HTMLDivElement>(), []);
+  // No tag for yourself: it would sit on the node you are reading.
+  const places = new Map<number, Present[]>();
+  for (const w of here) if (!w.self) places.set(w.focus, [...(places.get(w.focus) ?? []), w]);
+  const rank = new Map<number, number>();
+  const now = Date.now();
   return (
     <>
-      {here.map((w) => (
-        <ActorHalo key={w.actor.id} who={w} texture={texture} />
+      {here.map((w) => {
+        const k = rank.get(w.focus) ?? 0;
+        rank.set(w.focus, k + 1);
+        return <ActorHalo key={w.actor.id} who={w} texture={texture} colour={familyId(w.actor, actorsMap)} rank={k} />;
+      })}
+      {[...places].map(([focus, who]) => (
+        <NodeTags key={focus} focus={focus} who={who} now={now} elements={elements} />
       ))}
+      <Declutter elements={elements} />
       <Trails actors={actors} t={t} />
     </>
   );

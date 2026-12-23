@@ -244,8 +244,8 @@ fn no_dependency_comes_from_the_visionclaw_repository() {
             }
         }
         assert_eq!(
-            path_packages, 5,
-            "exactly the five workspace members are path packages [{extra:?}]"
+            path_packages, 6,
+            "exactly the six workspace members are path packages [{extra:?}]"
         );
     }
 }

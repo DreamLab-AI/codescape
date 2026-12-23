@@ -22,6 +22,7 @@ members = [
     "crates/codescape-ingest",
     "crates/codescape-layout",
     "crates/codescape-server",
+    "crates/codescape-hook",
 ]
 # The isolation test's negative control: a path package deliberately named
 # like a forbidden VisionClaw crate. Never a member, never a dependency.

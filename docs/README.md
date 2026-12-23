@@ -9,6 +9,8 @@ Index of the documents in this repository. The project overview is the [README](
 | [BASELINE-codescape.md](BASELINE-codescape.md) | The governing document. Its *Invariants* section is the compliance surface (wire, ids, isolation, PTX checks). |
 | [adr/README.md](adr/README.md) | The decision ledger and routing table. Start at [PREAMBLE.md](adr/PREAMBLE.md); new records copy [TEMPLATE.md](adr/TEMPLATE.md). |
 | [adr/ADR-0001-extraction-from-visionclaw.md](adr/ADR-0001-extraction-from-visionclaw.md) | Why Codescape is its own repository, and the per-crate licence split. |
+| [adr/ADR-0002-live-agents-from-claude-code-hooks.md](adr/ADR-0002-live-agents-from-claude-code-hooks.md) | Agents on the map with access left open. |
+| [AGENT-HOOK.md](AGENT-HOOK.md) | Installing the agent hook, and exactly what it sends. |
 
 ## Evidence
 

@@ -1,7 +1,10 @@
 /** Who this browser is, and who else is here now. */
 import type { PresenceEvent } from './protocol';
 import type { Actor } from './store';
+import { trailOf } from './timeline';
 
+/** Nodes of trail drawn behind each actor. */
+export const TRAIL_LEN = 12;
 /** An actor is drawn in full for this long after its last event, then fades. */
 export const IDLE_FADE_MS = 2 * 60_000;
 /** After this long it is not drawn. Same as the server's `STALE_ACTOR_MS`. */
@@ -48,6 +51,22 @@ export function whoIsHere(s: { actors: Record<number, Actor>; presence: readonly
     if (!w || w.focus === null) continue;
     const opacity = idleOpacity((t ?? now) - w.seen);
     if (opacity > 0) out.push({ actor, focus: w.focus, opacity, self: actor.label === s.self });
+  }
+  return out;
+}
+
+/**
+ * The nodes agents are at or have just left (at `t`, or now when null). The
+ * scene keeps them open at any zoom, or an overview would fold every agent into
+ * its top directory.
+ */
+export function agentNodes(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; self: string; timeline: { t: number | null; mode: string } }, now: number): Set<number> {
+  const t = s.timeline.mode === 'live' ? null : s.timeline.t;
+  const out = new Set<number>();
+  for (const { actor, focus } of whoIsHere(s, t, now)) {
+    if (actor.kind !== 'agent') continue;
+    out.add(focus);
+    for (const { id } of trailOf(s.presence, actor.id, t ?? now, TRAIL_LEN)) out.add(id);
   }
   return out;
 }

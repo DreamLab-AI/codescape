@@ -158,6 +158,7 @@ mod tests {
             paths: vec![],
             text: None,
             ts_ms: ts,
+            agent: None,
         }
     }
 

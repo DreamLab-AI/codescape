@@ -26,7 +26,10 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-canvas { position: absolute !important; inset: 0; }
 .cs-panel { position: absolute; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 12px; backdrop-filter: blur(6px); box-shadow: 0 6px 24px rgba(0,0,0,0.35); }
 
-.cs-hud { top: 14px; left: 14px; min-width: 230px; }
+/* Status, agents and repositories share the left edge; only the agent list gives way. */
+.cs-left { position: absolute; top: 14px; bottom: 120px; left: 14px; width: 270px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; z-index: 30; }
+.cs-left > .cs-panel { position: static; pointer-events: auto; }
+.cs-hud { flex: none; }
 .cs-hud-title { font-weight: 700; letter-spacing: 0.02em; margin-bottom: 6px; display: flex; align-items: baseline; gap: 6px; }
 .cs-home { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--accent); text-decoration: none; border: 1px solid var(--panel-border); border-radius: 6px; padding: 1px 6px; }
 .cs-home:hover { border-color: var(--accent); }
@@ -54,7 +57,8 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 
 .cs-legend { right: 14px; bottom: 120px; width: 300px; max-height: 52vh; overflow: auto; }
 
-.cs-repos { left: 14px; bottom: 120px; width: 260px; max-height: 44vh; overflow: auto; }
+.cs-repos { flex: none; margin-top: auto; max-height: 44vh; overflow: auto; }
+.cs-agents ~ .cs-repos { max-height: 30%; }
 .cs-repos.cs-folded { max-height: none; overflow: hidden; padding-bottom: 8px; }
 .cs-fold { width: 100%; display: flex; justify-content: space-between; align-items: center; background: none; border: none; padding: 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); cursor: pointer; }
 .cs-fold:hover { color: var(--fg); }
@@ -110,6 +114,18 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-ptt.on { background: rgba(255, 110, 70, 0.35); border-color: var(--warn); }
 
 .cs-actor-tag { position: relative; white-space: nowrap; font: 600 12px Inter, system-ui, sans-serif; background: rgba(10,12,18,0.82); border: 1px solid; border-radius: 999px; padding: 2px 9px 2px 6px; }
+.cs-tags { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.cs-actor-doing { margin-left: 6px; font-weight: 500; color: var(--dim); }
+.cs-actor-more { font: 500 11px Inter, system-ui, sans-serif; color: var(--dim); white-space: nowrap; background: rgba(10,12,18,0.82); border-radius: 999px; padding: 0 8px; }
+.cs-agents { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.cs-agents ul { list-style: none; margin: 0; padding: 0; }
+.cs-agent { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 4px; width: 100%; text-align: left; padding: 2px 6px; background: transparent; border-color: transparent; font-size: 13px; }
+.cs-agent:hover { border-color: var(--panel-border); }
+.cs-agent.cs-sub { padding-left: 20px; }
+.cs-agent.cs-quiet { opacity: 0.55; }
+.cs-agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.cs-agent-age { font-size: 11px; font-family: var(--mono); }
+.cs-agent-doing { grid-column: 2 / -1; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cs-actor-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 .cs-bubble { position: absolute; bottom: 130%; left: 50%; transform: translateX(-50%); max-width: 320px; width: max-content; white-space: normal; background: #f4f1e8; color: #14161c; font-weight: 500; font-size: 13px; padding: 6px 10px; border-radius: 10px; }
 .cs-bubble::after { content: ''; position: absolute; left: 50%; bottom: -6px; border: 6px solid transparent; border-top-color: #f4f1e8; border-bottom: 0; transform: translateX(-50%); }
@@ -127,3 +143,6 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-spacepilot { width: 40px; height: 40px; border-radius: 50%; background: var(--panel); color: var(--dim); display: inline-flex; align-items: center; justify-content: center; }
 .cs-spacepilot.on { color: var(--accent, #9be56b); border-color: var(--accent, #9be56b); box-shadow: 0 0 0 2px rgba(155, 229, 107, 0.25); }
 .cs-spacepilot:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Name tags belong to the map: a panel is always drawn over them. */
+.cs-inspector, .cs-legend, .cs-palette, .cs-bottom { z-index: 30; }

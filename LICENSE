@@ -7,6 +7,7 @@ Codescape is licensed per directory. Copyright 2026 DreamLab AI.
   crates/codescape-ingest/   AGPL-3.0-only            LICENSE-AGPL
   crates/codescape-layout/   AGPL-3.0-only            LICENSE-AGPL
   crates/codescape-server/   AGPL-3.0-only            LICENSE-AGPL
+  crates/codescape-hook/     AGPL-3.0-only            LICENSE-AGPL
   client/                    AGPL-3.0-only            LICENSE-AGPL
   everything else            AGPL-3.0-only            LICENSE-AGPL
 
