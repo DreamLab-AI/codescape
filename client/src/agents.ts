@@ -78,27 +78,50 @@ export function feedNotice(feed: Feed | null, listed: number, now: number): stri
 }
 
 export interface TagBox {
-  /** Centre of the tag's bottom edge, screen px. */
+  /** The node the tag names, screen px. */
   x: number;
   y: number;
+  /** The tag's size. */
   w: number;
   h: number;
 }
 
-/** A vertical offset (0 or upwards) per tag so that none covers another; the lowest stays put. */
-export function stackTags(boxes: readonly TagBox[], gap = 2): number[] {
-  const dy = new Array<number>(boxes.length).fill(0);
+/** A panel's edges, screen px. */
+export type PanelRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>;
+
+/** A tag's bottom edge is this far above its node. */
+export const TAG_LIFT = 34;
+const GAP = 2;
+
+/**
+ * How far to move each tag so that it is clear of the panels and the screen's
+ * edges (sideways) and of the other tags (upwards; the lowest stays put). Null
+ * hides it: its node is out of sight, or the nearest room would name another
+ * place. The agent list still has the agent.
+ */
+export function placeTags(boxes: readonly TagBox[], panels: readonly PanelRect[], screen: { w: number; h: number }): ({ dx: number; dy: number } | null)[] {
+  const covered = (x: number, bottom: number, w: number, h: number) =>
+    panels.some((p) => x + w / 2 > p.left && x - w / 2 < p.right && bottom > p.top && bottom - h < p.bottom);
+  const out: ({ dx: number; dy: number } | null)[] = boxes.map(() => null);
   const placed: TagBox[] = [];
   const order = boxes.map((_, i) => i).sort((a, b) => boxes[b].y - boxes[a].y || boxes[a].x - boxes[b].x);
   for (const i of order) {
-    const box = { ...boxes[i] };
+    const { x, y, w, h } = boxes[i];
+    if (x < 0 || y < 0 || x > screen.w || y > screen.h || covered(x, y, 0, 0)) continue;
+    const bottom = y - TAG_LIFT;
+    const side = [x, w / 2, screen.w - w / 2, ...panels.flatMap((p) => [p.left - GAP - w / 2, p.right + GAP + w / 2])]
+      .filter((c) => c >= w / 2 && c <= screen.w - w / 2 && Math.abs(c - x) <= w && !covered(c, bottom, w, h))
+      .sort((a, b) => Math.abs(a - x) - Math.abs(b - x))[0];
+    if (side === undefined) continue;
+    const box = { x: side, y: bottom, w, h };
     for (;;) {
-      const hit = placed.find((p) => Math.abs(p.x - box.x) < (p.w + box.w) / 2 && box.y > p.y - p.h - gap && box.y - box.h - gap < p.y);
+      const hit = placed.find((p) => Math.abs(p.x - box.x) < (p.w + box.w) / 2 && box.y > p.y - p.h - GAP && box.y - box.h - GAP < p.y);
       if (!hit) break;
-      box.y = hit.y - hit.h - gap;
+      box.y = hit.y - hit.h - GAP;
     }
+    if (covered(box.x, box.y, w, h)) continue;
     placed.push(box);
-    dy[i] = box.y - boxes[i].y;
+    out[i] = { dx: box.x - x, dy: box.y - bottom };
   }
-  return dy;
+  return out;
 }

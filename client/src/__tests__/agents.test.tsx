@@ -2,10 +2,10 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { agentRows, familyId, feedNotice, shortName, stackTags } from '../agents';
+import { agentRows, familyId, feedNotice, placeTags, shortName, TAG_LIFT, type TagBox } from '../agents';
 import { agentNodes, whoIsHere } from '../presence';
 import { parseServerEvent, type PresenceEvent } from '../protocol';
-import { createStore, initialState, installStore, reduce, type CsState } from '../store';
+import { createStore, initialState, installStore, PRESENCE_CAP, reduce, type CsState } from '../store';
 import { Agents } from '../ui/Agents';
 import { smallSnapshot } from './fixtures';
 import { hello, live } from './live';
@@ -63,6 +63,20 @@ describe('agents', () => {
     const s = send(start(), ev('claude-aaaa', 'idle', 20), ev('claude-aaaa', 'run', 10, 10));
     expect(agentRows(s.actors, 21)[0].doing).toBe('idle');
     expect(s.actors[901].focus).toBeNull();
+  });
+
+  it('a late event takes its place in time, so trails and the replay stay in order', () => {
+    const now = 1_000_000;
+    let s = send(start(), ev('claude-aaaa', 'read', now - 1000, 10), ev('claude-aaaa', 'read', now, 11), ev('claude-aaaa', 'read', now - 200_000, 12));
+    expect(s.presence.map((e) => e.ts_ms)).toEqual([now - 200_000, now - 1000, now]);
+    expect([...agentNodes(s, now)].sort()).toEqual([10, 11]);
+    for (let k = 0; k < PRESENCE_CAP + 5; k++) s = send(s, ev('claude-aaaa', 'read', now - 1 - (k % 7), 20 + k));
+    expect(s.presence).toHaveLength(PRESENCE_CAP);
+  });
+
+  it('a file outside the map is not shown as the file before it', () => {
+    const s = send(start(), ev('claude-aaaa', 'edit', 1, 10, 'src/a.rs'), ev('claude-aaaa', 'read', 2));
+    expect(agentRows(s.actors, 3)[0]).toMatchObject({ doing: 'reading', file: null });
   });
 
   it('a roster shows who is here on connect, once, and drops who is not', () => {
@@ -145,13 +159,43 @@ describe('where agents are stays visible at overview', () => {
 });
 
 describe('name tags', () => {
+  const screen = { w: 1600, h: 1000 };
+  const left = { left: 14, top: 284, right: 284, bottom: 760 };
+  const right = { left: 1286, top: 360, right: 1586, bottom: 880 };
+  const search = { left: 480, top: 14, right: 1120, bottom: 54 };
+  const panels = [left, right, search];
+  const tag = (x: number, y: number, w = 240, h = 20): TagBox => ({ x, y, w, h });
+  /** Where a tag is drawn, given where its node is. */
+  const drawn = (b: TagBox, at: { dx: number; dy: number }) => {
+    const bottom = b.y - TAG_LIFT + at.dy;
+    return { left: b.x + at.dx - b.w / 2, right: b.x + at.dx + b.w / 2, top: bottom - b.h, bottom };
+  };
+  const apart = (a: ReturnType<typeof drawn>, b: ReturnType<typeof drawn>) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+
   it('are stacked upwards until none overlaps another', () => {
-    const boxes = [0, 1, 2, 3].map((i) => ({ x: 100 + i * 5, y: 200, w: 80, h: 20 }));
-    boxes.push({ x: 600, y: 200, w: 80, h: 20 });
-    const dy = stackTags(boxes);
-    expect(dy[4]).toBe(0);
-    const tops = [0, 1, 2, 3].map((i) => boxes[i].y + dy[i]).sort((a, b) => a - b);
-    for (let i = 1; i < tops.length; i++) expect(tops[i] - tops[i - 1]).toBeGreaterThanOrEqual(20);
-    expect(Math.max(...dy)).toBeLessThanOrEqual(0);
+    const boxes = [0, 1, 2, 3].map((i) => tag(700 + i * 5, 500, 80));
+    boxes.push(tag(1100, 500, 80));
+    const at = placeTags(boxes, [], screen);
+    expect(at[4]).toEqual({ dx: 0, dy: 0 });
+    const rects = boxes.map((b, i) => drawn(b, at[i]!));
+    for (let i = 0; i < rects.length; i++) for (let j = 0; j < i; j++) expect(apart(rects[i], rects[j])).toBe(true);
+    expect(Math.max(...at.map((p) => p!.dy))).toBeLessThanOrEqual(0);
+  });
+
+  it('move sideways off a panel, and keep clear of each other there', () => {
+    const boxes = [tag(357, 680), tag(360, 676), tag(1250, 600), tag(1590, 200)];
+    const at = placeTags(boxes, panels, screen);
+    const rects = boxes.map((b, i) => drawn(b, at[i]!));
+    for (const r of rects) {
+      for (const p of panels) expect(apart(r, p)).toBe(true);
+      expect(r.left).toBeGreaterThanOrEqual(0);
+      expect(r.right).toBeLessThanOrEqual(screen.w);
+    }
+    expect(apart(rects[0], rects[1])).toBe(true);
+  });
+
+  it('are hidden when their node is behind a panel or off the screen, or no room is near', () => {
+    const boxes = [tag(100, 500), tag(700, 1020), tag(-5, 100), tag(800, 100)];
+    expect(placeTags(boxes, panels, screen)).toEqual([null, null, null, null]);
   });
 });

@@ -40,7 +40,7 @@ export interface Actor {
   /** Wire id of the node the actor last touched or focused. */
   focus: number | null;
   lastSeenMs: number;
-  /** For an agent: what it is doing, its session, and the last file it named. */
+  /** For an agent: what it is doing, its session, and the file that is about. */
   agent?: { action: string; parent?: string; file: string | null };
 }
 
@@ -206,6 +206,13 @@ function pushError(s: CsState, message: string, ts: number): CsState['errors'] {
 const sameEvent = (a: PresenceEvent, b: PresenceEvent) =>
   a.actor === b.actor && a.ts_ms === b.ts_ms && a.kind === b.kind && a.agent?.action === b.agent?.action && a.node_ids.join() === b.node_ids.join() && a.paths.join() === b.paths.join();
 
+/** The log with `p` in its place in time: trails, replay and range read it in order. */
+function logged(log: readonly PresenceEvent[], p: PresenceEvent): PresenceEvent[] {
+  let k = log.length;
+  while (k > 0 && log[k - 1].ts_ms > p.ts_ms) k--;
+  return [...log.slice(0, k), p, ...log.slice(k)].slice(-PRESENCE_CAP);
+}
+
 function recordPresence(s: CsState, p: PresenceEvent): CsState {
   const prev = s.actors[p.actor];
   if (p.agent) {
@@ -213,7 +220,7 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
     if (s.presence.some((e) => sameEvent(e, p))) return s;
     if (s.feed) s = { ...s, feed: { ...s.feed, lastMs: Math.max(s.feed.lastMs ?? 0, p.ts_ms) } };
     // Hooks run in the background: an older event may arrive after a newer one.
-    if (prev?.label === p.actor_label && p.ts_ms < prev.lastSeenMs) return { ...s, presence: [...s.presence, p] };
+    if (prev?.label === p.actor_label && p.ts_ms < prev.lastSeenMs) return { ...s, presence: logged(s.presence, p) };
   }
   const place = placeOf(p);
   const touched = place === undefined ? (prev?.focus ?? null) : place;
@@ -224,8 +231,8 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
     focus: touched,
     lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, p.ts_ms),
   };
-  if (p.agent) actor.agent = { action: p.agent.action, parent: p.agent.parent, file: p.paths[0] ?? prev?.agent?.file ?? null };
-  const presence = s.presence.length >= PRESENCE_CAP ? [...s.presence.slice(s.presence.length - PRESENCE_CAP + 1), p] : [...s.presence, p];
+  if (p.agent) actor.agent = { action: p.agent.action, parent: p.agent.parent, file: p.paths[0] ?? null };
+  const presence = logged(s.presence, p);
   const next: CsState = { ...s, actors: { ...s.actors, [p.actor]: actor }, presence };
   if (p.kind === 'say' && p.text) {
     next.captions = { ...s.captions, [p.actor]: { actor: p.actor, text: p.text, partial: false, ts_ms: p.ts_ms } };

@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
-import { doingOf, familyId, shortName, stackTags } from '../agents';
+import { doingOf, familyId, placeTags, shortName, TAG_LIFT, type PanelRect } from '../agents';
 import { hslToRgb } from '../graph';
 import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
@@ -119,7 +119,7 @@ function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]
   return (
     <group ref={group} userData={{ tag: focus }}>
       {known && (
-        <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: 'translate(-50%, calc(-100% - 34px))' }}>
+        <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: `translate(-50%, calc(-100% - ${TAG_LIFT}px))` }}>
           <div
             className="cs-tags"
             ref={(el) => {
@@ -138,24 +138,37 @@ function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]
   );
 }
 
-/** Lift tag stacks of neighbouring nodes clear of one another on screen. */
+/** Keep tag stacks clear of one another and of the panels. */
 function Declutter({ elements }: { elements: Map<number, HTMLDivElement> }) {
   const { frame } = useScene();
   const count = useRef(0);
-  useFrame(({ camera, size }) => {
-    if (count.current++ % 4) return;
+  const panels = useRef<PanelRect[]>([]);
+  useFrame(({ camera, size, gl }) => {
+    const turn = count.current++;
+    if (turn % 4) return;
     const m = frame.model;
-    if (!m) return;
+    if (!m || !elements.size) return;
+    // Panels open, fold and grow now and then; asking where they are costs a layout.
+    if (turn % 32 === 0) {
+      const o = gl.domElement.getBoundingClientRect();
+      panels.current = Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
+      });
+    }
     const at = new THREE.Vector3();
     const boxes: { el: HTMLDivElement; x: number; y: number; w: number; h: number }[] = [];
     elements.forEach((el, focus) => {
       const i = m.index.get(focus);
       if (i === undefined) return;
       at.set(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]).project(camera);
+      if (at.z > 1) return; // behind the camera, where it is not drawn
       boxes.push({ el, x: ((at.x + 1) / 2) * size.width, y: ((1 - at.y) / 2) * size.height, w: el.offsetWidth, h: el.offsetHeight });
     });
-    stackTags(boxes).forEach((dy, k) => {
-      boxes[k].el.style.transform = `translateY(${Math.round(dy)}px)`;
+    placeTags(boxes, panels.current, { w: size.width, h: size.height }).forEach((p, k) => {
+      const { style } = boxes[k].el;
+      style.visibility = p ? '' : 'hidden';
+      if (p) style.transform = `translate(${Math.round(p.dx)}px, ${Math.round(p.dy)}px)`;
     });
   });
   return null;
