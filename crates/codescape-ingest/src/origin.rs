@@ -138,23 +138,38 @@ fn matches(pattern: &str, path: &str) -> bool {
     glob(pattern.as_bytes(), path.as_bytes())
 }
 
-fn glob(p: &[u8], s: &[u8]) -> bool {
-    match p {
-        [] => s.is_empty(),
-        [b'*', b'*', b'/', rest @ ..] => {
-            glob(rest, s)
-                || s.iter()
-                    .enumerate()
-                    .any(|(i, &c)| c == b'/' && glob(rest, &s[i + 1..]))
+/// Follows every way to match at once, so a pattern costs at most its length
+/// times the path's however many stars it has.
+fn glob(mut p: &[u8], s: &[u8]) -> bool {
+    // `at[i]`: the pattern read so far matches the first `i` bytes of `s`.
+    let mut at = vec![false; s.len() + 1];
+    at[0] = true;
+    while let [c, rest @ ..] = p {
+        p = rest;
+        if let ([b'*', b'/', rest @ ..], b'*') = (p, c) {
+            // Nothing, or whole directories.
+            p = rest;
+            let mut open = false;
+            for i in 0..=s.len() {
+                let here = at[i];
+                at[i] |= open && s[i - 1] == b'/';
+                open |= here;
+            }
+        } else if (p, c) == (b"*", &b'*') {
+            return at.contains(&true);
+        } else if *c == b'*' {
+            for i in 1..=s.len() {
+                at[i] |= at[i - 1] && s[i - 1] != b'/';
+            }
+        } else {
+            for i in (1..=s.len()).rev() {
+                let same = s[i - 1] == *c || (*c == b'?' && s[i - 1] != b'/');
+                at[i] = at[i - 1] && same;
+            }
+            at[0] = false;
         }
-        [b'*', b'*'] => true,
-        [b'*', rest @ ..] => {
-            let end = s.iter().position(|&c| c == b'/').unwrap_or(s.len());
-            (0..=end).any(|i| glob(rest, &s[i..]))
-        }
-        [b'?', rest @ ..] => s.first().is_some_and(|&c| c != b'/') && glob(rest, &s[1..]),
-        [c, rest @ ..] => s.first() == Some(c) && glob(rest, &s[1..]),
     }
+    at[s.len()]
 }
 
 /// What the path alone says.
@@ -283,6 +298,34 @@ mod tests {
             "// Ids are generated on demand.\n",
         ] {
             assert_eq!(by_text("a/x.rs", own.as_bytes()), None, "{own}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_of_many_stars_is_judged_at_once() {
+        let name = format!("{}c", "a".repeat(200));
+        let started = std::time::Instant::now();
+        for (pattern, want) in [
+            (format!("{}b", "*a".repeat(30)), false),
+            (format!("{}c", "*a".repeat(30)), true),
+            (format!("{}b", "**/".repeat(30)), false),
+        ] {
+            assert_eq!(matches(&pattern, &name), want, "{pattern}");
+        }
+        assert!(started.elapsed().as_secs() < 5);
+        for (pattern, path, want) in [
+            ("a/*.js", "a/b.js", true),
+            ("a/*.js", "a/b/c.js", false),
+            ("a/**", "a/b/c.js", true),
+            ("a/**/c.js", "a/c.js", true),
+            ("a/**/c.js", "a/b/b/c.js", true),
+            ("a/**/c.js", "a/bc.js", false),
+            ("?.js", "x/b.js", true),
+            ("a?b", "a/b", false),
+            ("/c.js", "a/c.js", false),
+            ("a", "ab", false),
+        ] {
+            assert_eq!(matches(pattern, path), want, "{pattern} {path}");
         }
     }
 
