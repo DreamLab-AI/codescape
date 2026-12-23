@@ -18,7 +18,7 @@ use codescape_hook::{report, Config, Report};
 const DEADLINE: Duration = Duration::from_millis(900);
 /// Each of connect, write and read.
 const IO_TIMEOUT: Duration = Duration::from_millis(300);
-/// Largest hook input read; tool output can be large and is skipped, not kept.
+/// Largest hook input used; anything longer is read to the end and dropped.
 const MAX_INPUT: u64 = 32 << 20;
 
 fn main() {
@@ -34,17 +34,16 @@ fn main() {
 }
 
 fn run() -> Option<()> {
-    let config = Config::load(&config_path()?, std::env::var_os("HOME").map(PathBuf::from))?;
+    // First: background hooks overlap, and the server orders events by this.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    // All of it, wanted or not: leaving early would break the agent's pipe.
+    let mut stdin = std::io::stdin().lock();
     let mut input = Vec::new();
-    std::io::stdin()
-        .take(MAX_INPUT)
-        .read_to_end(&mut input)
-        .ok()?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis();
-    let report = report(&config, &input, u64::try_from(now).ok()?)?;
+    let read = stdin.by_ref().take(MAX_INPUT).read_to_end(&mut input);
+    std::io::copy(&mut stdin, &mut std::io::sink()).ok()?;
+    read.ok()?;
+    let config = Config::load(&config_path()?, std::env::var_os("HOME").map(PathBuf::from))?;
+    let report = report(&config, &input, u64::try_from(now.as_millis()).ok()?)?;
     send(&config, &report)
 }
 
@@ -67,8 +66,12 @@ fn config_path() -> Option<PathBuf> {
 fn send(config: &Config, report: &Report) -> Option<()> {
     let token = config.token()?;
     let body = serde_json::to_vec(report).ok()?;
-    let addr = config.authority.to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).ok()?;
+    // `localhost` may be `::1` first, where nothing listens.
+    let mut stream = config
+        .authority
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|a| TcpStream::connect_timeout(&a, IO_TIMEOUT).ok())?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
     stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
     let mut request = format!(

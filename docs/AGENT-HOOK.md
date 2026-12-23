@@ -62,17 +62,18 @@ else `$XDG_CONFIG_HOME/codescape-hook/config.json`, else
 
 ## Claude Code settings
 
-Merge into `~/.claude/settings.json`, with the real path to the binary. Events
-that happen during work run `async`, so the agent never waits. `Interrupt`, where
-`async` is ignored, and the two events that end
-an agent run in the foreground, so the last two are not cancelled with the session; the
-hook gives up after 0.9 s at the very worst, inside Claude Code's 1.5 s budget
-for `SessionEnd`.
+Merge into `~/.claude/settings.json`, with the real path to the binary. Every
+event that happens during work runs `async`, so the agent never waits for it.
+Two run in the foreground: `Interrupt`, where Claude Code ignores `async` and
+you can type on meanwhile, and `SessionEnd`, because background hooks are
+killed when the session closes. If the server is unreachable, closing a session
+takes up to 0.9 s longer. That limit is the hook's own: Claude Code does not
+enforce `timeout` on `async` hooks, and gives `SessionEnd` hooks 1.5 s in all.
 
 ```json
 {
   "hooks": {
-    "SessionStart": [{ "matcher": "startup|resume|clear", "hooks": [
+    "SessionStart": [{ "matcher": "startup|resume|clear|fork", "hooks": [
       { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
     "UserPromptSubmit": [{ "hooks": [
       { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
@@ -85,7 +86,7 @@ for `SessionEnd`.
     "SubagentStart": [{ "hooks": [
       { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
     "SubagentStop": [{ "hooks": [
-      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "timeout": 2 } ] }],
+      { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
     "Stop": [{ "hooks": [
       { "type": "command", "command": "/home/you/.cargo/bin/codescape-hook", "args": [], "async": true, "timeout": 5 } ] }],
     "StopFailure": [{ "hooks": [
@@ -100,7 +101,7 @@ for `SessionEnd`.
 
 Event names and fields follow the
 [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) as read on
-2026-12-23. `Interrupt` needs Claude Code 2.1.335 or later; drop that block on
+2026-12-23, and were checked against the input Claude Code 2.1.354 really sends. `Interrupt` needs Claude Code 2.1.335 or later; drop that block on
 an older version.
 
 The hook always exits 0 and never writes to stdout or stderr, so it cannot

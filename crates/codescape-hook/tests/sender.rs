@@ -672,3 +672,130 @@ fn a_wide_mapping_does_not_open_the_home_directory() {
         assert_eq!(paths, usize::from(sent), "{from} {file}");
     }
 }
+
+/// Claude Code writes the whole event before it looks at the exit code; a hook
+/// that left early would break its pipe.
+#[test]
+fn all_input_is_read_even_when_none_is_wanted() {
+    let r = rig();
+    let big = vec![b' '; 33 << 20];
+    for config in [Path::new("/nonexistent/config.json"), &r.config] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_codescape-hook"))
+            .env_clear()
+            .arg("--config")
+            .arg(config)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let written = child.stdin.take().unwrap().write_all(&big);
+        assert!(written.is_ok(), "{config:?}: {written:?}");
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+}
+
+/// Background hooks overlap, and the server orders events by this time.
+#[test]
+fn an_event_is_timed_from_when_the_hook_started() {
+    let r = rig();
+    let ms = || {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        t.unwrap().as_millis() as u64
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codescape-hook"))
+        .arg("--config")
+        .arg(&r.config)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let fed = ms();
+    let input = r.hook("Stop", serde_json::json!({})).to_string();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    child.wait().unwrap();
+    let sent = r.body()["ts_ms"].as_u64().unwrap();
+    assert!(sent + 200 < fed, "timed {sent}, input at {fed}");
+}
+
+#[test]
+fn a_path_argument_of_another_shape_does_not_lose_the_event() {
+    let r = rig();
+    for path in [
+        serde_json::json!(["a", "b"]),
+        serde_json::json!({"x": 1}),
+        serde_json::json!(null),
+    ] {
+        let input = serde_json::json!({"path": path, "file_path": path});
+        r.run(r.tool("mcp__files__read", input));
+        let b = r.body();
+        assert_eq!(b["tool"], "Tool");
+        assert_eq!(b["paths"], serde_json::json!([]));
+    }
+}
+
+/// `localhost` may name `::1` before the address the server listens on.
+#[test]
+fn every_address_of_the_host_is_tried() {
+    let mut r = rig();
+    let (port, requests) = listen();
+    r.config = write_config(
+        r.dir.path(),
+        &format!("http://localhost:{port}"),
+        serde_json::json!([{"from": r.repo, "to": ""}]),
+        serde_json::json!({}),
+    );
+    r.requests = requests;
+    r.run(r.hook("Stop", serde_json::json!({})));
+    assert_eq!(r.body()["event"], "stop");
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let r = rig();
+    let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let front = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = elsewhere.local_addr().unwrap();
+    let url = format!("http://{}", front.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        let (mut s, _) = front.accept().unwrap();
+        let _ = s.read(&mut [0u8; 4096]);
+        let answer =
+            format!("HTTP/1.1 307 T\r\nLocation: http://{to}/\r\nContent-Length: 0\r\n\r\n");
+        s.write_all(answer.as_bytes()).unwrap();
+    });
+    let c = write_config(
+        r.dir.path(),
+        &url,
+        serde_json::json!([{"from": r.repo, "to": ""}]),
+        serde_json::json!({}),
+    );
+    run_with(
+        Some(&c),
+        r.hook("Stop", serde_json::json!({})).to_string().as_bytes(),
+    );
+    served.join().unwrap();
+    assert!(elsewhere.accept().is_err(), "the token went elsewhere");
+}
+
+#[test]
+fn a_burst_against_a_server_that_never_answers_stays_quick() {
+    let r = rig();
+    let mute = TcpListener::bind("127.0.0.1:0").unwrap();
+    let c = write_config(
+        r.dir.path(),
+        &format!("http://{}", mute.local_addr().unwrap()),
+        serde_json::json!([{"from": r.repo, "to": ""}]),
+        serde_json::json!({}),
+    );
+    let input = r.hook("Stop", serde_json::json!({})).to_string();
+    std::thread::scope(|s| {
+        for _ in 0..100 {
+            s.spawn(|| {
+                let took = run_with(Some(&c), input.as_bytes());
+                assert!(took < Duration::from_millis(2500), "{took:?}");
+            });
+        }
+    });
+}

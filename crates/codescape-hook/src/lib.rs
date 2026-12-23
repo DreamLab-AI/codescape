@@ -319,12 +319,26 @@ struct HookInput {
 
 #[derive(Debug, Default, Deserialize)]
 struct ToolInput {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_nothing")]
     file_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_nothing")]
     notebook_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_nothing")]
     path: Option<String>,
+}
+
+/// MCP tools use these names for lists and objects too.
+fn text_or_nothing<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Value::deserialize(d)? {
+        Value::Text(t) => Some(t),
+        Value::Other(_) => None,
+    })
 }
 
 /// The request body: the whole of what leaves the machine.
