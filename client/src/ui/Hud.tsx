@@ -14,6 +14,7 @@ export function Hud({ session }: { session: Session }) {
   const hud = useCs((s) => s.hud);
   const model = useCs((s) => s.model);
   const hello = useCs((s) => s.hello);
+  const fault = useCs((s) => s.fault);
   const floor = useFloor();
   const actors = useCs((s) => s.actors);
   const tier = useCs((s) => s.currentTier);
@@ -26,7 +27,7 @@ export function Hud({ session }: { session: Session }) {
   return (
     <div className="cs-panel cs-hud" aria-label="Status">
       <div className="cs-hud-title">
-        Codescape <span className="cs-dim">{hello?.repo ?? model?.snapshot.repo ?? ''}</span>
+        Codescape <span className="cs-dim">{model?.snapshot.repo ?? hello?.repo ?? ''}</span>
         {session.endpoints.pagePrefix && (
           // Served through the shared VisionClaw port: the one intentional root-absolute link.
           <a className="cs-home" href="/" title="Back to VisionClaw">
@@ -34,6 +35,11 @@ export function Hud({ session }: { session: Session }) {
           </a>
         )}
       </div>
+      {fault && (
+        <div className="cs-warn cs-fault" role="alert">
+          {fault}
+        </div>
+      )}
       <dl>
         <dt>nodes</dt>
         <dd>{nodes.toLocaleString()}</dd>

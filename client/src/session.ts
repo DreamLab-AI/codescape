@@ -48,10 +48,10 @@ export class Session {
     this.demo = isDemo(loc.search);
     this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label }));
     installStore(this.store);
-    this.api = new Api(this.endpoints.http);
     const params = new URLSearchParams(loc.search);
     this.name = params.get('name') ?? 'desktop';
     this.repo = params.get('repo');
+    this.api = new Api(this.endpoints.http, this.repo);
     this.pipeline = new FramePipeline(
       (r) => this.onApplied(r),
       (reason, b) => this.store.dispatch({ type: 'error', message: `frame rejected (${reason}, 0x${b.toString(16)})`, nowMs: Date.now() }),
@@ -178,7 +178,7 @@ export class Session {
         this.snapshotAttempts = 0;
         // The store subscription adopts the model into the pipeline synchronously.
         this.store.dispatch({ type: 'snapshot', snapshot: snap });
-        if (!this.demo) this.startPositions();
+        if (!this.demo && !this.checkRepo()) this.startPositions();
       })
       .catch((err: unknown) => {
         this.store.dispatch({ type: 'snapshot_error', message: String(err instanceof Error ? err.message : err) });
@@ -186,14 +186,40 @@ export class Session {
       });
   }
 
+  /**
+   * Compare the loaded graph's repository with the one the sockets serve. Ids
+   * are interned per repository, so on a mismatch nothing live may be applied:
+   * positions stop, deltas are dropped, and the page says so. Returns true on a
+   * mismatch.
+   */
+  private checkRepo(): boolean {
+    const s = this.store.getState();
+    const loaded = s.model?.snapshot.repo;
+    const live = s.hello?.repo;
+    const wrong = loaded !== undefined && live !== undefined && loaded !== live;
+    const fault = wrong ? `This page loaded the “${loaded}” graph but the live feed is for “${live}”. Live updates are off; reload the page.` : null;
+    if (fault !== s.fault) this.store.dispatch({ type: 'fault', message: fault });
+    if (wrong) {
+      this.positions?.stop();
+      this.positions = null;
+    }
+    return wrong;
+  }
+
   private onServerEvent(e: ServerEvent): void {
     const prevEpoch = this.store.getState().hello?.epoch;
+    if (e.type === 'delta' && this.store.getState().fault) return;
     this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+    if (e.type === 'hello') {
+      const had = this.positions !== null;
+      if (!this.checkRepo() && !had && !this.demo && this.store.getState().model) this.startPositions();
+    }
     // A new interner epoch invalidates every id: refetch the snapshot.
     if (e.type === 'hello' && prevEpoch !== undefined && prevEpoch !== e.epoch && !this.demo) this.loadSnapshot();
   }
 
   private onApplied(r: Applied): void {
+    if (this.store.getState().fault) return; // a frame still in the worker when the feed was refused
     this.live.framesApplied++;
     this.live.lastSeq = r.seq;
     this.live.unknown = r.unknown;

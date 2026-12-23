@@ -86,6 +86,8 @@ export interface CsState {
   model: GraphModel | null;
   modelVersion: number;
   snapshotError: string | null;
+  /** Why live updates are refused (the feed is for another repository), or null. */
+  fault: string | null;
   /** Selected wire id (focus), null for none. */
   selection: number | null;
   hover: number | null;
@@ -125,6 +127,7 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
     model: null,
     modelVersion: 0,
     snapshotError: null,
+    fault: null,
     selection: null,
     hover: null,
     history: [],
@@ -151,6 +154,7 @@ export type Action =
   | { type: 'connection'; channel: 'events' | 'positions'; patch: Partial<Connection> }
   | { type: 'snapshot'; snapshot: GraphModel['snapshot'] }
   | { type: 'snapshot_error'; message: string }
+  | { type: 'fault'; message: string | null }
   | { type: 'server'; event: ServerEvent; nowMs: number }
   | { type: 'select'; id: number | null; fly?: boolean }
   | { type: 'hover'; id: number | null }
@@ -206,6 +210,8 @@ export function reduce(s: CsState, a: Action): CsState {
     }
     case 'snapshot_error':
       return { ...s, snapshotError: a.message };
+    case 'fault':
+      return { ...s, fault: a.message };
     case 'server': {
       const e = a.event;
       switch (e.type) {
