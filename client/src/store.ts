@@ -4,7 +4,9 @@
  * (positions, heat) never goes through here; it lives in the shared buffers.
  */
 import { useSyncExternalStore } from 'react';
+import { describeCommand, viewCommandOf } from './commands';
 import { applyDelta, buildModel, type GraphModel } from './graph';
+import type { Coverage } from './net/api';
 import {
   captionOf,
   deltaOf,
@@ -63,7 +65,7 @@ export interface Hud {
   fps: number;
   framesApplied: number;
   lastSeq: number;
-  /** Frames received but not yet applied, plus the server's `lag` report. */
+  /** Frames behind: waiting in the decoder, or reported by the server in the last few seconds. */
   lag: number;
   unknownRecords: number;
   settled: boolean;
@@ -86,6 +88,10 @@ export interface CsState {
   model: GraphModel | null;
   modelVersion: number;
   snapshotError: string | null;
+  /** Files the graph holds and leaves out, once the server has said. */
+  coverage: Coverage | null;
+  /** Why live updates are refused (the feed is for another repository), or null. */
+  fault: string | null;
   /** Selected wire id (focus), null for none. */
   selection: number | null;
   hover: number | null;
@@ -104,8 +110,12 @@ export interface CsState {
   /** Node wire id → unix ms it first appeared in a delta this session (timeline topology). */
   addedAt: Record<number, number>;
   query: QueryResult | null;
+  /** What the user typed or said to get `query`. */
+  asked: string;
   follow: number | null;
   hud: Hud;
+  /** The server's last `lag` report. */
+  serverLag: { behind: number; atMs: number } | null;
   errors: { ts: number; message: string }[];
   /** Incremented to ask the camera to fly to the selection / overview. */
   cameraCue: { kind: 'focus' | 'overview' | 'zoom_in' | 'zoom_out'; n: number };
@@ -125,6 +135,8 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
     model: null,
     modelVersion: 0,
     snapshotError: null,
+    coverage: null,
+    fault: null,
     selection: null,
     hover: null,
     history: [],
@@ -140,8 +152,10 @@ export function initialState(opts: { demo: boolean; server: string }): CsState {
     timeline: { mode: 'live', t: null, speed: 4 },
     addedAt: {},
     query: null,
+    asked: '',
     follow: null,
     hud: { fps: 0, framesApplied: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
+    serverLag: null,
     errors: [],
     cameraCue: { kind: 'overview', n: 0 },
   };
@@ -151,7 +165,10 @@ export type Action =
   | { type: 'connection'; channel: 'events' | 'positions'; patch: Partial<Connection> }
   | { type: 'snapshot'; snapshot: GraphModel['snapshot'] }
   | { type: 'snapshot_error'; message: string }
-  | { type: 'server'; event: ServerEvent; nowMs: number }
+  | { type: 'fault'; message: string | null }
+  | { type: 'coverage'; coverage: Coverage | null }
+  /** `asked`: the utterance a `query` event answers, when this page knows it. */
+  | { type: 'server'; event: ServerEvent; nowMs: number; asked?: string }
   | { type: 'select'; id: number | null; fly?: boolean }
   | { type: 'hover'; id: number | null }
   | { type: 'back' }
@@ -206,6 +223,10 @@ export function reduce(s: CsState, a: Action): CsState {
     }
     case 'snapshot_error':
       return { ...s, snapshotError: a.message };
+    case 'fault':
+      return { ...s, fault: a.message };
+    case 'coverage':
+      return { ...s, coverage: a.coverage };
     case 'server': {
       const e = a.event;
       switch (e.type) {
@@ -215,12 +236,14 @@ export function reduce(s: CsState, a: Action): CsState {
           if (!s.model) return s;
           const d = deltaOf(e);
           const snap = applyDelta(s.model.snapshot, d);
+          // An analytics pass that changed nothing still takes a revision, without moving the layout.
+          const moved = [d.added_nodes, d.changed_nodes, d.removed_nodes, d.added_edges, d.removed_edges].some((l) => l.length > 0);
           const model = buildModel(snap);
           const addedAt = { ...s.addedAt };
           for (const nd of d.added_nodes) if (addedAt[nd.id] === undefined) addedAt[nd.id] = d.generated_at_ms || a.nowMs;
           const selection = s.selection !== null && model.index.has(s.selection) ? s.selection : null;
           const hello = s.hello ? { ...s.hello, revision: d.to_revision, nodes: snap.nodes.length, edges: snap.edges.length } : s.hello;
-          return { ...s, model, modelVersion: s.modelVersion + 1, addedAt, selection, hello, hud: { ...s.hud, settled: false } };
+          return { ...s, model, modelVersion: s.modelVersion + 1, addedAt, selection, hello, hud: { ...s.hud, settled: s.hud.settled && !moved } };
         }
         case 'settled':
           return { ...s, hud: { ...s.hud, settled: true } };
@@ -234,17 +257,28 @@ export function reduce(s: CsState, a: Action): CsState {
           return { ...s, floor: floorOf(e) };
         case 'query': {
           const q = queryOf(e);
+          // Candidates without nodes ask the user to choose: an earlier answer must not stay lit under the question.
           const highlight: Highlight | null =
-            q.node_ids.length || q.path.length ? { command: q.command, ids: q.node_ids, path: q.path, edgePairs: q.edge_pairs } : s.highlight;
-          let next: CsState = { ...s, query: q, highlight };
+            q.node_ids.length || q.path.length
+              ? { command: q.command, ids: q.node_ids, path: q.path, edgePairs: q.edge_pairs }
+              : q.candidates.length
+                ? null
+                : s.highlight;
+          let next: CsState = { ...s, query: q, asked: a.asked || describeCommand(q.command), highlight };
+          // A view command changes the view itself (Session applies it); its nodes are
+          // what it concerns, not a place to go.
+          if (viewCommandOf(q.command)) {
+            return viewCommandOf(q.command)?.kind === 'rewind' ? next : { ...next, highlight: s.highlight };
+          }
+          // The server lists the chosen node among the candidates too, so they are alternatives, not a reason to wait.
           const first = q.path[0] ?? q.node_ids[0];
-          if (first !== undefined && q.candidates.length === 0 && s.model?.index.has(first)) {
+          if (first !== undefined && s.model?.index.has(first)) {
             next = reduce(next, { type: 'select', id: first, fly: true });
           }
           return next;
         }
         case 'lag':
-          return { ...s, hud: { ...s.hud, lag: e.behind } };
+          return { ...s, serverLag: { behind: e.behind, atMs: a.nowMs } };
         case 'progress':
           return { ...s, hud: { ...s.hud, progress: { phase: e.phase, done: e.done, total: e.total } } };
         case 'error':

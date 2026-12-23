@@ -1,0 +1,401 @@
+[
+  {
+    "variant": "focus",
+    "text": "focus encode_frame",
+    "result": {
+      "command": "{\"focus\":{\"name\":\"encode_frame\"}}",
+      "node_ids": [
+        8
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [
+        [
+          "encode_frame — src/wire.rs:9",
+          8
+        ],
+        [
+          "Frame — src/wire.rs:1",
+          6
+        ]
+      ],
+      "answer": "Focused function encode_frame in src/wire.rs:9. Also: number 2 Frame — src/wire.rs:1."
+    }
+  },
+  {
+    "variant": "focus",
+    "text": "focus this",
+    "result": {
+      "command": "{\"focus\":\"this\"}",
+      "node_ids": [
+        8
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Focused function encode_frame in src/wire.rs:9."
+    }
+  },
+  {
+    "variant": "focus",
+    "text": "focus number 2",
+    "result": {
+      "command": "{\"focus\":{\"candidate\":2}}",
+      "node_ids": [
+        2
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Focused function apply_decision in src/decide.rs:1."
+    }
+  },
+  {
+    "variant": "explain",
+    "text": "explain this",
+    "result": {
+      "command": "{\"explain\":\"this\"}",
+      "node_ids": [
+        8
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "function `encode_frame` at src/wire.rs:9-11 (rust). Out: calls 1. In: calls 1, contains 1. Community 2, importance 1.00. Inside file `wire.rs`. Top callers: to_bytes (0.21). Top callees: apply_decision (1.00)."
+    }
+  },
+  {
+    "variant": "callers",
+    "text": "callers of encode_frame",
+    "result": {
+      "command": "{\"callers\":{\"target\":{\"name\":\"encode_frame\"},\"depth\":1}}",
+      "node_ids": [
+        8,
+        7
+      ],
+      "edge_pairs": [
+        [
+          7,
+          8
+        ]
+      ],
+      "path": [],
+      "candidates": [
+        [
+          "encode_frame — src/wire.rs:9",
+          8
+        ],
+        [
+          "Frame — src/wire.rs:1",
+          6
+        ]
+      ],
+      "answer": "1 caller reach function encode_frame in src/wire.rs:9."
+    }
+  },
+  {
+    "variant": "callees",
+    "text": "callees of encode_frame depth 2",
+    "result": {
+      "command": "{\"callees\":{\"target\":{\"name\":\"encode_frame\"},\"depth\":2}}",
+      "node_ids": [
+        8,
+        2
+      ],
+      "edge_pairs": [
+        [
+          8,
+          2
+        ]
+      ],
+      "path": [],
+      "candidates": [
+        [
+          "encode_frame — src/wire.rs:9",
+          8
+        ],
+        [
+          "Frame — src/wire.rs:1",
+          6
+        ]
+      ],
+      "answer": "1 callee reached from function encode_frame in src/wire.rs:9."
+    }
+  },
+  {
+    "variant": "affected",
+    "text": "affected by encode_frame",
+    "result": {
+      "command": "{\"affected\":{\"target\":{\"name\":\"encode_frame\"},\"depth\":3}}",
+      "node_ids": [
+        8,
+        7
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [
+        [
+          "encode_frame — src/wire.rs:9",
+          8
+        ],
+        [
+          "Frame — src/wire.rs:1",
+          6
+        ]
+      ],
+      "answer": "1 node depends on it within 3 hops of function encode_frame in src/wire.rs:9."
+    }
+  },
+  {
+    "variant": "path",
+    "text": "path from encode_frame to apply_decision",
+    "result": {
+      "command": "{\"path\":{\"from\":{\"name\":\"encode_frame\"},\"to\":{\"name\":\"apply_decision\"}}}",
+      "node_ids": [
+        8,
+        2
+      ],
+      "edge_pairs": [
+        [
+          8,
+          2
+        ]
+      ],
+      "path": [
+        8,
+        2
+      ],
+      "candidates": [],
+      "answer": "1 hop from function encode_frame in src/wire.rs:9 to function apply_decision in src/decide.rs:1."
+    }
+  },
+  {
+    "variant": "show_only",
+    "text": "show only rust",
+    "result": {
+      "command": "{\"show_only\":{\"lang\":\"rust\",\"community\":null}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Showing only rust."
+    }
+  },
+  {
+    "variant": "show_only",
+    "text": "show only community 1",
+    "result": {
+      "command": "{\"show_only\":{\"lang\":null,\"community\":1}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Showing only community 1."
+    }
+  },
+  {
+    "variant": "show_all",
+    "text": "show all",
+    "result": {
+      "command": "\"show_all\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Showing everything."
+    }
+  },
+  {
+    "variant": "hide_tests",
+    "text": "hide tests",
+    "result": {
+      "command": "\"hide_tests\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Hiding tests."
+    }
+  },
+  {
+    "variant": "isolate_community",
+    "text": "isolate",
+    "result": {
+      "command": "{\"isolate_community\":null}",
+      "node_ids": [
+        5,
+        6,
+        7,
+        8
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Isolating community 2."
+    }
+  },
+  {
+    "variant": "isolate_community",
+    "text": "isolate community 1",
+    "result": {
+      "command": "{\"isolate_community\":1}",
+      "node_ids": [
+        1,
+        2,
+        3,
+        4,
+        11
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Isolating community 1."
+    }
+  },
+  {
+    "variant": "zoom_in",
+    "text": "zoom in",
+    "result": {
+      "command": "\"zoom_in\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Zooming in."
+    }
+  },
+  {
+    "variant": "zoom_out",
+    "text": "zoom out",
+    "result": {
+      "command": "\"zoom_out\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Zooming out."
+    }
+  },
+  {
+    "variant": "overview",
+    "text": "overview",
+    "result": {
+      "command": "\"overview\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Overview."
+    }
+  },
+  {
+    "variant": "back",
+    "text": "back",
+    "result": {
+      "command": "\"back\"",
+      "node_ids": [
+        2
+      ],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Back to function apply_decision in src/decide.rs:1."
+    }
+  },
+  {
+    "variant": "rewind",
+    "text": "rewind 5 minutes",
+    "result": {
+      "command": "{\"rewind\":{\"seconds\":300}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "In the last 300 seconds: 0 events by 0 actors, touching 0 nodes, and 0 revisions."
+    }
+  },
+  {
+    "variant": "replay",
+    "text": "replay",
+    "result": {
+      "command": "\"replay\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Replaying the timeline."
+    }
+  },
+  {
+    "variant": "live",
+    "text": "live",
+    "result": {
+      "command": "\"live\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Back to live."
+    }
+  },
+  {
+    "variant": "what_is_doing",
+    "text": "what is everyone doing",
+    "result": {
+      "command": "{\"what_is_doing\":{\"actor\":null}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Nobody has been active."
+    }
+  },
+  {
+    "variant": "follow",
+    "text": "follow claude",
+    "result": {
+      "command": "{\"follow\":{\"actor\":\"claude\"}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Following claude."
+    }
+  },
+  {
+    "variant": "stop_following",
+    "text": "stop following",
+    "result": {
+      "command": "\"stop_following\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Stopped following."
+    }
+  },
+  {
+    "variant": "ask",
+    "text": "ask claude to fix the build",
+    "result": {
+      "command": "{\"ask\":{\"actor\":\"claude\",\"task\":\"fix the build\"}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Asking claude needs a signed intent from your browser, which is not enabled yet. Nothing was sent."
+    }
+  },
+  {
+    "variant": "help",
+    "text": "help",
+    "result": {
+      "command": "\"help\"",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "Try: focus a name, explain this, who calls this, what does this affect, path from a to b, show only rust, hide tests, zoom out, rewind five minutes, what is everyone doing, follow an agent."
+    }
+  }
+]

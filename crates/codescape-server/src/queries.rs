@@ -74,21 +74,92 @@ pub const MIN_MATCH_SCORE: f32 = 0.15;
 /// Score margin within which a callable candidate beats a better-scored non-callable one.
 pub const CALLABLE_MARGIN: f32 = 0.1;
 
+/// Letters and digits only, lower-cased: `Apply_Delta`, `apply-delta` and the spoken
+/// `apply delta` are one name.
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether `asked` names `n` itself rather than something merely similar: the same
+/// label up to case and separators or, for files and directories, the path or a
+/// trailing part of it, with or without the extension.
+pub fn names_exactly(asked: &str, n: &CodeNode) -> bool {
+    let want = squash(asked);
+    if want.is_empty() {
+        return false;
+    }
+    if squash(&n.label) == want {
+        return true;
+    }
+    if !matches!(n.kind, NodeKind::File | NodeKind::Directory) {
+        return false;
+    }
+    let mut tail: &str = n.path.as_deref().unwrap_or(&n.label);
+    loop {
+        let stem = match tail.rsplit_once('.') {
+            Some((stem, ext)) if !ext.contains('/') => stem,
+            _ => tail,
+        };
+        if squash(tail) == want || squash(stem) == want {
+            return true;
+        }
+        match tail.split_once('/') {
+            Some((_, rest)) => tail = rest,
+            None => return false,
+        }
+    }
+}
+
+/// A resolved target.
+struct Resolved {
+    /// The chosen node.
+    id: u32,
+    /// Every ranked hit, the chosen one first; empty for `this` and `number N`.
+    candidates: Vec<(String, u32)>,
+    /// The name asked for, when nothing is called that and `id` is only the nearest hit.
+    inexact: Option<String>,
+}
+
+impl Resolved {
+    fn certain(id: u32) -> Self {
+        Self {
+            id,
+            candidates: vec![],
+            inexact: None,
+        }
+    }
+
+    /// `No exact match for X; nearest is Y.`, or nothing when the name was exact.
+    fn caveat(
+        &self,
+        s: &GraphSnapshot,
+        idx: &std::collections::HashMap<u32, usize>,
+    ) -> Option<String> {
+        self.inexact.as_ref().map(|asked| {
+            format!(
+                "No exact match for {asked}; nearest is {}.",
+                describe(s, idx, self.id)
+            )
+        })
+    }
+}
+
 fn resolve(
     ing: &Ingestor,
     t: &Target,
     ctx: &mut CommandCtx,
     s: &GraphSnapshot,
-) -> Result<(u32, Vec<(String, u32)>), String> {
+) -> Result<Resolved, String> {
     resolve_pref(ing, t, ctx, s, false)
 }
 
-/// Resolve a target. With `callable`, a function or method within [`CALLABLE_MARGIN`]
-/// of the best match wins (`who calls stable match` means the function, not the struct).
-/// Search depth when a callable is preferred: import stubs (`external`) and
-/// same-named types tie with the function, so the top [`CANDIDATES`] can miss it
-/// on a large repository.
-pub const CALLABLE_POOL: usize = 12;
+/// Search depth when resolving a name: import stubs (`external`) and same-named
+/// types tie with the function asked for, and a longer near miss can outrank an
+/// exact name, so the top [`CANDIDATES`] can miss it on a large repository.
+pub const RESOLVE_POOL: usize = 12;
 
 /// Move the best-ranked callable within [`CALLABLE_MARGIN`] of the top score to the
 /// front, keeping the rest in rank order. `hits` is ranked best first and non-empty.
@@ -107,38 +178,49 @@ pub fn prefer_callable(
     hits
 }
 
+/// Resolve a target. An exact name beats a better-scored near miss. With `callable`, a
+/// function or method within [`CALLABLE_MARGIN`] of the best match wins (`who calls
+/// stable match` means the function, not the struct).
 fn resolve_pref(
     ing: &Ingestor,
     t: &Target,
     ctx: &mut CommandCtx,
     s: &GraphSnapshot,
     callable: bool,
-) -> Result<(u32, Vec<(String, u32)>), String> {
+) -> Result<Resolved, String> {
     match t {
         Target::Name(name) => {
-            let pool = if callable { CALLABLE_POOL } else { CANDIDATES };
             let hits: Vec<(u32, f32)> = ing
-                .search(name, pool)
+                .search(name, RESOLVE_POOL)
                 .into_iter()
                 .filter(|h| h.1 >= MIN_MATCH_SCORE)
                 .collect();
-            if hits.is_empty() {
-                return Err(format!("I could not find {name}."));
-            }
             let idx = s.index();
-            let mut hits = if callable {
-                prefer_callable(hits, |id| {
-                    idx.get(&id).is_some_and(|&i| {
-                        matches!(s.nodes[i].kind, NodeKind::Function | NodeKind::Method)
-                    })
-                })
-            } else {
-                hits
+            let is_exact = |id: u32| {
+                idx.get(&id)
+                    .is_some_and(|&i| names_exactly(name, &s.nodes[i]))
             };
+            let (exact, near): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| is_exact(h.0));
+            let inexact = exact.is_empty().then(|| name.clone());
+            let order = |hits: Vec<(u32, f32)>| {
+                if callable {
+                    prefer_callable(hits, |id| {
+                        idx.get(&id).is_some_and(|&i| {
+                            matches!(s.nodes[i].kind, NodeKind::Function | NodeKind::Method)
+                        })
+                    })
+                } else {
+                    hits
+                }
+            };
+            let mut hits = order(exact);
+            hits.extend(order(near));
             hits.truncate(CANDIDATES);
-            let best = hits[0].0;
+            let Some(&(best, _)) = hits.first() else {
+                return Err(format!("I could not find {name}."));
+            };
             ctx.candidates = hits.iter().map(|h| h.0).collect();
-            let cands = hits
+            let candidates = hits
                 .iter()
                 .map(|&(id, _)| {
                     (
@@ -149,17 +231,40 @@ fn resolve_pref(
                     )
                 })
                 .collect();
-            Ok((best, cands))
+            Ok(Resolved {
+                id: best,
+                candidates,
+                inexact,
+            })
         }
         Target::Candidate(k) => ctx
             .candidates
             .get((*k as usize).saturating_sub(1))
-            .map(|&id| (id, vec![]))
+            .map(|&id| Resolved::certain(id))
             .ok_or_else(|| format!("There is no candidate number {k}.")),
         Target::This => ctx
             .focus
-            .map(|f| (f, vec![]))
+            .map(Resolved::certain)
             .ok_or_else(|| "Nothing is focused yet.".to_string()),
+    }
+}
+
+/// A relation walk from the wrong symbol reads as a fact about the right one, so an
+/// inexact name is answered with the candidates only: no nodes, no focus. `true` when
+/// `out` was answered that way.
+fn ask_which(
+    r: &Resolved,
+    phrase: &str,
+    out: &mut QueryResult,
+    s: &GraphSnapshot,
+    idx: &std::collections::HashMap<u32, usize>,
+) -> bool {
+    match r.caveat(s, idx) {
+        Some(c) => {
+            out.answer = format!("{c} Say {phrase} number 1 to use it.");
+            true
+        }
+        None => false,
     }
 }
 
@@ -242,9 +347,12 @@ pub fn execute(
 
     match cmd {
         Command::Focus(t) => graph(ctx, &mut out, &mut |ing, ctx, out| {
-            let (id, cands) = resolve(ing, t, ctx, s)?;
+            let r = resolve(ing, t, ctx, s)?;
+            let (id, cands) = (r.id, &r.candidates);
             out.node_ids = vec![id];
-            out.answer = format!("Focused {}.", describe(s, idx, id));
+            out.answer = r
+                .caveat(s, idx)
+                .unwrap_or_else(|| format!("Focused {}.", describe(s, idx, id)));
             if cands.len() > 1 {
                 out.answer.push_str(&format!(
                     " Also: {}.",
@@ -256,26 +364,37 @@ pub fn execute(
                         .join(", ")
                 ));
             }
-            out.candidates = cands;
+            out.candidates = r.candidates;
             effect = Effect::Focus(id);
             Ok(())
         }),
         Command::Explain(t) => graph(ctx, &mut out, &mut |ing, ctx, out| {
-            let (id, cands) = resolve(ing, t, ctx, s)?;
-            out.candidates = cands;
+            let r = resolve(ing, t, ctx, s)?;
+            let id = r.id;
+            let caveat = r.caveat(s, idx);
+            out.candidates = r.candidates;
             out.node_ids = vec![id];
             let ex = ing
                 .explain(id, 1500)
                 .map_err(|e| format!("I could not read that: {e}"))?;
-            out.answer = ex.summary;
+            out.answer = match caveat {
+                Some(c) => format!("{c} {}", ex.summary),
+                None => ex.summary,
+            };
             effect = Effect::Focus(id);
             Ok(())
         }),
         Command::Callers { target, depth } | Command::Callees { target, depth } => {
             let callers = matches!(cmd, Command::Callers { .. });
             graph(ctx, &mut out, &mut |ing, ctx, out| {
-                let (id, cands) = resolve_pref(ing, target, ctx, s, true)?;
-                out.candidates = cands;
+                let r = resolve_pref(ing, target, ctx, s, true)?;
+                let id = r.id;
+                let phrase = if callers { "callers of" } else { "callees of" };
+                let unsure = ask_which(&r, phrase, out, s, idx);
+                out.candidates = r.candidates;
+                if unsure {
+                    return Ok(());
+                }
                 let (nodes, edges) = walk_calls(ing, id, *depth, callers);
                 out.answer = format!(
                     "{} {} {}.",
@@ -294,8 +413,13 @@ pub fn execute(
             })
         }
         Command::Affected { target, depth } => graph(ctx, &mut out, &mut |ing, ctx, out| {
-            let (id, cands) = resolve(ing, target, ctx, s)?;
-            out.candidates = cands;
+            let r = resolve(ing, target, ctx, s)?;
+            let id = r.id;
+            let unsure = ask_which(&r, "affected by", out, s, idx);
+            out.candidates = r.candidates;
+            if unsure {
+                return Ok(());
+            }
             let hits = ing.affected(id, *depth);
             out.answer = format!(
                 "{} within {} of {}.",
@@ -310,8 +434,9 @@ pub fn execute(
             Ok(())
         }),
         Command::Path { from, to } => graph(ctx, &mut out, &mut |ing, ctx, out| {
-            let (a, _) = resolve(ing, from, ctx, s)?;
-            let (b, _) = resolve(ing, to, ctx, s)?;
+            let from = resolve(ing, from, ctx, s)?;
+            let to = resolve(ing, to, ctx, s)?;
+            let (a, b) = (from.id, to.id);
             match ing.shortest_path(a, b) {
                 Some(p) => {
                     out.edge_pairs = p.windows(2).map(|w| (w[0], w[1])).collect();
@@ -331,6 +456,12 @@ pub fn execute(
                         describe(s, idx, b)
                     )
                 }
+            }
+            for c in [to.caveat(s, idx), from.caveat(s, idx)]
+                .into_iter()
+                .flatten()
+            {
+                out.answer = format!("{c} {}", out.answer);
             }
             Ok(())
         }),
@@ -488,7 +619,307 @@ pub fn execute(
 
 #[cfg(test)]
 mod tests {
+    use codescape_collab::parse_command;
+
     use super::*;
+
+    /// Two files with a unique function, a name defined twice and a call chain.
+    const FIXTURE_FILES: [(&str, &str); 3] = [
+        (
+            "src/wire.rs",
+            "pub struct Frame;\n\nimpl Frame {\n    pub fn to_bytes(&self) -> u8 {\n        encode_frame()\n    }\n}\n\npub fn encode_frame() -> u8 {\n    apply_decision()\n}\n",
+        ),
+        (
+            "src/decide.rs",
+            "pub fn apply_decision() -> u8 {\n    1\n}\n\npub struct Plan;\n\nimpl Plan {\n    pub fn to_bytes(&self) -> u8 {\n        apply_decision()\n    }\n}\n",
+        ),
+        (
+            "tests/wire_test.rs",
+            "fn wire_round_trip() {\n    assert_eq!(2, 1 + 1);\n}\n",
+        ),
+    ];
+
+    fn fixture_repo(dir: &std::path::Path) -> std::sync::Arc<RepoEngine> {
+        use clap::Parser;
+        for (path, text) in FIXTURE_FILES {
+            let p = dir.join("repo").join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let repo = format!("fixture={}", dir.join("repo").display());
+        let data = dir.join("data");
+        let cfg = codescape_server::config::Config::try_parse_from([
+            "codescape-server",
+            "--repo",
+            repo.as_str(),
+            "--data-dir",
+            data.to_str().unwrap(),
+        ])
+        .unwrap();
+        RepoEngine::open(&cfg, &cfg.repos[0]).unwrap().0
+    }
+
+    fn run(repo: &RepoEngine, text: &str) -> (QueryResult, Effect) {
+        execute(
+            repo,
+            &parse_command(text).unwrap(),
+            &mut CommandCtx::default(),
+            1_000,
+        )
+    }
+
+    #[test]
+    fn names_match_up_to_case_and_separators() {
+        let f = node(
+            "apply_delta",
+            NodeKind::Function,
+            Some("src/delta.rs"),
+            Some(1),
+        );
+        for asked in ["apply_delta", "apply delta", "ApplyDelta", "apply-delta"] {
+            assert!(names_exactly(asked, &f), "{asked}");
+        }
+        for asked in [
+            "apply",
+            "apply_deltas",
+            "delta.rs",
+            "GraphDelta::apply",
+            "",
+            "_",
+        ] {
+            assert!(!names_exactly(asked, &f), "{asked}");
+        }
+        let file = node(
+            "delta.rs",
+            NodeKind::File,
+            Some("crates/model/src/delta.rs"),
+            None,
+        );
+        for asked in [
+            "delta.rs",
+            "delta",
+            "src/delta.rs",
+            "crates/model/src/delta.rs",
+        ] {
+            assert!(names_exactly(asked, &file), "{asked}");
+        }
+        assert!(!names_exactly("model", &file));
+        assert!(!names_exactly("elta.rs", &file));
+    }
+
+    /// A near miss is named as one, in speech and text alike, and never stands in for
+    /// the symbol in a relation query.
+    #[test]
+    fn an_inexact_name_is_never_answered_as_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        for text in [
+            "callers of apply_decisions",
+            "callees of apply_decisions",
+            "affected by apply_decisions",
+        ] {
+            let mut ctx = CommandCtx::default();
+            let (r, effect) = execute(&repo, &parse_command(text).unwrap(), &mut ctx, 0);
+            assert!(
+                r.answer
+                    .starts_with("No exact match for apply_decisions; nearest is function apply_decision in src/decide.rs:1."),
+                "{}",
+                r.answer
+            );
+            assert!(r.node_ids.is_empty() && r.edge_pairs.is_empty(), "{text}");
+            assert!(!r.candidates.is_empty(), "{text}");
+            assert_eq!(effect, Effect::None);
+            assert_eq!(ctx.focus, None);
+            // The phrase the answer teaches does run.
+            let say = r.answer.split("Say ").nth(1).unwrap();
+            let say = say.strip_suffix(" to use it.").unwrap();
+            let (r, effect) = execute(&repo, &parse_command(say).unwrap(), &mut ctx, 0);
+            assert!(!r.node_ids.is_empty(), "{say}: {}", r.answer);
+            assert_ne!(effect, Effect::None, "{say}");
+        }
+        let (r, _) = run(&repo, "focus apply_decisions");
+        assert_eq!(r.node_ids.len(), 1, "focus still goes to the nearest");
+        assert!(r.answer.starts_with("No exact match for apply_decisions;"));
+        let (r, _) = run(&repo, "path from encode_frames to apply_decision");
+        assert!(r.answer.starts_with("No exact match for encode_frames;"));
+        assert!(!r.path.is_empty());
+        let (r, _) = run(&repo, "callers of apply decision");
+        assert!(r.answer.starts_with("2 callers reach"), "{}", r.answer);
+    }
+
+    /// The desktop client's tests feed these answers to its reducer, so they are the
+    /// server's own JSON and never written by hand. Regenerate after a deliberate
+    /// change with `CODESCAPE_REGEN_FIXTURES=1 cargo test -p codescape-server queries`.
+    #[test]
+    fn client_query_fixture_is_what_the_server_answers() {
+        const TEXTS: [(&str, &str); 8] = [
+            ("unique", "focus encode_frame"),
+            ("ambiguous", "focus to_bytes"),
+            ("inexact", "focus apply_decisions"),
+            ("missing", "focus zzqqxx"),
+            ("callers", "callers of apply_decision"),
+            ("callers_inexact", "callers of apply_decisions"),
+            ("explain", "explain encode_frame"),
+            ("path", "path from encode_frame to apply_decision"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let mut snapshot = (*repo.current().snapshot).clone();
+        snapshot.generated_at_ms = 0;
+        let answers: serde_json::Map<String, serde_json::Value> = TEXTS
+            .iter()
+            .map(|(name, text)| {
+                let v = serde_json::json!({ "text": text, "result": run(&repo, text).0 });
+                ((*name).to_string(), v)
+            })
+            .collect();
+        let fresh = serde_json::json!({ "snapshot": snapshot, "answers": answers });
+        assert_client_fixture("query_results.json", &fresh);
+    }
+
+    /// Every [`Command`] variant as the client receives it. A new variant does not
+    /// compile here until it is named, and then fails until it has an utterance.
+    #[test]
+    fn client_command_fixture_covers_every_command() {
+        fn variant(c: &Command) -> &'static str {
+            match c {
+                Command::Focus(_) => "focus",
+                Command::Explain(_) => "explain",
+                Command::Callers { .. } => "callers",
+                Command::Callees { .. } => "callees",
+                Command::Affected { .. } => "affected",
+                Command::Path { .. } => "path",
+                Command::ShowOnly { .. } => "show_only",
+                Command::ShowAll => "show_all",
+                Command::HideTests => "hide_tests",
+                Command::IsolateCommunity(_) => "isolate_community",
+                Command::ZoomIn => "zoom_in",
+                Command::ZoomOut => "zoom_out",
+                Command::Overview => "overview",
+                Command::Back => "back",
+                Command::Rewind { .. } => "rewind",
+                Command::Replay => "replay",
+                Command::Live => "live",
+                Command::WhatIsDoing { .. } => "what_is_doing",
+                Command::Follow { .. } => "follow",
+                Command::StopFollowing => "stop_following",
+                Command::Ask { .. } => "ask",
+                Command::Help => "help",
+            }
+        }
+        const COMMANDS: usize = 22;
+        const TEXTS: [&str; 26] = [
+            "focus encode_frame",
+            "focus this",
+            "focus number 2",
+            "explain this",
+            "callers of encode_frame",
+            "callees of encode_frame depth 2",
+            "affected by encode_frame",
+            "path from encode_frame to apply_decision",
+            "show only rust",
+            "show only community 1",
+            "show all",
+            "hide tests",
+            "isolate",
+            "isolate community 1",
+            "zoom in",
+            "zoom out",
+            "overview",
+            "back",
+            "rewind 5 minutes",
+            "replay",
+            "live",
+            "what is everyone doing",
+            "follow claude",
+            "stop following",
+            "ask claude to fix the build",
+            "help",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let id = |text: &str| run(&repo, text).0.node_ids[0];
+        let (first, second) = (id("focus apply_decision"), id("focus encode_frame"));
+        let mut seen = HashSet::new();
+        let list: Vec<serde_json::Value> = TEXTS
+            .iter()
+            .map(|text| {
+                let cmd = parse_command(text).unwrap();
+                let mut ctx = CommandCtx {
+                    actor: 9,
+                    focus: Some(second),
+                    candidates: vec![second, first],
+                    history: vec![first, second],
+                };
+                seen.insert(variant(&cmd));
+                let (r, _) = execute(&repo, &cmd, &mut ctx, 1_000_000);
+                serde_json::json!({ "variant": variant(&cmd), "text": text, "result": r })
+            })
+            .collect();
+        assert_eq!(seen.len(), COMMANDS, "an utterance for every variant");
+        assert_client_fixture("commands.json", &serde_json::json!(list));
+    }
+
+    /// How the grammar reads each phrase the client sends for a command it parsed
+    /// itself (`serverPhrase` in `commands.ts`); its tests compare the two readings.
+    #[test]
+    fn client_phrase_fixture_is_how_the_grammar_reads_them() {
+        const PHRASES: [&str; 26] = [
+            "overview",
+            "zoom in",
+            "zoom out",
+            "back",
+            "show all",
+            "hide tests",
+            "replay",
+            "live",
+            "stop following",
+            "isolate",
+            "isolate community 3",
+            "rewind 30 seconds",
+            "rewind 120 seconds",
+            "follow claude",
+            "show only community 4",
+            "show only rust",
+            "show only type script",
+            "show only java script",
+            "show only python",
+            "show only go",
+            "show only gd script",
+            "show only cpp",
+            "show only cuda",
+            "show only shell",
+            "show only nix",
+            "show only markdown",
+        ];
+        let read: serde_json::Map<String, serde_json::Value> = PHRASES
+            .iter()
+            .map(|p| {
+                let command = serde_json::to_string(&parse_command(p).unwrap()).unwrap();
+                ((*p).to_string(), command.into())
+            })
+            .collect();
+        assert_client_fixture("phrases.json", &read.into());
+    }
+
+    /// Compare `fresh` with a committed client fixture (rewriting it first when asked).
+    fn assert_client_fixture(name: &str, fresh: &serde_json::Value) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../client/src/__tests__/fixtures")
+            .join(name);
+        if std::env::var_os("CODESCAPE_REGEN_FIXTURES").is_some() {
+            let text = serde_json::to_string_pretty(fresh).unwrap() + "\n";
+            std::fs::write(&path, text).unwrap();
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "{}: {e}; regenerate with CODESCAPE_REGEN_FIXTURES=1",
+                path.display()
+            )
+        });
+        let committed: serde_json::Value = serde_json::from_str(&committed).unwrap();
+        assert_eq!(&committed, fresh, "{name} is not what the server answers");
+    }
 
     fn node(label: &str, kind: NodeKind, path: Option<&str>, line: Option<u32>) -> CodeNode {
         CodeNode {

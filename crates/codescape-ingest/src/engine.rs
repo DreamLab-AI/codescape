@@ -11,7 +11,7 @@
 //!   watched root and so writes `.graphicle/` into the repository;
 //! * `graph.json` and the file manifest are written to the out dir only.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use parking_lot::Mutex;
@@ -292,8 +292,12 @@ impl PathFilter {
         if path.is_dir() || !self.supported(path) {
             return false;
         }
-        !self
-            .ignore
+        !self.ignored(path)
+    }
+
+    /// Whether the ignore rules or the configured excludes leave `path` out.
+    fn ignored(&self, path: &Path) -> bool {
+        self.ignore
             .lock()
             .predicate(path, &mut graphicle::detect::EncodingWarnings::default())
             .unwrap_or(true)
@@ -322,12 +326,7 @@ impl PathFilter {
         if !path.exists() {
             return true;
         }
-        path.is_dir()
-            && !self
-                .ignore
-                .lock()
-                .predicate(path, &mut graphicle::detect::EncodingWarnings::default())
-                .unwrap_or(true)
+        path.is_dir() && !self.ignored(path)
     }
 
     /// Every file of the code graph: graphicle's corpus walk, then [`Self::admits`].
@@ -340,6 +339,70 @@ impl PathFilter {
         let files =
             graphicle::extract::collect_files(dir, false, Some(&self.root)).map_err(engine_err)?;
         Ok(files.into_iter().filter(|p| self.admits(p)).collect())
+    }
+
+    /// Count the visible, non-ignored files the graph leaves out, by extension: source
+    /// graphicle cannot parse, and anything else that is not prose, an image or a
+    /// recording (prose is counted only when docs were asked for). [`Self::collect`]
+    /// cannot tell, because graphicle's walk drops these files before they are seen.
+    pub(crate) fn unmapped(&self) -> BTreeMap<String, usize> {
+        use graphicle::detect::FileType;
+        let mut out = BTreeMap::new();
+        let mut dirs = vec![self.root.clone()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // Not following links, as the corpus walk does not.
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    if self.admits_dir(&path) {
+                        dirs.push(path);
+                    }
+                    continue;
+                }
+                if !kind.is_file()
+                    || !path.strip_prefix(&self.root).is_ok_and(visible)
+                    || self.supported(&path)
+                    || is_licence(&path)
+                    || self.ignored(&path)
+                {
+                    continue;
+                }
+                match graphicle::detect::classify_file(&path) {
+                    None | Some(FileType::Code) => {}
+                    Some(FileType::Document) if self.include_docs => {}
+                    Some(_) => continue,
+                }
+                *out.entry(extension(&path)).or_default() += 1;
+            }
+        }
+        out
+    }
+}
+
+/// Licence texts usually have no extension, so nothing else marks them as prose.
+fn is_licence(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy().to_uppercase();
+        ["LICENSE", "LICENCE", "COPYING", "NOTICE"]
+            .iter()
+            .any(|p| n.starts_with(p))
+    })
+}
+
+/// `.gd`, lower-cased, or the whole name for a file without an extension (`Makefile`).
+fn extension(path: &Path) -> String {
+    match path.extension() {
+        Some(e) => format!(".{}", e.to_string_lossy().to_lowercase()),
+        None => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     }
 }
 

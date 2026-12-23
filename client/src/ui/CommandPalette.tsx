@@ -10,6 +10,7 @@ export function CommandPalette({ session }: { session: Session }) {
   const [hpos, setHpos] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const query = useCs((s) => s.query);
+  const asked = useCs((s) => s.asked);
   const errors = useCs((s) => s.errors);
   const lastError = errors.length ? errors[errors.length - 1] : null;
   const showError = lastError && Date.now() - lastError.ts < 6000 ? lastError : null;
@@ -78,7 +79,7 @@ export function CommandPalette({ session }: { session: Session }) {
           {query && (
             <>
               <div className="cs-results-head">
-                <span className="cs-mono cs-dim">{query.command}</span>
+                <span className="cs-mono cs-dim">{asked}</span>
                 <button className="cs-x" aria-label="Dismiss" onClick={() => dispatch({ type: 'clear_query' })}>
                   ×
                 </button>

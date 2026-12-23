@@ -30,6 +30,7 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-hud-title { font-weight: 700; letter-spacing: 0.02em; margin-bottom: 6px; display: flex; align-items: baseline; gap: 6px; }
 .cs-home { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--accent); text-decoration: none; border: 1px solid var(--panel-border); border-radius: 6px; padding: 1px 6px; }
 .cs-home:hover { border-color: var(--accent); }
+.cs-fault { max-width: 260px; margin-bottom: 6px; font-size: 12.5px; }
 .cs-hud dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
 .cs-hud dt { color: var(--dim); }
 .cs-hud dd { margin: 0; font-family: var(--mono); font-size: 12.5px; }
@@ -38,8 +39,17 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-led.connecting { background: var(--accent); }
 .cs-led.closed, .cs-led.error { background: var(--warn); }
 
-.cs-inspector { top: 14px; right: 14px; width: 340px; }
+/* Ends above the legend, which grows up to 52vh from 120px off the bottom. */
+.cs-inspector { top: 14px; right: 14px; width: 340px; max-height: calc(48vh - 144px); min-height: 120px; overflow: auto; }
 .cs-insp-label { font-weight: 700; font-size: 16px; word-break: break-all; }
+
+.cs-insp-path { display: flex; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
+.cs-insp-path .cs-link { flex: none; }
+.cs-links { list-style: none; margin: 0; padding: 0; }
+.cs-links button { width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: left; padding: 1px 6px; background: transparent; border-color: transparent; font-size: 13px; }
+.cs-links button:hover { border-color: var(--panel-border); }
+.cs-links .cs-dim { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; direction: rtl; }
+.cs-unmapped { margin-top: 6px; overflow-wrap: anywhere; }
 
 .cs-legend { right: 14px; bottom: 120px; width: 300px; max-height: 52vh; overflow: auto; }
 
@@ -61,9 +71,13 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-wrap { flex-wrap: wrap; }
 .cs-check { display: flex; gap: 6px; align-items: center; margin-top: 6px; color: var(--dim); }
 .cs-link { background: none; border: none; color: var(--accent); padding: 0; font-size: 12px; text-transform: none; letter-spacing: 0; }
-.cs-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-.cs-swatch { display: flex; align-items: center; gap: 5px; padding: 2px 5px; font-family: var(--mono); font-size: 12px; }
-.cs-swatch span { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.cs-swatches { display: flex; flex-direction: column; gap: 3px; }
+.cs-swatch { display: flex; align-items: center; gap: 6px; padding: 2px 6px; font-size: 12px; text-align: left; }
+.cs-swatch-colour { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+/* Right to left cuts the start of a long path: its end is what tells two directories apart. */
+.cs-swatch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+.cs-swatch-id { flex: none; min-width: 34px; text-align: right; font-family: var(--mono); }
+.cs-isolated { margin-bottom: 4px; overflow-wrap: anywhere; }
 
 .cs-palette { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); width: min(640px, 46vw); }
 .cs-input { width: 100%; font: 15px var(--mono); color: var(--fg); background: var(--panel); border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 14px; outline: none; }

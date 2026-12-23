@@ -2,7 +2,7 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET /api/health` | engine, repo, revision, counts, settled, version |
+//! | `GET /api/health` | engine, repo, revision, counts, file coverage, settled, version |
 //! | `GET /api/graph/snapshot?tier=l0\|l1\|l2&focus_files=1,2` | projected `GraphSnapshot` |
 //! | `GET /api/graph/node/{id}` | node, position, heat, neighbours |
 //! | `GET /api/graph/search?q=&limit=` | ranked matches |
@@ -65,6 +65,7 @@ async fn health(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> HttpRespon
         "nodes": p.snapshot.nodes.len(),
         "edges": p.snapshot.edges.len(),
         "tiers": p.snapshot.tier_counts(),
+        "coverage": repo.coverage,
         "settled": l.settled,
         "layout_steps": l.steps,
         "energy": l.energy,
@@ -167,25 +168,40 @@ async fn node(
         .copied()
         .unwrap_or(0.0);
     let r2 = repo.clone();
-    let neighbours = web::block(move || {
-        let ing = r2.ingest.read();
-        let mut v: Vec<_> = ing
-            .neighbors(id, None, false, true)
-            .into_iter()
-            .map(|(m, rel)| json!({"id": m, "relation": rel.as_str(), "direction": "out"}))
-            .collect();
-        v.extend(
-            ing.neighbors(id, None, true, false)
-                .into_iter()
-                .map(|(m, rel)| json!({"id": m, "relation": rel.as_str(), "direction": "in"})),
-        );
-        v.truncate(200);
-        v
-    })
-    .await
-    .unwrap_or_default();
-    HttpResponse::Ok()
-        .json(json!({ "node": n, "position": pos, "heat": heat, "neighbours": neighbours }))
+    let (neighbours, total) = web::block(move || neighbours_of(&r2.ingest.read(), id))
+        .await
+        .unwrap_or_default();
+    HttpResponse::Ok().json(json!({
+        "node": n,
+        "position": pos,
+        "heat": heat,
+        "neighbours": neighbours,
+        "neighbours_total": total,
+    }))
+}
+
+/// Most neighbours `/api/graph/node/{id}` lists.
+pub const MAX_NEIGHBOURS: usize = 200;
+
+/// The links of `id` as `{id, relation, direction}` (`in`: from that node to this one),
+/// and how many there are in all. Past [`MAX_NEIGHBOURS`], containment is cut first: a
+/// file's many symbols must not push out who imports or calls it.
+fn neighbours_of(ing: &codescape_ingest::Ingestor, id: u32) -> (Vec<serde_json::Value>, usize) {
+    let out = ing.neighbors(id, None, false, true);
+    let inc = ing.neighbors(id, None, true, false);
+    let mut v: Vec<_> = out
+        .into_iter()
+        .map(|(m, rel)| (m, rel, "out"))
+        .chain(inc.into_iter().map(|(m, rel)| (m, rel, "in")))
+        .collect();
+    let total = v.len();
+    v.sort_by_key(|(_, rel, _)| rel.is_structural());
+    v.truncate(MAX_NEIGHBOURS);
+    let list = v
+        .into_iter()
+        .map(|(m, rel, dir)| json!({"id": m, "relation": rel.as_str(), "direction": dir}))
+        .collect();
+    (list, total)
 }
 
 /// `?q=&limit=`.
@@ -717,6 +733,40 @@ mod tests {
             Some("urn:ngm:class:bm25#L3 urn:ngm:class:embedding#L3")
         );
         assert_eq!(table.refs_for(1), None);
+    }
+
+    /// `in` means "from that node to this one", which is what the inspector lists as callers.
+    #[test]
+    fn neighbours_carry_direction_and_keep_calls_before_containment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let many: String = (0..300).map(|i| format!("fn filler{i}() {{}}\n")).collect();
+        std::fs::write(
+            root.join("src/a.rs"),
+            format!(
+                "fn caller() {{ target() }}\nfn target() {{ callee() }}\nfn callee() {{}}\n{many}"
+            ),
+        )
+        .unwrap();
+        let (ing, _) = codescape_ingest::Ingestor::open(
+            codescape_ingest::IngestConfig::new("t", &root, dir.path().join("out")),
+            codescape_model::IdInterner::new(1),
+        )
+        .unwrap();
+        let id = |label: &str| {
+            let s = ing.snapshot();
+            s.nodes.iter().find(|n| &*n.label == label).unwrap().id
+        };
+        let (list, total) = neighbours_of(&ing, id("target"));
+        assert_eq!(total, list.len());
+        for (label, direction) in [("caller", "in"), ("callee", "out")] {
+            let want = json!({"id": id(label), "relation": "calls", "direction": direction});
+            assert!(list.contains(&want), "{label}: {list:?}");
+        }
+        let (list, total) = neighbours_of(&ing, id("a.rs"));
+        assert_eq!(list.len(), MAX_NEIGHBOURS);
+        assert!(total > MAX_NEIGHBOURS);
     }
 
     #[test]

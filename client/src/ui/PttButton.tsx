@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { voiceAvailable, VoiceClient } from '../audio/voice';
 import type { Session } from '../session';
 import { parseServerEvent } from '../protocol';
-import { dispatch, useCs } from '../store';
+import { useCs } from '../store';
 
 export function PttButton({ session }: { session: Session }) {
   const avail = useMemo(() => voiceAvailable(), []);
@@ -21,10 +21,11 @@ export function PttButton({ session }: { session: Session }) {
     if (!client.current) {
       client.current = new VoiceClient(session.socketUrl('voice'));
       client.current.onLevel = setLevel;
-      // floor / query / error frames share the ServerEvent shapes: feed them to the store.
+      // floor / caption / query / error frames share the ServerEvent shapes; the session
+      // applies them exactly as it does the events socket's.
       client.current.onMessage = (m) => {
         const ev = parseServerEvent(JSON.stringify(m));
-        if (ev) dispatch({ type: 'server', event: ev, nowMs: Date.now() });
+        if (ev) session.onVoiceEvent(ev);
       };
     }
     setTalking(true);

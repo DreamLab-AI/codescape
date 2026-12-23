@@ -64,21 +64,21 @@ The client shows one tier at a time: leave it on `auto` or pin L0, L1 or L2 from
 ![L2: every function, type and constant as a point, clustered and coloured by community](docs/screenshots/03-l2-symbols.png)
 
 ### Filters and communities
-Language buttons, `hide tests` and the community chips work on the live scene. Below, Rust only with tests hidden removes the TypeScript client entirely, and community 72 isolates to one cluster of WebSocket and frame-dispatch code.
+Language buttons, `hide tests` and the community list work on the live scene. Communities are named after the directory or files they are made of (these screenshots predate that, and the hulls at L0, which are no longer drawn). Below, Rust only with tests hidden removes the TypeScript client entirely, and community 72 isolates to one cluster of WebSocket and frame-dispatch code.
 
 | Rust only, tests hidden | Community 72 isolated |
 |---|---|
 | ![Language and test filters applied at L2](docs/screenshots/04-filter-rust-no-tests.png) | ![One Leiden community isolated](docs/screenshots/06-community-isolate.png) |
 
 ### Typed commands
-The command box takes the same grammar as push-to-talk ([Voice and typed commands](#voice-and-typed-commands)). Names are resolved fuzzily and the ranked candidates are shown, so a near miss is visible rather than silently wrong.
+The command box takes the same grammar as push-to-talk ([Voice and typed commands](#voice-and-typed-commands)). Names are resolved fuzzily and the ranked candidates are shown, so a near miss is visible rather than silently wrong; without an exact match, `callers`, `callees` and `affected` ask which one you meant.
 
 | `focus on whelk` | `callers of apply_delta` |
 |---|---|
 | ![focus resolves to whelk_blocker with ranked alternatives](docs/screenshots/05-command-focus.png) | ![callers query resolves to apply_decision and draws the call edges](docs/screenshots/07-command-callers.png) |
 
 ### Blast radius and the timeline
-`what is affected by whelk_blocker` highlights the 22 nodes within three hops. The inspector (top right) shows the symbol, its file and line span and its community, and `rewind 5 minutes` drives the timeline bar and summarises the window.
+`what is affected by whelk_blocker` highlights the 22 nodes within three hops. The inspector (top right) shows the symbol, its file and line span, its community, and its callers, callees and imports to click through, and `rewind 5 minutes` drives the timeline bar and summarises the window.
 
 ![Blast radius of whelk_blocker at L2 with the node inspector and the rewound timeline](docs/screenshots/08-blast-radius-timeline.png)
 

@@ -120,7 +120,7 @@ flowchart LR
 - **Presence shim gaps** (P4): `/ws/presence` speaks the XR handshake but carries no avatars between clients; the XR agent hover label is empty.
 - **XR writes** (P4): `/wss` ignores `nodePin`, `nodeUnpin` and `nodeDrag`, and there is no physics write, so the XR client greys those controls (VisionClaw ADR-2143 A6). Whether Codescape should honour drag and pin is undecided.
 - **XR actor labels**: XR actors show the 64-character pubkey; they should carry a short display label, as the desktop halo label does.
-- **Initial camera framing**: at L0 the auto tier's first framing can land inside a community hull.
+- **Initial camera framing**: the camera is placed once, from the graph's extent on the first drawn frame, so a graph whose layout is still spreading can end up closer than intended or cut off. `overview` reframes it. (Hulls no longer add to this at L0.)
 - **P6 Publish and dispatch**: TLS and NIP-98 on every route, pubkey allowlist, published `:4100`, the kind-31402 relay to `/v1/voice-intent`. Until then auth is open and `:4100` stays on loopback (dev nginx waiver aside).
 - **Audit gaps** (ADR-2143 A2.5): bearer scheme match is case-sensitive beyond `Bearer`/`bearer`; the rate limiter is one shared bucket with no constructor validation.
 - **Import couplings**: closed at import (ADR-0001). `visionclaw-wire` 0.1.0 comes from crates.io, the PTX from `CODESCAPE_PTX_DIR`, the I1 negative control is an in-repo fixture, the client's wire cross-check is a committed byte fixture, and I1a, I10 and I11 are tested.

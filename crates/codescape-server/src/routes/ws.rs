@@ -421,7 +421,7 @@ async fn position_loop(
             },
             e = events.recv(), if is_xr => match e {
                 Ok(ev) => {
-                    if matches!(ev.as_ref(), ServerEvent::Delta(_)) {
+                    if matches!(ev.as_ref(), ServerEvent::Delta(d) if !d.is_empty()) {
                         topology_dirty = true;
                     }
                 }
@@ -480,6 +480,13 @@ fn hello(st: &AppState, repo: &RepoEngine) -> ServerEvent {
         repos: st.repos.iter().map(|r| r.label.clone()).collect(),
         version: VERSION.to_string(),
     }
+}
+
+/// What to tell a client about its lag this second: every non-zero value, because the
+/// client lets an unrepeated report expire, and one zero when it has caught up.
+fn lag_report(last: &mut u32, now: u32) -> Option<u32> {
+    let before = std::mem::replace(last, now);
+    (now > 0 || before > 0).then_some(now)
 }
 
 async fn send_event(session: &mut Session, ev: &ServerEvent) -> bool {
@@ -651,6 +658,9 @@ async fn events_loop(
                 Ok(ev) => { if !send_event(&mut session, &ev).await { break } }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     if !send_event(&mut session, &ServerEvent::Lag { behind: n.min(u64::from(u32::MAX)) as u32 }).await { break }
+                    // A dropped event may have been a delta. The current revision lets the
+                    // client tell now, rather than at the next change.
+                    if !send_event(&mut session, &hello(&st, &repo)).await { break }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -664,13 +674,39 @@ async fn events_loop(
             }
             _ = lag_tick.tick() => {
                 let lag = view.lag.load(std::sync::atomic::Ordering::Relaxed);
-                if lag != last_lag {
-                    last_lag = lag;
-                    if lag > 0 && !send_event(&mut session, &ServerEvent::Lag { behind: lag }).await { break }
+                if let Some(behind) = lag_report(&mut last_lag, lag) {
+                    if !send_event(&mut session, &ServerEvent::Lag { behind }).await { break }
                 }
             }
         }
     }
     // The floor belongs to the voice connection; closing this socket releases nothing.
     let _ = session.close(None).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lag_is_repeated_while_it_lasts_and_cleared_once() {
+        let mut last = 0;
+        let sent: Vec<_> = [0, 7, 7, 3, 0, 0, 2, 0]
+            .into_iter()
+            .map(|now| lag_report(&mut last, now))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                None,
+                Some(7),
+                Some(7),
+                Some(3),
+                Some(0),
+                None,
+                Some(2),
+                Some(0)
+            ]
+        );
+    }
 }

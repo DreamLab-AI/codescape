@@ -1,5 +1,4 @@
-/** Top-left stats and the selection inspector. */
-import { kindName } from '../protocol';
+/** Top-left stats. */
 import type { Session } from '../session';
 import { useCs } from '../store';
 
@@ -14,6 +13,7 @@ export function Hud({ session }: { session: Session }) {
   const hud = useCs((s) => s.hud);
   const model = useCs((s) => s.model);
   const hello = useCs((s) => s.hello);
+  const fault = useCs((s) => s.fault);
   const floor = useFloor();
   const actors = useCs((s) => s.actors);
   const tier = useCs((s) => s.currentTier);
@@ -26,7 +26,7 @@ export function Hud({ session }: { session: Session }) {
   return (
     <div className="cs-panel cs-hud" aria-label="Status">
       <div className="cs-hud-title">
-        Codescape <span className="cs-dim">{hello?.repo ?? model?.snapshot.repo ?? ''}</span>
+        Codescape <span className="cs-dim">{model?.snapshot.repo ?? hello?.repo ?? ''}</span>
         {session.endpoints.pagePrefix && (
           // Served through the shared VisionClaw port: the one intentional root-absolute link.
           <a className="cs-home" href="/" title="Back to VisionClaw">
@@ -34,13 +34,18 @@ export function Hud({ session }: { session: Session }) {
           </a>
         )}
       </div>
+      {fault && (
+        <div className="cs-warn cs-fault" role="alert">
+          {fault}
+        </div>
+      )}
       <dl>
         <dt>nodes</dt>
         <dd>{nodes.toLocaleString()}</dd>
         <dt>edges</dt>
         <dd>{edges.toLocaleString()}</dd>
         <dt>revision</dt>
-        <dd>{hello?.revision ?? model?.snapshot.revision ?? '–'}</dd>
+        <dd>{model?.snapshot.revision ?? hello?.revision ?? '–'}</dd>
         <dt>engine</dt>
         <dd>
           {hello?.engine ?? '–'}
@@ -73,36 +78,6 @@ export function Hud({ session }: { session: Session }) {
         </div>
       )}
       {hud.unknownRecords > 0 && <div className="cs-warn">{hud.unknownRecords} unknown ids in last frame — resyncing</div>}
-    </div>
-  );
-}
-
-export function Inspector() {
-  const model = useCs((s) => s.model);
-  const sel = useCs((s) => s.selection);
-  const follow = useCs((s) => s.follow);
-  const actors = useCs((s) => s.actors);
-  if (!model || sel === null) return null;
-  const i = model.index.get(sel);
-  if (i === undefined) return null;
-  const n = model.snapshot.nodes[i];
-  const degree = model.adjStart[i + 1] - model.adjStart[i];
-  return (
-    <div className="cs-panel cs-inspector" aria-label="Selection">
-      <div className="cs-insp-label">{n.label}</div>
-      <div className="cs-dim">
-        {kindName(n.kind)} · {n.lang.replace('_', '')} · {n.tier.toUpperCase()}
-      </div>
-      {n.path && (
-        <div className="cs-mono">
-          {n.path}
-          {n.span ? `:${n.span.start_line}-${n.span.end_line}` : ''}
-        </div>
-      )}
-      <div className="cs-dim">
-        community {n.community} · {degree} links · importance {n.importance.toFixed(2)}
-      </div>
-      {follow !== null && <div className="cs-accent">following {actors[follow]?.label ?? follow}</div>}
     </div>
   );
 }

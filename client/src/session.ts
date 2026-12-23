@@ -3,14 +3,14 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { HELP_TEXT, parseLocalCommand, type LocalCommand } from './commands';
+import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
 import { resolveEndpoints, backoffDelay, isDemo, newSessionKey, withQuery, type Endpoints } from './net/config';
 import { EventsSocket } from './net/EventsSocket';
 import { FramePipeline, type Applied } from './net/FramePipeline';
 import { PositionsSocket } from './net/PositionsSocket';
-import type { ClientEvent, ServerEvent, Tier } from './protocol';
+import type { ClientEvent, QueryResult, ServerEvent, Tier } from './protocol';
 import { createStore, initialState, installStore, type Store } from './store';
 
 export interface LiveStats {
@@ -20,6 +20,11 @@ export interface LiveStats {
   unknown: number;
   lastFrameAt: number;
 }
+
+/** Deltas held while a snapshot loads; past this the oldest go, and the gap they leave reloads again. */
+const PENDING_CAP = 256;
+/** A server lag report counts this long: the server repeats it every second while it lasts. */
+export const LAG_TTL_MS = 3000;
 
 export class Session {
   readonly store: Store;
@@ -36,8 +41,23 @@ export class Session {
   private timers: ReturnType<typeof setInterval>[] = [];
   private unsub: (() => void) | null = null;
   private snapshotAttempts = 0;
+  /** A snapshot request (or its retry) is outstanding; there is never more than one. */
+  private loading = false;
+  private loadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by stop(), so a request from before it is ignored when it lands. */
+  private run = 0;
+  /** The server restarted while a snapshot was in flight: what lands is the old graph. */
+  private staleLoad = false;
+  /** The events socket closed, or never opened, since the last `hello`. */
+  private feedLost = false;
+  /** Deltas that arrived while no snapshot could take them. */
+  private pending: Extract<ServerEvent, { type: 'delta' }>[] = [];
   private lastResync = 0;
   private lastView = '';
+  /** Commands sent on the events socket and not yet answered, oldest first. */
+  private unanswered: { text: string; view: boolean }[] = [];
+  /** The last utterance heard on the voice socket. */
+  private heard = '';
   readonly name: string;
   /** Links this page's sockets server-side (`?session=`). */
   readonly sessionKey = newSessionKey();
@@ -48,10 +68,10 @@ export class Session {
     this.demo = isDemo(loc.search);
     this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label }));
     installStore(this.store);
-    this.api = new Api(this.endpoints.http);
     const params = new URLSearchParams(loc.search);
     this.name = params.get('name') ?? 'desktop';
     this.repo = params.get('repo');
+    this.api = new Api(this.endpoints.http, this.repo);
     this.pipeline = new FramePipeline(
       (r) => this.onApplied(r),
       (reason, b) => this.store.dispatch({ type: 'error', message: `frame rejected (${reason}, 0x${b.toString(16)})`, nowMs: Date.now() }),
@@ -91,6 +111,13 @@ export class Session {
     this.events?.stop();
     this.feed?.stop();
     this.timers = [];
+    if (this.loadTimer) clearTimeout(this.loadTimer);
+    this.loadTimer = null;
+    this.run++;
+    this.loading = false;
+    this.staleLoad = false;
+    this.feedLost = false;
+    this.pending = [];
     this.lastView = '';
     this.positions = null;
     this.events = null;
@@ -139,10 +166,13 @@ export class Session {
     const evUrl = this.socketUrl('events');
     this.events = new EventsSocket(
       evUrl,
-      (status, attempts, detail) => this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } }),
+      (status, attempts, detail) => {
+        if (status === 'closed') this.feedLost = true;
+        this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } });
+      },
       () => this.onEventsOpen(),
     );
-    this.events.onAny((e) => this.onServerEvent(e));
+    this.events.onAny((e) => this.onEventsEvent(e));
     this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status: 'idle', url: this.endpoints.positions, detail: 'waiting for snapshot' } });
     this.loadSnapshot();
     this.events.start();
@@ -151,6 +181,7 @@ export class Session {
   /** Every (re)connect of /ws/events re-identifies and restates this client's View and Focus. */
   private onEventsOpen(): ClientEvent[] {
     const s = this.store.getState();
+    this.unanswered = []; // answers to the old connection's commands will not come
     const view = this.currentView();
     this.lastView = `${view.tier}:${view.focus_files.join(',')}`;
     return [{ type: 'hello', name: this.name, kind: 'human' }, view, { type: 'focus', node_id: s.selection ?? 0 }];
@@ -171,29 +202,168 @@ export class Session {
     this.positions.start();
   }
 
+  /** Fetch the graph afresh, unless a request is already on its way. */
   private loadSnapshot(): void {
+    if (this.loading) return;
+    this.loading = true;
+    this.fetchSnapshot();
+  }
+
+  private fetchSnapshot(): void {
+    const run = this.run;
     this.api
       .snapshot('l2')
       .then((snap) => {
+        if (run !== this.run) return;
         this.snapshotAttempts = 0;
+        if (this.staleLoad) {
+          this.staleLoad = false;
+          this.fetchSnapshot();
+          return;
+        }
+        this.loading = false;
         // The store subscription adopts the model into the pipeline synchronously.
         this.store.dispatch({ type: 'snapshot', snapshot: snap });
-        if (!this.demo) this.startPositions();
+        const held = this.pending;
+        this.pending = [];
+        held.forEach((d) => this.onDelta(d));
+        if (!this.checkRepo()) this.startPositions();
+        this.loadCoverage(run);
       })
       .catch((err: unknown) => {
+        if (run !== this.run) return;
         this.store.dispatch({ type: 'snapshot_error', message: String(err instanceof Error ? err.message : err) });
-        setTimeout(() => this.loadSnapshot(), backoffDelay(this.snapshotAttempts++));
+        this.loadTimer = setTimeout(() => this.fetchSnapshot(), backoffDelay(this.snapshotAttempts++));
       });
   }
 
-  private onServerEvent(e: ServerEvent): void {
-    const prevEpoch = this.store.getState().hello?.epoch;
+  /** What the graph leaves out. Only a note in the legend, so a failure costs just that. */
+  private loadCoverage(run: number): void {
+    this.api
+      .health()
+      .then((h) => {
+        if (run === this.run) this.store.dispatch({ type: 'coverage', coverage: h.coverage ?? null });
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * Apply a delta only to the revision it was made for (as `GraphDelta::apply`
+   * does). One the graph already includes is ignored; a gap means an earlier one
+   * was lost, so the whole graph is reloaded and later deltas wait for it.
+   */
+  private onDelta(e: Extract<ServerEvent, { type: 'delta' }>): void {
+    const s = this.store.getState();
+    if (s.fault) return;
+    const held = s.model?.snapshot.revision;
+    if (this.loading || held === undefined) {
+      this.pending.push(e);
+      if (this.pending.length > PENDING_CAP) this.pending.shift();
+      return;
+    }
+    if (e.to_revision <= held) return;
+    if (e.from_revision === held) {
+      this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+      return;
+    }
+    this.pending.push(e);
+    this.loadSnapshot();
+  }
+
+  /** `hello` opens every connection, and follows a report that events were dropped. */
+  private onHello(e: Extract<ServerEvent, { type: 'hello' }>): void {
+    const { hello: prev } = this.store.getState();
     this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
-    // A new interner epoch invalidates every id: refetch the snapshot.
-    if (e.type === 'hello' && prevEpoch !== undefined && prevEpoch !== e.epoch && !this.demo) this.loadSnapshot();
+    const had = this.positions !== null;
+    if (this.checkRepo() || this.demo) return;
+    // A restarted server counts revisions from 1 again and usually keeps its epoch, so
+    // equal numbers after a lost connection do not mean an equal graph: always reload then.
+    const restarted = this.feedLost || (prev !== null && (prev.epoch !== e.epoch || e.revision < prev.revision));
+    this.feedLost = false;
+    if (restarted) this.pending = [];
+    if (this.loading) {
+      this.staleLoad ||= restarted;
+      return;
+    }
+    const held = this.store.getState().model?.snapshot;
+    if (!held) return;
+    if (restarted || held.epoch !== e.epoch || e.revision > held.revision) this.loadSnapshot();
+    else if (!had) this.startPositions();
+  }
+
+  /**
+   * Compare the loaded graph's repository with the one the sockets serve. Ids
+   * are interned per repository, so on a mismatch nothing live may be applied:
+   * positions stop, deltas are dropped, and the page says so. Returns true on a
+   * mismatch.
+   */
+  private checkRepo(): boolean {
+    const s = this.store.getState();
+    const loaded = s.model?.snapshot.repo;
+    const live = s.hello?.repo;
+    const wrong = loaded !== undefined && live !== undefined && loaded !== live;
+    const fault = wrong ? `This page loaded the “${loaded}” graph but the live feed is for “${live}”. Live updates are off; reload the page.` : null;
+    if (fault !== s.fault) this.store.dispatch({ type: 'fault', message: fault });
+    if (wrong) {
+      this.positions?.stop();
+      this.positions = null;
+    }
+    return wrong;
+  }
+
+  /** Events socket: the server answers one command at a time, in order, and refuses extra ones at once. */
+  private onEventsEvent(e: ServerEvent): void {
+    let asked: string | undefined;
+    if (e.type === 'query') asked = this.unanswered.shift()?.text;
+    else if (e.type === 'error') {
+      if (e.message.startsWith('busy')) this.unanswered.pop();
+      else this.unanswered.shift();
+    }
+    this.onServerEvent(e, asked);
+  }
+
+  /** Voice socket: the final caption precedes the answer to it. */
+  onVoiceEvent(e: ServerEvent): void {
+    if (e.type === 'caption' && !e.partial) this.heard = e.text;
+    this.onServerEvent(e, e.type === 'query' ? this.heard : undefined);
+  }
+
+  private onServerEvent(e: ServerEvent, asked?: string): void {
+    if (e.type === 'query') {
+      this.onAnswer(e, asked);
+      return;
+    }
+    if (e.type === 'delta') this.onDelta(e);
+    else if (e.type === 'hello') this.onHello(e);
+    else this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+  }
+
+  /**
+   * An answer from either socket or REST. This is the only place a server command
+   * changes the view, so typed, spoken and model-parsed commands act alike and once.
+   */
+  private onAnswer(e: Extract<ServerEvent, { type: 'query' }>, asked?: string): void {
+    const view = viewCommandOf(e.command);
+    const before = this.store.getState();
+    if (view?.kind !== 'back') {
+      this.store.dispatch({ type: 'server', event: e, nowMs: Date.now(), asked });
+      if (view) this.applyLocal(view);
+      return;
+    }
+    // This page's history also has clicks and followed actors the server's does not:
+    // go back in ours, and say where that led.
+    const prev = e.node_ids[0];
+    if (!before.history.length && prev !== undefined && prev !== before.selection && before.model?.index.has(prev)) {
+      this.store.dispatch({ type: 'select', id: prev, fly: true });
+    } else if (before.history.length) this.applyLocal(view);
+    const { selection, model } = this.store.getState();
+    const i = selection !== before.selection && selection !== null ? model?.index.get(selection) : undefined;
+    const answer = i === undefined ? 'Nothing to go back to.' : `Back to ${model!.snapshot.nodes[i].label}.`;
+    this.store.dispatch({ type: 'server', event: { ...e, answer }, nowMs: Date.now(), asked });
   }
 
   private onApplied(r: Applied): void {
+    if (this.store.getState().fault) return; // a frame still in the worker when the feed was refused
     this.live.framesApplied++;
     this.live.lastSeq = r.seq;
     this.live.unknown = r.unknown;
@@ -207,14 +377,15 @@ export class Session {
   }
 
   private publishHud(): void {
-    const received = this.positions ? this.positions.framesReceived : this.live.framesReceived;
+    const report = this.store.getState().serverLag;
+    const serverLag = report && Date.now() - report.atMs <= LAG_TTL_MS ? report.behind : 0;
     this.store.dispatch({
       type: 'hud',
       patch: {
         framesApplied: this.live.framesApplied,
         lastSeq: this.live.lastSeq,
         unknownRecords: this.live.unknown,
-        lag: Math.max(this.pipeline.inFlight, received - this.live.framesApplied, this.store.getState().hud.lag > 0 ? this.store.getState().hud.lag : 0),
+        lag: Math.max(this.pipeline.inFlight, serverLag),
       },
     });
   }
@@ -250,29 +421,44 @@ export class Session {
     this.send(v);
   }
 
-  /** Run a typed command: view commands apply locally; everything is forwarded. */
+  /**
+   * Run a typed command. With a server, it parses and its answer drives the view
+   * (`onAnswer`); without one, the local grammar does. Never both, or relative
+   * commands (zoom, rewind, back) would run twice. The server takes one command
+   * at a time, so a view command given while a question is still being answered
+   * acts here instead of being refused.
+   */
   command(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
     const local = parseLocalCommand(trimmed);
-    if (local) {
+    if (local && CLIENT_ONLY.has(local.kind)) {
       this.applyLocal(local);
-      if (local.kind === 'pick' || local.kind === 'help' || local.kind === 'clear') return;
-    }
-    if (this.demo) {
-      if (local) return;
-      const m = this.store.getState().model;
-      if (m) this.onServerEvent({ type: 'query', ...demoQuery(m, trimmed) });
       return;
     }
-    if (this.events && this.store.getState().events.status === 'open') {
-      this.send({ type: 'command', text: trimmed });
-    } else if (!local) {
-      this.api
-        .query(trimmed)
-        .then((q) => this.onServerEvent({ type: 'query', ...q }))
-        .catch((err: unknown) => this.store.dispatch({ type: 'error', message: `query failed: ${String(err)}`, nowMs: Date.now() }));
+    if (!this.demo && this.events && this.store.getState().events.status === 'open') {
+      if (local && this.unanswered.some((u) => !u.view)) {
+        this.applyLocal(local);
+        return;
+      }
+      this.unanswered.push({ text: trimmed, view: local !== null });
+      this.send({ type: 'command', text: local ? serverPhrase(local) : trimmed });
+      return;
     }
+    if (local) {
+      this.applyLocal(local);
+      return;
+    }
+    const answer = (q: QueryResult) => this.onServerEvent({ type: 'query', ...q }, trimmed);
+    if (this.demo) {
+      const m = this.store.getState().model;
+      if (m) answer(demoQuery(m, trimmed));
+      return;
+    }
+    this.api
+      .query(trimmed)
+      .then(answer)
+      .catch((err: unknown) => this.store.dispatch({ type: 'error', message: `query failed: ${String(err)}`, nowMs: Date.now() }));
   }
 
   applyLocal(c: LocalCommand): void {
@@ -299,7 +485,7 @@ export class Session {
         d({ type: 'filter', patch: { hideTests: true } });
         return;
       case 'show_only':
-        d({ type: 'filter', patch: c.lang ? { langs: [c.lang], community: null } : { community: c.community, langs: [] } });
+        d({ type: 'filter', patch: { langs: c.lang ? [c.lang] : [], community: c.community } });
         return;
       case 'isolate': {
         let comm = c.community;

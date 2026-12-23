@@ -4,7 +4,8 @@ import { Session } from './session';
 import { useCs } from './store';
 import { Captions } from './ui/Captions';
 import { CommandPalette } from './ui/CommandPalette';
-import { Hud, Inspector } from './ui/Hud';
+import { Hud } from './ui/Hud';
+import { Inspector } from './ui/Inspector';
 import { Legend } from './ui/Legend';
 import { Repos } from './ui/Repos';
 import { PttButton } from './ui/PttButton';
@@ -53,7 +54,7 @@ function Shell({ session }: { session: Session }) {
       {model && (
         <>
           <Hud session={session} />
-          <Inspector />
+          <Inspector session={session} />
           <Legend />
           <Repos />
           <CommandPalette session={session} />

@@ -51,7 +51,7 @@ mod watch;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -106,13 +106,29 @@ impl IngestConfig {
     }
 }
 
+/// How much of a repository the graph covers, so a missing language is not taken
+/// for missing code.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Files in the code graph.
+    pub indexed: usize,
+    /// Files left out because the engine has no extractor for them. Ignored files,
+    /// images, recordings and (unless docs are included) prose are not counted.
+    pub unsupported: usize,
+    /// `unsupported` by lower-cased extension with its dot, or by name for files without one.
+    pub by_extension: BTreeMap<String, usize>,
+}
+
 /// What [`Ingestor::open`] did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IngestReport {
     /// Files in the code graph (after ignore rules, excludes and the docs filter).
     pub files: usize,
-    /// Inputs graphicle had no extractor for.
+    /// Inputs graphicle accepted but had no extractor for (see `coverage` for files
+    /// that never became inputs).
     pub unsupported: usize,
+    /// Files covered and left out.
+    pub coverage: Coverage,
     /// Nodes in the snapshot, directory aggregates included.
     pub nodes: usize,
     /// Edges in the snapshot, synthetic containment edges included.
@@ -329,9 +345,15 @@ impl Ingestor {
         me.view = view::View::build(&snapshot);
         me.snapshot = snapshot;
 
+        let by_extension = me.filter.unmapped();
         let report = IngestReport {
             files: rels.len(),
             unsupported,
+            coverage: Coverage {
+                indexed: rels.len(),
+                unsupported: by_extension.values().sum(),
+                by_extension,
+            },
             nodes: me.snapshot.nodes.len(),
             edges: me.snapshot.edges.len(),
             communities: me.community_count(),
