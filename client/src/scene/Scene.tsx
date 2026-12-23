@@ -1,6 +1,6 @@
 /** The R3F canvas: frame driver (derived state first), then every layer. Drawn on demand (redraw.ts). */
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { Session } from '../session';
 import { dispatch, useCs } from '../store';
@@ -19,10 +19,12 @@ import { FrameRate, heatChanged, sceneChanged } from './redraw';
 /** On the map, live frames only carry heat: look for a visible change this often. */
 const HEAT_MS = 700;
 
-function FrameDriver() {
+export function FrameDriver() {
   const { session, frame } = useScene();
   const { camera, size, invalidate } = useThree();
   const rate = useMemo(() => new FrameRate(), []);
+  /** What the last frame was built from. */
+  const built = useRef<{ model: FrameState['model']; map: FrameState['map'] }>({ model: null, map: null });
 
   useEffect(() => {
     let shown = session.store.getState();
@@ -59,7 +61,11 @@ function FrameDriver() {
     frame.update(session.store.getState(), session.pipeline.buffers, camera as THREE.PerspectiveCamera, size.height, Math.min(dt, 0.05), target);
     session.sceneRadius = frame.sceneRadius;
     rate.frame(performance.now());
-    if (frame.animating) invalidate();
+    // The camera runs before this, so it has not yet seen a new model or map.
+    // Without another frame a repository that never moves is never brought into view.
+    const unseen = built.current.model !== frame.model || built.current.map !== frame.map;
+    built.current = { model: frame.model, map: frame.map };
+    if (frame.animating || unseen) invalidate();
   }, -0.5);
   return null;
 }
