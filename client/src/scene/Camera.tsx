@@ -14,7 +14,7 @@ import { placeIndex } from '../map/estate';
 import type { EstateMap } from '../map/estateMap';
 import { dispatch, useCs } from '../store';
 import { useScene } from './context';
-import { selectTier } from './lod';
+import { selectTier, still } from './lod';
 import type { Box } from './labelSelect';
 import { fitBox, fitCircle, freeArea, panelRects } from './mapView';
 
@@ -37,7 +37,6 @@ const GRAPH_VIEW = new THREE.Vector3(0.35, 0.45, 1).normalize();
 const NAME_ROOM = 34;
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const still = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
 /** The box round the top-level discs. */
 export function mapBox(map: EstateMap): Box {

@@ -17,7 +17,7 @@ import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
 import { useScene } from './context';
 import { BG } from './Nodes';
-import { springFactor } from './lod';
+import { springFactor, still } from './lod';
 
 export function actorHue(id: number): number {
   return (id * 137) % 360;
@@ -73,7 +73,7 @@ function ActorHalo({ who, texture, colour, rank }: { who: Present; texture: THRE
     }
     const target = new THREE.Vector3(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]);
     if (!pos.current) pos.current = target.clone();
-    pos.current.lerp(target, springFactor(dt, 0.25));
+    pos.current.lerp(target, still() ? 1 : springFactor(dt, 0.25));
     if (pos.current.distanceTo(target) > frame.sceneRadius * 2e-4) state.invalidate();
     else pos.current.copy(target);
     sprite.current.visible = true;
