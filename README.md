@@ -279,6 +279,7 @@ Every flag has a `CODESCAPE_*` environment variable. The main ones:
 | `CODESCAPE_ASR_URL` | `ws://nemotron-asr:8000/api/asr-streaming` | Streaming speech recognition |
 | `CODESCAPE_TTS_URL` | `http://pocket-tts:8000` | Speech synthesis |
 | `CODESCAPE_LOOM_URL` | none | OpenAI-compatible `.../v1` base for the out-of-grammar fallback; unset disables it |
+| `CODESCAPE_PUBKEY_ALLOWLIST` | none | No effect: there is no sign-in, so whoever can reach the server can use it. Setting it logs a warning at start |
 | `CODESCAPE_SHARE_AGENT_TEXT` | `false` | Show agents' prompt and answer text to every viewer (default: tool names only) |
 
 `codescape-server --help` lists the rest (`FRAME_HZ`, `LOOM_MODEL`,

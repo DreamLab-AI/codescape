@@ -149,7 +149,7 @@ pub struct Config {
     #[arg(long, env = "CODESCAPE_VOICE_INTENT_URL")]
     pub voice_intent_url: Option<String>,
 
-    /// File of allowed NIP-98 pubkeys (P6).
+    /// File of allowed NIP-98 pubkeys (P6). No effect yet: there is no sign-in, and setting it only logs a warning.
     #[arg(long, env = "CODESCAPE_PUBKEY_ALLOWLIST")]
     pub pubkey_allowlist: Option<PathBuf>,
 

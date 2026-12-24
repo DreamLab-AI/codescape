@@ -1473,3 +1473,20 @@ async fn one_connection_asks_at_a_pace() {
     let v = c.next_of(&["query", "error"], |_| true).await;
     assert_eq!(v["type"], "query", "{v}");
 }
+
+/// Whoever sets the key list must not believe that it keeps anybody out.
+#[test]
+fn a_key_list_is_said_to_have_no_effect() {
+    let said = |s: &Server| {
+        let log = std::fs::read_to_string(s.dir.path().join("log")).unwrap();
+        log.matches("CODESCAPE_PUBKEY_ALLOWLIST is set and has no effect")
+            .count()
+    };
+    let s = start_in(
+        tempfile::tempdir().unwrap(),
+        false,
+        &["--pubkey-allowlist", "keys"],
+    );
+    assert_eq!(said(&s), 1);
+    assert_eq!(said(&s.restart(&[])), 0);
+}
