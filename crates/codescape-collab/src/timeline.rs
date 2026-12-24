@@ -270,4 +270,61 @@ mod tests {
         }
         assert_eq!(ts(&log), [17, 18, 19, 37, 38, 39]);
     }
+
+    /// Under its room the two parts answer as the one log did: the same entries in the
+    /// same order of time; with equal times agents and revisions now come first.
+    #[test]
+    fn two_parts_answer_as_one_log_did_over_random_runs() {
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for run in 0..400 {
+            let mut log = TimelineLog::new(1_000);
+            let mut old: Vec<TimelineEntry> = vec![];
+            for i in 0..next(200) {
+                let ts = next(20);
+                let entry = match next(3) {
+                    0 => Entry::Revision(i),
+                    k => Entry::Presence(PresenceEvent {
+                        actor: i as u32,
+                        actor_kind: if k == 1 { "human" } else { "agent" }.into(),
+                        ..ev(PresenceKind::Focus, &[i as u32 + 1], ts)
+                    }),
+                };
+                log.push(ts, entry.clone());
+                let at = old.partition_point(|e| e.ts_ms <= ts);
+                old.insert(at, TimelineEntry { ts_ms: ts, entry });
+            }
+            let (from, to) = (next(22), next(22));
+            let was: Vec<&TimelineEntry> = old
+                .iter()
+                .filter(|e| e.ts_ms >= from && e.ts_ms <= to)
+                .collect();
+            let is = log.window(from, to);
+            assert_eq!(is.len(), was.len(), "run {run}");
+            let person = |e: &TimelineEntry| matches!(&e.entry, Entry::Presence(p) if p.actor_kind == "human");
+            let mut expected = was.clone();
+            expected.sort_by_key(|e| (e.ts_ms, person(e)));
+            assert_eq!(is, expected, "run {run}");
+            assert_eq!(log.len(), old.len());
+            assert_eq!(
+                log.span(),
+                old.first().map(|a| (a.ts_ms, old.last().unwrap().ts_ms))
+            );
+            let t = next(22);
+            let revision = old
+                .iter()
+                .rev()
+                .filter(|e| e.ts_ms <= t)
+                .find_map(|e| match e.entry {
+                    Entry::Revision(r) => Some(r),
+                    Entry::Presence(_) => None,
+                });
+            assert_eq!(log.revision_at(t), revision, "run {run}");
+        }
+    }
 }

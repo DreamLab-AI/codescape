@@ -607,4 +607,90 @@ mod tests {
         }
         assert_eq!((log.agents.len(), log.dropped()), (MAX_AGENTS, 3));
     }
+
+    /// The counts that are kept equal those summed from what is kept, after any run of
+    /// events: cuts of one agent, drops of whole agents, returns, late and equal times.
+    #[test]
+    fn kept_counts_equal_summed_ones_over_random_runs() {
+        use PresenceKind::{Query, Update};
+        let mut cuts = 0;
+        let mut returns = 0;
+        let mut drops = 0;
+        for seed in 1..=6u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = move |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % n
+            };
+            let mut log = History::default();
+            let mut gone: std::collections::HashSet<u32> = Default::default();
+            // Few agents reach their own limit; many reach the limit of all.
+            let agents = if seed % 2 == 0 { 3 } else { 24 };
+            for step in 0..4_000u64 {
+                let actor = next(agents) as u32;
+                let spread = if next(4) == 0 { 2_000 } else { 8 };
+                let path = format!("f{}.rs", next(spread));
+                let (kind, action) = match next(10) {
+                    0 | 1 => (Update, "edit"),
+                    _ => (Query, "read"),
+                };
+                let late = next(5);
+                let ts = step / 3 + late * next(50);
+                let mut e = ev(actor, kind, action, &path, ts);
+                e.actor_label = format!("a{actor}");
+                let mut many = 1;
+                if next(3) == 0 {
+                    many += next(250);
+                }
+                for k in 1..many {
+                    let shift = next(7);
+                    e.paths.push(format!("g{}.rs", (k + shift) % 300));
+                    e.node_ids.push(k as u32);
+                }
+                if log.has_dropped(actor) {
+                    returns += 1;
+                }
+                log.record(&e);
+                gone.remove(&actor);
+                if step % 97 != 0 && step != 3_999 {
+                    continue;
+                }
+                let mut all = 0;
+                for a in log.everyone(u64::MAX / 2) {
+                    let past = &log.agents[&a.id];
+                    let mut summed: HashMap<&str, (u32, u32)> = HashMap::new();
+                    for t in &past.touches {
+                        let s = summed.entry(&t.path).or_default();
+                        s.0 += 1;
+                        s.1 += u32::from(t.changed);
+                    }
+                    let changed = summed.values().filter(|s| s.1 > 0).count();
+                    assert_eq!(
+                        (a.changed, a.read),
+                        (changed, summed.len() - changed),
+                        "seed {seed} step {step} actor {}",
+                        a.id
+                    );
+                    assert_eq!(past.files.len(), summed.len());
+                    for (p, s) in &summed {
+                        assert_eq!(past.files.get(*p), Some(s), "seed {seed} step {step} {p}");
+                    }
+                    assert!(past
+                        .touches
+                        .iter()
+                        .zip(past.touches.iter().skip(1))
+                        .all(|(a, b)| a.ts_ms <= b.ts_ms));
+                    assert!(!log.dropped.contains_key(&a.id), "kept and dropped at once");
+                    cuts += usize::from(past.cut);
+                    all += past.touches.len();
+                }
+                assert_eq!(all, log.touches, "seed {seed} step {step}");
+                drops += log.dropped();
+            }
+        }
+        println!("cuts {cuts}, drops {drops}, returns {returns}");
+        assert!(cuts > 0 && drops > 0 && returns > 0);
+    }
 }
