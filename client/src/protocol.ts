@@ -46,7 +46,6 @@ export type Lang =
   | 'other';
 
 export type Tier = 'l0' | 'l1' | 'l2';
-export const TIERS: readonly Tier[] = ['l0', 'l1', 'l2'];
 export function tierIndex(t: Tier): 0 | 1 | 2 {
   return t === 'l0' ? 0 : t === 'l1' ? 1 : 2;
 }
@@ -124,9 +123,6 @@ export function kindName(k: NodeKind): string {
 export function relationName(r: Relation): string {
   return typeof r === 'string' ? r : r.other;
 }
-export function isStructural(r: Relation): boolean {
-  return r === 'contains' || r === 'method' || r === 'case_of' || r === 'defines';
-}
 
 // ---------------------------------------------------------------- events
 
@@ -202,8 +198,6 @@ export type ServerEvent =
   | { type: 'you'; actor: number; name: string }
   /** Everyone connected, whenever that changes: a `focus` event each. */
   | { type: 'people'; people: PresenceEvent[] };
-
-export type ServerEventType = ServerEvent['type'];
 
 export type ClientEvent =
   | { type: 'hello'; name: string; kind: 'human' | 'agent' }

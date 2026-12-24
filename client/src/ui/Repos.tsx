@@ -101,7 +101,7 @@ export function Repos() {
               const on = !hidden.includes(name);
               const who = busy.get(name) ?? [];
               return (
-                <li key={name} className={on ? '' : 'cs-off'}>
+                <li key={name}>
                   <input type="checkbox" checked={on} aria-label={`show ${name}`} onChange={() => toggle(name)} />
                   <button className={place === name ? 'cs-on' : ''} disabled={!on} title={`Go to ${name}`} onClick={() => go(name)}>
                     <span className="cs-repo-name">{name === '.' ? 'files at the root' : name}</span>

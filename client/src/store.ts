@@ -74,7 +74,6 @@ export interface Timeline {
 
 export interface Hud {
   fps: number;
-  framesApplied: number;
   lastSeq: number;
   /** Frames behind: waiting in the decoder, or reported by the server in the last few seconds. */
   lag: number;
@@ -189,7 +188,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     query: null,
     asked: '',
     follow: null,
-    hud: { fps: 0, framesApplied: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
+    hud: { fps: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
     serverLag: null,
     errors: [],
     cameraCue: { kind: 'overview', n: 0 },

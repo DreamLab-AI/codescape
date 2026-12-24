@@ -14,12 +14,9 @@ import { PositionsSocket } from './net/PositionsSocket';
 import type { ClientEvent, QueryResult, ServerEvent, Tier } from './protocol';
 import { createStore, initialState, installStore, type Store } from './store';
 
-export interface LiveStats {
-  framesApplied: number;
-  framesReceived: number;
+interface LiveStats {
   lastSeq: number;
   unknown: number;
-  lastFrameAt: number;
 }
 
 /** Deltas held while a snapshot loads; past this the oldest go, and the gap they leave reloads again. */
@@ -35,7 +32,7 @@ export class Session {
   readonly api: Api;
   readonly pipeline: FramePipeline;
   readonly demo: boolean;
-  readonly live: LiveStats = { framesApplied: 0, framesReceived: 0, lastSeq: 0, unknown: 0, lastFrameAt: 0 };
+  private readonly live: LiveStats = { lastSeq: 0, unknown: 0 };
   /** Called when a position frame has been applied; the scene sets it. */
   onFrame: (() => void) | null = null;
   /** Scene radius estimate, refreshed by the scene from the live positions. */
@@ -193,10 +190,7 @@ export class Session {
     this.feed = new DemoFeed(
       world,
       () => this.store.getState().model,
-      (frame) => {
-        this.live.framesReceived++;
-        this.pipeline.push(frame);
-      },
+      (frame) => this.pipeline.push(frame),
       (e) => this.onServerEvent(e),
     );
     this.feed.start();
@@ -210,8 +204,8 @@ export class Session {
         this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: this.endpoints.events } });
       },
       () => this.onEventsOpen(),
+      (e) => this.onEventsEvent(e),
     );
-    this.events.onAny((e) => this.onEventsEvent(e));
     this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status: 'idle', url: this.endpoints.positions, detail: 'waiting for snapshot' } });
     this.loadSnapshot();
     this.events.start();
@@ -234,10 +228,9 @@ export class Session {
   private startPositions(): void {
     this.positions?.stop();
     const url = this.socketUrl('positions');
-    this.positions = new PositionsSocket(() => url, this.pipeline, {
-      onStatus: (status, attempts, detail) => this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status, attempts, detail, url } }),
-      onApplied: () => undefined,
-    });
+    this.positions = new PositionsSocket(() => url, this.pipeline, (status, attempts, detail) =>
+      this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status, attempts, detail, url } }),
+    );
     this.positions.start();
   }
 
@@ -424,10 +417,8 @@ export class Session {
 
   private onApplied(r: Applied): void {
     if (this.store.getState().fault) return; // a frame still in the worker when the feed was refused
-    this.live.framesApplied++;
     this.live.lastSeq = r.seq;
     this.live.unknown = r.unknown;
-    this.live.lastFrameAt = performance.now();
     this.positions?.ack(r);
     this.onFrame?.();
     // Records for ids we do not know mean our snapshot is behind (missed delta): resync, at most every 5 s.
@@ -443,7 +434,6 @@ export class Session {
     this.store.dispatch({
       type: 'hud',
       patch: {
-        framesApplied: this.live.framesApplied,
         lastSeq: this.live.lastSeq,
         unknownRecords: this.live.unknown,
         lag: Math.max(this.pipeline.inFlight, serverLag),

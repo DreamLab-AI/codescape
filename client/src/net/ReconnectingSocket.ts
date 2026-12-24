@@ -36,10 +36,6 @@ export class ReconnectingSocket {
     if (ws && ws.readyState <= WebSocket.OPEN) ws.close(1000, 'client stop');
   }
 
-  get open(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
-  }
-
   send(data: string | ArrayBufferLike | ArrayBufferView): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.ws.send(data as ArrayBuffer);
