@@ -211,6 +211,21 @@ describe('server commands', () => {
     expect(state().asked).toBe('overview');
   });
 
+  it('sends “follow” beside a question, and pairs an answer that overtakes with its own words', async () => {
+    await ready();
+    l.session.command('why is this slow');
+    l.session.command('follow claude');
+    expect(l.events().json('command').map((c) => c.text)).toEqual(['why is this slow', 'follow claude']);
+    l.events().message(answer('follow claude', { asked: 'follow claude' }));
+    expect(state()).toMatchObject({ follow: 7, asked: 'follow claude' });
+    l.events().message(answer('help', { asked: 'why is this slow', answer: 'Because.' }));
+    expect(state()).toMatchObject({ asked: 'why is this slow', query: { answer: 'Because.' } });
+    // Spoken: the last words heard are not always the ones answered.
+    l.session.onVoiceEvent({ type: 'caption', actor: 1, text: 'stop following', partial: false, ts_ms: NOW });
+    l.session.onVoiceEvent(answer('help', { asked: 'why is it slow' }));
+    expect(state().asked).toBe('why is it slow');
+  });
+
   it('puts a command into words when nobody here said it', () => {
     for (const c of all) expect(describeCommand(c.result.command), c.text).toMatch(/^[a-z][a-z0-9_ ]*$/);
     expect(describeCommand('{"callers":{"target":{"name":"main"},"depth":1}}')).toBe('callers of main');

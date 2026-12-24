@@ -16,7 +16,7 @@ use codescape_model::{CodeNode, GraphSnapshot, NodeKind, Relation};
 
 use codescape_server::meant::{meant, Known};
 
-use crate::engine::RepoEngine;
+use crate::engine::{RepoEngine, STALE_ACTOR_MS};
 
 /// Most nodes a relation walk returns.
 pub const MAX_WALK_NODES: usize = 500;
@@ -328,7 +328,9 @@ fn called(a: &Known) -> String {
     format!("{kind} \u{201c}\u{2068}{}\u{2069}\u{201d}", a.label)
 }
 
-/// Everybody a name may mean: the people connected, and the agents heard lately.
+/// Everybody a name may mean: the people connected, and the agents heard in the last
+/// [`STALE_ACTOR_MS`]. Those silent for longer are off the page's map and list, and a
+/// session that ended without a word would make every later `claude` ambiguous.
 fn everybody(repo: &RepoEngine, now_ms: u64) -> Vec<Known> {
     let mut people = repo.people_here();
     let c = repo.collab.lock();
@@ -336,8 +338,7 @@ fn everybody(repo: &RepoEngine, now_ms: u64) -> Vec<Known> {
         .registry
         .actors()
         .filter(|a| {
-            a.kind == ActorKind::Human
-                || now_ms.saturating_sub(a.last_seen_ms) < crate::engine::STALE_ACTOR_MS
+            a.kind == ActorKind::Human || now_ms.saturating_sub(a.last_seen_ms) < STALE_ACTOR_MS
         })
         .map(|a| Known {
             id: a.id,
@@ -379,7 +380,7 @@ fn the_one(asked: &str, all: &[Known], out: &mut QueryResult) -> Option<Known> {
             let how = if fit.iter().any(|k| k.number.is_some()) {
                 "Add the number, 1 for whoever has none."
             } else {
-                "Say more of the name."
+                "Say more of the name, or press one in the lists."
             };
             let n = fit.len();
             out.answer = format!("{asked} may be any of {n}: {}. {how}", who.join("; "));
@@ -773,6 +774,26 @@ mod tests {
             &mut CommandCtx::default(),
             1_000,
         )
+    }
+
+    #[test]
+    fn an_agent_silent_for_ten_minutes_is_no_longer_meant_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let (then, later) = (5_000_000, 5_000_000 + STALE_ACTOR_MS);
+        repo.admit_actor(1, "claude-1111", ActorKind::Agent, then);
+        repo.admit_actor(2, "claude-2222", ActorKind::Agent, then + 1);
+        let ask = |text: &str, now: u64| {
+            let cmd = parse_command(text).unwrap();
+            let (r, _) = execute(&repo, &cmd, &mut CommandCtx::default(), now);
+            r.actors
+        };
+        for text in ["follow claude", "what is claude doing"] {
+            assert_eq!(ask(text, later - 1), [1, 2], "{text}");
+            assert_eq!(ask(text, later), [2], "{text}");
+            assert!(ask(text, later + 1).is_empty(), "{text}");
+        }
+        assert!(ask("follow claude-1111", later).iter().all(|&id| id != 1));
     }
 
     #[test]

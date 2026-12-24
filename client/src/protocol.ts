@@ -171,6 +171,8 @@ export interface QueryResult {
   answer: string;
   /** Whom a name in the command means: one, or several when it does not tell them apart. */
   actors?: number[];
+  /** The words answered; a plain command overtakes a question to the model. */
+  asked?: string;
 }
 
 export interface HelloEvent {

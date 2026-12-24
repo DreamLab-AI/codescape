@@ -47,13 +47,21 @@ people. No rule about looks is ever complete, so nothing may depend on one.
   (32 in events). People count up through the upper half, 33.5 million; agents
   through the million below; nodes count up from 1. When a range is used up, new
   people still see the map but are told that they are not listed, voice is refused,
-  and new agents are dropped with a warning, until a restart. One address at its limit
-  needs 39 days for that. `hello` carries `boot`, random for each run; when it
+  and new agents are dropped with a warning, until a restart. For people, one address
+  at its limit of 10 connections a second needs 39 days for that. For agents it takes
+  the ingest token and access to its port: at the 100 events a second that ingest takes,
+  each from a made-up session, the million would be gone in 2.9 hours. So only 1,024 new
+  sessions and subagents are taken at once and two a second after that, which makes it
+  six days. An agent dropped by this comes in with its next event. `hello` carries `boot`, random for each run; when it
   changes, the page drops actors, history, captions and whom it followed.
 - **A name in a question** (`follow claude`, `what is Ann doing`, typed or spoken)
-  is resolved by the server: the server's number (`Ann 2`; `Ann 1` is the one
-  without), then the exact name, then one that reads the same, then one that
-  contains it; of equals, agents before people and a session before its subagents.
+  is resolved by the server: the server's number (`Ann 2`), then the exact name or
+  number 1 for whoever has none, then one that reads the same, then one that contains
+  it; of equals, agents before people and a session before its subagents. A person
+  called exactly `claude` does not take that name from `claude-3f9a`, nor one called
+  `Ann 1` from the first Ann: both are listed. An agent silent for ten minutes is no
+  longer meant, as it is off the map and the list by then, and a session that ended
+  without a word would make every later `claude` ambiguous.
   If more than one is left it lists them with kind and number and chooses none. The
   answer says whom it took, and carries the ids (`actors`).
 - An events or voice socket with `?hello=1` that does not introduce itself within
@@ -95,9 +103,13 @@ people. No rule about looks is ever complete, so nothing may depend on one.
 ## Consequences
 Anybody may be called what somebody else is, and is then a different actor with a
 number. Whoever takes a name first has it without one, so a stranger can cost Ann
-a number, and nothing else: not her id, her past or whoever follows her. The
-number says that there are several, not which of
-them is the one you know: that needs sign-in.
+a number, and can make a name ambiguous: `follow Ann` or `follow claude` then
+lists several and follows none until more of the name, a number, or a press in the
+list says which. Someone called `Ann 1` can even leave the first Ann to be chosen
+in the list only. A stranger cannot take her id, her past or whoever follows her,
+nor be followed in her place without the answer saying whom it took. The number
+says that there are several, not which of them is the one you know: that needs
+sign-in.
 
 Whoever can read a browser's local storage can be that browser here, and so can
 whoever reads the token on the way: over plain HTTP it can be read and replayed, so
@@ -129,6 +141,7 @@ Emoji are left out of names.
 `a_name_means_the_agent_before_a_person_and_several_are_listed`,
 `a_page_that_says_it_will_introduce_itself_gets_nothing_until_it_does`,
 `an_older_page_and_its_voice_are_one_person`, `coming_in_is_no_activity`,
+`a_plain_command_goes_beside_a_question_to_the_model`,
 `two_anns_are_two_people_and_a_squatter_costs_ann_a_number_at_most`,
 `a_browsers_token_is_told_to_nobody_and_written_nowhere`,
 `an_answer_says_who_is_an_agent_whatever_they_are_called`,

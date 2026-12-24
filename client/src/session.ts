@@ -58,7 +58,7 @@ export class Session {
   private lastResync = 0;
   private lastView = '';
   /** Commands sent on the events socket and not yet answered, oldest first. */
-  private unanswered: { text: string; view: boolean }[] = [];
+  private unanswered: { text: string; sent: string; view: boolean }[] = [];
   /** The last utterance heard on the voice socket. */
   private heard = '';
   /** Links this page's sockets server-side (`?session=`). */
@@ -365,11 +365,16 @@ export class Session {
     return wrong;
   }
 
-  /** Events socket: the server answers one command at a time, in order, and refuses extra ones at once. */
+  /**
+   * Events socket: the server answers one question to the model and one plain command at
+   * a time, says which words each answer is to, and refuses extra ones at once.
+   */
   private onEventsEvent(e: ServerEvent): void {
     let asked: string | undefined;
-    if (e.type === 'query') asked = this.unanswered.shift()?.text;
-    else if (e.type === 'error') {
+    if (e.type === 'query') {
+      const at = this.unanswered.findIndex((u) => u.sent === e.asked);
+      asked = this.unanswered.splice(Math.max(0, at), 1)[0]?.text;
+    } else if (e.type === 'error') {
       if (e.message.startsWith('busy')) this.unanswered.pop();
       else this.unanswered.shift();
     }
@@ -379,7 +384,7 @@ export class Session {
   /** Voice socket: the final caption precedes the answer to it. */
   onVoiceEvent(e: ServerEvent): void {
     if (e.type === 'caption' && !e.partial) this.heard = e.text;
-    this.onServerEvent(e, e.type === 'query' ? this.heard : undefined);
+    this.onServerEvent(e, e.type === 'query' ? (e.asked ?? this.heard) : undefined);
   }
 
   private onServerEvent(e: ServerEvent, asked?: string): void {
@@ -501,8 +506,9 @@ export class Session {
         this.applyLocal(local);
         return;
       }
-      this.unanswered.push({ text: trimmed, view: local !== null });
-      this.send({ type: 'command', text: local ? serverPhrase(local) : trimmed });
+      const sent = local ? serverPhrase(local) : trimmed;
+      this.unanswered.push({ text: trimmed, sent, view: local !== null });
+      this.send({ type: 'command', text: sent });
       return;
     }
     if (local) {
