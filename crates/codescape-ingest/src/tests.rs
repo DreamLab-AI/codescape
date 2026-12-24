@@ -1343,13 +1343,12 @@ fn ignored_churn_does_not_hold_back_a_batch() {
     );
 }
 
-/// Scheduling slack above the max wait. The property is that a batch under
-/// continuous writes flushes at all (a starving debounce never does), so the
-/// bound only needs to be finite; 700 ms failed 1 in 13 runs under load.
-const FLUSH_SLACK: Duration = Duration::from_millis(2000);
-
+/// Batches keep coming while a file is written without end. When exactly each is
+/// due is proved with an injected clock in `watch.rs`; here a writer or an event
+/// held up for longer than the debounce rightly closes a batch early, so
+/// neither end of the wait can be asserted against the wall clock.
 #[test]
-fn continuous_real_writes_flush_at_the_max_wait() {
+fn batches_keep_coming_under_continuous_real_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     fixture(&root);
@@ -1358,21 +1357,12 @@ fn continuous_real_writes_flush_at_the_max_wait() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let _handle = ing.watch(tx).unwrap();
     let canon = root.canonicalize().unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    // A real source file rewritten every 100 ms: the quiet period never comes.
     let _hot = Churn::start(&root, &["src/hot.rs"], Duration::from_millis(100));
-    let (took, _) = wait_for(&rx, &canon.join("src/hot.rs"), Duration::from_secs(4));
-    println!("watch: batch under continuous writes after {took:?}");
-    let took = took.expect("continuous writes starved the batch");
-    assert!(
-        took >= MAX_BATCH_WAIT - Duration::from_millis(150),
-        "{took:?}"
-    );
-    assert!(took < MAX_BATCH_WAIT + FLUSH_SLACK, "{took:?}");
-    // And it keeps flushing, about once per max wait.
-    let (again, _) = wait_for(&rx, &canon.join("src/hot.rs"), Duration::from_secs(4));
-    let again = again.expect("a second batch");
-    assert!(again < MAX_BATCH_WAIT + FLUSH_SLACK, "{again:?}");
+    for n in 1..=3 {
+        let (took, _) = wait_for(&rx, &canon.join("src/hot.rs"), Duration::from_secs(30));
+        println!("watch: batch {n} under continuous writes after {took:?}");
+        took.expect("continuous writes starved the batch");
+    }
 }
 
 #[test]
