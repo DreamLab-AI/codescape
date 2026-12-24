@@ -15,6 +15,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+use crate::withheld::slug;
+
 /// Largest manifest read.
 const MAX_BYTES: u64 = 2_000_000;
 
@@ -50,6 +52,9 @@ pub(crate) struct Packages {
     pub(crate) packages: Vec<Package>,
     /// `(dependent, dependency)` as indices into `packages`.
     pub(crate) dependencies: Vec<(usize, usize)>,
+    /// Every name the manifests use for a package, of this tree or from outside,
+    /// and the repositories', as [`slug`]s.
+    pub(crate) declared: BTreeSet<String>,
     by_dir: HashMap<(Ecosystem, String), usize>,
     /// Everything each package can reach through its dependencies.
     reach: Vec<HashSet<usize>>,
@@ -57,6 +62,8 @@ pub(crate) struct Packages {
 
 #[derive(Clone)]
 struct Wanted {
+    /// What the dependent package calls it.
+    alias: String,
     name: String,
     /// Directory given by `path`, relative to the root.
     dir: Option<String>,
@@ -66,7 +73,7 @@ struct Wanted {
 
 /// `path` as the manifest in `dir` means it, relative to the root; `None` when it
 /// leads out of the tree.
-fn inside(dir: &str, path: &str) -> Option<String> {
+pub(crate) fn inside(dir: &str, path: &str) -> Option<String> {
     let mut out = PathBuf::new();
     for c in Path::new(dir).join(path).components() {
         match c {
@@ -175,11 +182,21 @@ impl Packages {
             }
         }
         let dependencies: Vec<(usize, usize)> = dependencies.into_iter().collect();
+        let asked = wanted.iter().flatten();
+        let declared = asked
+            .chain(shared.values().flat_map(|w| w.values()))
+            .flat_map(|w| [&w.name, &w.alias])
+            .chain(packages.iter().map(|p| &p.name))
+            .chain(&members)
+            .map(|n| slug(n))
+            .filter(|n| !n.is_empty())
+            .collect();
         let reach = closure(packages.len(), &dependencies);
         Self {
             members,
             packages,
             dependencies,
+            declared,
             by_dir,
             reach,
         }
@@ -235,7 +252,7 @@ impl Packages {
 
 /// The language a file is written in, for who can name whom; `None` where any
 /// other file might be named (documents, configuration, shaders).
-fn family(rel: &str) -> Option<&'static str> {
+pub(crate) fn family(rel: &str) -> Option<&'static str> {
     let (_, ext) = rel.rsplit_once('.')?;
     Some(match ext {
         "rs" => "rust",
@@ -297,6 +314,7 @@ fn closure(n: usize, edges: &[(usize, usize)]) -> Vec<HashSet<usize>> {
 fn cargo_wanted(dir: &str, key: &str, value: &serde_json::Value) -> Wanted {
     let text = |k: &str| value.get(k).and_then(|v| v.as_str());
     Wanted {
+        alias: key.to_string(),
         name: text("package").unwrap_or(key).to_string(),
         dir: text("path").and_then(|p| inside(dir, p)),
         inherited: value.get("workspace").and_then(|w| w.as_bool()) == Some(true),
@@ -360,6 +378,7 @@ fn npm_manifest(path: &Path, dir: &str) -> Option<(String, Vec<Wanted>)> {
                 _ => s,
             });
             deps.push(Wanted {
+                alias: k.clone(),
                 name: real.unwrap_or(k).to_string(),
                 dir: at.and_then(|p| inside(dir, p)),
                 inherited: false,

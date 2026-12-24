@@ -405,7 +405,7 @@ impl Ingestor {
         {
             Some((mut graph, unsupported)) => {
                 // A configuration file may have appeared since it was stored.
-                withheld::scrub(&mut graph, &filter)?;
+                withheld::scrub(&mut graph, &filter, &tree.packages, None)?;
                 (graph, unsupported, true)
             }
             None => {
@@ -592,7 +592,7 @@ impl Ingestor {
         let new = self.filter.withheld_names().take_new();
         let scrubbed = !new.is_empty()
             && withheld::concerns(&self.graph, &new)
-            && withheld::scrub(&mut self.graph, &self.filter)?;
+            && withheld::scrub(&mut self.graph, &self.filter, &self.tree.packages, None)?;
         if scrubbed {
             self.context.forget();
         }

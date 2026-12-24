@@ -42,7 +42,8 @@ const MANIFEST_FILE: &str = "codescape-manifest.json";
 /// 2: files without an extractor are nodes, and unsupported links are gone.
 /// 3: which links the manifests support was corrected.
 /// 4: configuration files and references to them are left out unless asked for.
-const CACHE_FORMAT: u32 = 4;
+/// 5: packages called like such a file stay, more spellings of one go.
+const CACHE_FORMAT: u32 = 5;
 
 /// Relations whose records travel as resolution context into a live patch;
 /// the same set graphicle's own live path passes (`serve_live::context_where`).
@@ -100,7 +101,7 @@ pub(crate) fn attr_str<'a>(attrs: &'a graphicle::record::Attributes, key: &str) 
 }
 
 /// Whether a record came from AST extraction (graphicle's `is_ast_tier`).
-pub(crate) fn ast_tier(attrs: &graphicle::record::Attributes) -> bool {
+fn ast_tier(attrs: &graphicle::record::Attributes) -> bool {
     let mut probe = Map::new();
     for key in ["_origin", "source_location"] {
         if let Some(v) = attrs.get(key) {
@@ -762,7 +763,7 @@ pub(crate) fn extract_full(
     graph.remove_edges_from(&guesses);
     tracing::debug!(dropped = guesses.len(), "links no manifest supports");
     add_plain(&mut graph, root, &plain)?;
-    scrub(&mut graph, filter)?;
+    scrub(&mut graph, filter, packages, None)?;
     Ok((graph, report.unsupported))
 }
 
@@ -1069,7 +1070,7 @@ pub(crate) fn patch(
             graph.add_edge(u, v, None, attrs).map_err(engine_err)?;
         }
     }
-    let scrubbed = scrub(graph, filter)?;
+    let scrubbed = scrub(graph, filter, packages, Some(&touched))?;
     // Follow the graph: unchanged files' edges into nodes that are gone go,
     // the re-extracted files' records come in.
     if scrubbed || !removed_ids.is_empty() {
