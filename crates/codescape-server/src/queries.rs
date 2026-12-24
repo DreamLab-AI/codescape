@@ -7,12 +7,14 @@
 //! short spoken acknowledgement. Nothing here dispatches work to agents:
 //! `ask` needs a signed intent from the speaker's browser (P6).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use codescape_collab::{fuzzy_rank, Command, Entry, Target};
 use codescape_ingest::{IngestError, Ingestor};
 use codescape_model::events::{PresenceKind, QueryResult};
 use codescape_model::{CodeNode, GraphSnapshot, NodeKind, Relation};
+
+use codescape_server::people::Who;
 
 use crate::engine::RepoEngine;
 
@@ -314,6 +316,28 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// An actor in an answer: the kind first, which nobody can choose, then the name in
+/// quotes and isolates, which no person's name can hold.
+fn called(a: &codescape_collab::Actor, people: &BTreeMap<u32, Who>) -> String {
+    let kind = match people.get(&a.id).and_then(|w| w.number) {
+        Some(n) => format!("{} person called", ordinal(n)),
+        None if a.kind == codescape_collab::ActorKind::Agent => "agent".into(),
+        None => "person".into(),
+    };
+    format!("{kind} \u{201c}\u{2068}{}\u{2069}\u{201d}", a.label)
+}
+
+fn ordinal(n: u32) -> String {
+    let end = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{end}")
+}
+
 fn verb(kind: PresenceKind) -> &'static str {
     match kind {
         PresenceKind::Query => "read",
@@ -519,10 +543,15 @@ pub fn execute(
             out.node_ids = nodes;
         }
         Command::WhatIsDoing { actor } => {
+            let people = repo.people_here();
             let c = repo.collab.lock();
             let all: Vec<_> = c.registry.actors().cloned().collect();
             let chosen: Vec<_> = match actor {
-                None => all,
+                None => {
+                    let mut all = all;
+                    all.sort_by_key(|a| std::cmp::Reverse(a.last_seen_ms));
+                    all
+                }
                 Some(name) => {
                     let ranked = fuzzy_rank(name, all.iter().map(|a| (a.id, a.label.as_str())), 1);
                     all.into_iter()
@@ -557,16 +586,23 @@ pub fn execute(
                                 } else {
                                     verb(ev.kind)
                                 };
-                                format!("{} {did} {ago} seconds ago", a.label)
+                                format!("{} {did} {ago} seconds ago", called(a, &people))
                             } else {
-                                format!("{} {} {what} {ago} seconds ago", a.label, verb(ev.kind))
+                                format!(
+                                    "{} {} {what} {ago} seconds ago",
+                                    called(a, &people),
+                                    verb(ev.kind)
+                                )
                             });
                         }
-                        None => parts.push(format!("{} has been quiet", a.label)),
+                        None => parts.push(format!("{} has been quiet", called(a, &people))),
                     }
                     if let Some(f) = a.focus {
                         out.node_ids.push(f);
                     }
+                }
+                if let more @ 1.. = chosen.len().saturating_sub(5) {
+                    parts.push(format!("and {more} more"));
                 }
                 out.answer = format!("{}.", parts.join("; "));
             }

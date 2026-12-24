@@ -1,8 +1,6 @@
-//! Which names belong to agents, and which of them are still here.
-//!
-//! Only the token-protected ingest listener registers a name. Network clients
-//! are refused those names and the `agent` kind, so what a browser shows as an
-//! agent came through ingest.
+//! The agents the token-protected ingest listener has reported, and which of them
+//! are still here. An actor is of the `agent` kind because it came that way and for
+//! no other reason; its name says nothing.
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,6 +26,8 @@ struct Entry {
     parent: Option<String>,
     last_ms: u64,
     departed_ms: Option<u64>,
+    /// The label as it is read.
+    read: String,
 }
 
 impl Entry {
@@ -39,10 +39,6 @@ impl Entry {
 #[derive(Debug, Default)]
 struct Inner {
     agents: HashMap<String, Entry>,
-    /// Those agents' names as they are read, with how many share each.
-    names: HashMap<String, usize>,
-    /// The first parts of those names (`claude` of `claude-3f9a`), counted too.
-    families: HashMap<String, usize>,
     last_activity_ms: Option<u64>,
 }
 
@@ -55,20 +51,7 @@ impl Inner {
             .filter(|(_, a)| !a.here(now_ms))
             .min_by_key(|(_, a)| (a.departed_ms.is_none(), a.last_ms))
             .map(|(l, _)| l.clone())?;
-        uncount(&mut self.names, &names::as_read(&label));
-        if let Some(family) = names::family(&label) {
-            uncount(&mut self.families, &family);
-        }
         self.agents.remove(&label).map(|a| a.id)
-    }
-}
-
-fn uncount(counts: &mut HashMap<String, usize>, key: &str) {
-    if let Some(n) = counts.get_mut(key) {
-        *n -= 1;
-        if *n == 0 {
-            counts.remove(key);
-        }
     }
 }
 
@@ -93,12 +76,13 @@ pub enum Admission {
 pub struct Agents(Mutex<Inner>);
 
 impl Agents {
-    /// Whether `name` reads as an agent's: one that has been here, or another
-    /// session of the same family.
-    pub fn is_agent_name(&self, name: &str) -> bool {
+    /// Whether `name` is plainly that of an agent: it reads as one that is here, or
+    /// is `claude-` and a session number. A courtesy against mix-ups: other names
+    /// that suggest an agent are taken, and shown as a person's.
+    pub fn is_agent_name(&self, name: &str, now_ms: u64) -> bool {
+        let read = names::as_read(name);
         let s = self.0.lock();
-        s.names.contains_key(&names::as_read(name))
-            || names::like_a_session(name, |f| s.families.contains_key(f))
+        names::is_plain_session(name) || s.agents.values().any(|a| a.here(now_ms) && a.read == read)
     }
 
     /// Note that an event arrived.
@@ -155,10 +139,6 @@ impl Agents {
             let Some(id) = id else {
                 return Admission::Full;
             };
-            *s.names.entry(names::as_read(label)).or_default() += 1;
-            if let Some(family) = names::family(label) {
-                *s.families.entry(family).or_default() += 1;
-            }
             s.agents.insert(
                 label.to_owned(),
                 Entry {
@@ -166,6 +146,7 @@ impl Agents {
                     parent: None,
                     last_ms: ts,
                     departed_ms: None,
+                    read: names::as_read(label),
                 },
             );
         }
@@ -217,20 +198,17 @@ mod tests {
     }
 
     #[test]
-    fn names_are_compared_as_read() {
+    fn only_a_plain_agents_name_is_kept_from_people() {
         let a = Agents::default();
-        id(&a, "claude-1f", None, 10);
-        for n in [
-            "claude-1f",
-            " CLAUDE-1F ",
-            "claude\u{200b}-1f",
-            "claude 1f",
-            "сlaude-lf",
-            "claude-77aa",
-        ] {
-            assert!(a.is_agent_name(n), "{n:?}");
+        id(&a, "robo-7b2c", None, 1000);
+        for n in ["robo-7b2c", "Robo 7b2c", "r\u{43e}bo-7b2c", "claude-3f9a"] {
+            assert!(a.is_agent_name(n, 1001), "{n}");
         }
-        assert!(!a.is_agent_name("claude-1"));
+        for n in ["robo-7b2d", "Dr. robo-7b2c", "Claude", "my claude-3f9a"] {
+            assert!(!a.is_agent_name(n, 1001), "{n}");
+        }
+        a.depart("robo-7b2c", 1002);
+        assert!(!a.is_agent_name("robo-7b2c", 1003));
     }
 
     #[test]
@@ -257,7 +235,6 @@ mod tests {
             );
         }
         assert_eq!(a.present(), HashSet::from([t]));
-        assert!(a.is_agent_name("s/x"), "still reserved");
         assert_eq!(id(&a, "s", None, 20_060), s, "resumed, under its old id");
         assert!(a.present().contains(&s));
     }
@@ -283,10 +260,9 @@ mod tests {
         assert!(matches!(back, Admission::Here { id, .. } if id == s));
     }
 
-    /// Days of sessions, or a flood from someone with the token, must not use up
-    /// the ids that guests share, nor the reserved names of the newest agents.
+    /// Days of sessions, or a flood from someone with the token, must not use up ids.
     #[test]
-    fn ids_and_names_are_reused_not_used_up() {
+    fn ids_are_reused_not_used_up() {
         let a = Agents::default();
         let mut most = 0;
         for i in 0..(3 * MAX_AGENTS as u64) {
@@ -295,26 +271,7 @@ mod tests {
             a.depart(&label, i);
         }
         assert_eq!(most as usize, MAX_AGENTS);
-        assert!(a.is_agent_name(&format!("a{}", 3 * MAX_AGENTS - 1)));
-        assert!(!a.is_agent_name("a0"));
-        let s = a.0.lock();
-        assert_eq!((s.agents.len(), s.names.len()), (MAX_AGENTS, MAX_AGENTS));
-        assert!(s.families.is_empty());
-    }
-
-    #[test]
-    fn a_forgotten_agents_family_is_forgotten_with_it() {
-        let a = Agents::default();
-        id(&a, "robot-ffff", None, 1);
-        a.depart("robot-ffff", 2);
-        assert!(a.is_agent_name("robot-1234"));
-        for i in 0..MAX_AGENTS as u64 {
-            let label = format!("a{i}");
-            id(&a, &label, None, 10 + i);
-            a.depart(&label, 10 + i);
-        }
-        assert!(!a.is_agent_name("robot-1234"));
-        assert!(a.0.lock().families.is_empty());
+        assert_eq!(a.0.lock().agents.len(), MAX_AGENTS);
     }
 
     /// People need room in the registry, whatever ingest reports.
@@ -325,7 +282,6 @@ mod tests {
             id(&a, &format!("a{i}"), None, 1000);
         }
         assert_eq!(admit(&a, "one-more", None, 1000, START), Admission::Full);
-        assert!(!a.is_agent_name("one-more"));
         id(&a, "a0", None, 1001);
         a.depart("a1", 1002);
         id(&a, "one-more", None, 1003);

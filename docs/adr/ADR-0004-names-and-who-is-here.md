@@ -9,7 +9,7 @@ supersedes: []
 superseded_by: []
 verified_commit:
 owner: jjohare
-review_trigger: P6 sign-in landing; a report that a real name is refused or altered; names used for anything but display
+review_trigger: P6 sign-in landing; a report that a real name is refused or altered; names or browser tokens used to permit anything
 repo: codescape
 ---
 
@@ -17,72 +17,95 @@ repo: codescape
 
 ## Context
 There is no sign-in, by the owner's decision (ADR-0002), so a person is called
-whatever their browser says. The server took up to 128 bytes of anything: line
-breaks, text that reverses its neighbours, letters nobody can see, and names one
-character away from an agent's. It never said who was connected: someone who
-closed the page stayed on the map for ten minutes, a late browser saw nobody who
-was not moving, and a refused name was still shown to the person who chose it.
+whatever their browser says. The server took up to 128 bytes of anything, never
+said who was connected, and knew an actor by its name: two people of one name
+were one, and typing a name made you its owner. Two attempts to refuse names
+that look like somebody else's still let imitations through and refused honest
+people. No rule about looks is ever complete, so nothing may depend on one.
 
 ## Decision
-- One door, `names::People::take`, for every socket: the name in the events URL,
-  a rename, the voice URL and the XR display name. It cleans first and judges
-  only what is left.
-- Clean: Unicode NFKC, then letters and decimal digits of any script, their
-  combining marks (at most two in a row, on a letter), single spaces and `-_.'`
-  with the typographic apostrophe, 40 characters in all. Everything else is
-  left out, including letters and marks that are drawn as nothing. A name with
-  no letter or digit is refused.
-- Compare as it is read: the confusable skeleton of Unicode TS 39, on which case,
-  spacing, punctuation, accents and `I`/`l`/`i` make no difference.
-- Refuse what reads as an agent's name, or has a known family followed by a
-  session number anywhere in it, whatever comes after (`claude-7b2c.`,
-  `claude 7b2c jr`). `claude` is a known family before any agent has been heard
-  of. `Claude` and `Claude Adele` are people.
-- Refuse, naming the other, what reads as the name of somebody connected but is
-  spelt otherwise (`ann b` while `Ann B` is here). The same spelling, once
-  cleaned, is the same person: another window, or a connection the server has
-  not missed yet. A page may respell its own name.
-- Refuse the names the server gives out (`guest-7`, `voice-7`) and what reads like
-  them, except to the page that has it, known by the random key its sockets share.
-  `guest-of-honour` is an ordinary name.
-- What a refusal does: a new events connection becomes a guest and is told why; a
-  rename leaves the old name and says why; voice is refused before the upgrade
-  (403, or 409 for a name in use); an XR member keeps its place and is called by
-  its key, or as a guest, because its protocol has no message for this.
-- The tables are those of `unicode-normalization` 0.1.22 (already in the lock
-  file), `unicode-properties` 0.1.5 and `unicode-security` 0.1.3, pinned exactly.
-  A table of our own missed letters and let through symbols.
-- `/ws/events` gains, additively, `you` (the name this client has, on connect
-  and after every `hello`) and `people` (everyone connected and where they are:
-  on connect, after a client has missed events, and when someone comes, leaves or
-  changes name, at most every 300 ms and always with the final state).
-- A person whose last connection closes leaves the map at once, and an answer
-  that comes after that does not put them back. Someone connected and idle still
-  fades after two minutes and leaves the map after ten, but stays in the list.
+- **The kind is the guarantee.** An actor is an `agent` because the ingest
+  listener reported it and `human` because it came over a socket. The server
+  sends the kind; no name, and no field a client sends, changes it. Wherever a
+  name is shown, the kind is shown beside it by something that is not text from the
+  name: a sign for a person or an agent, a pill or a square tag on the map, a dot
+  or a bar on the timeline, and a word for a screen reader. Answers, drawn or
+  spoken, say `agent` or `person` first and put the name in quotation marks that
+  no person's name can hold.
+- **A browser is a person.** A page makes 128 random bits once, keeps them in
+  local storage and sends them in its first message on the events and the voice
+  socket, never in an address, which proxies write down. The same token is the same
+  actor over windows, reloads, voice and new names, until the server restarts or has
+  forgotten it. The server keeps a digest in memory only, and neither
+  logs the token nor sends it to anybody. A connection without one, from an older
+  client, is a person of its own. An XR member keeps XR's own id, the public key it
+  claims.
+- **This is not a sign-in.** The token says "the same browser as before" and
+  nothing about who is using it. It permits nothing.
+- **No name is refused for being like another person's.** People whose names have
+  one confusable skeleton (Unicode TS 39; case, spacing, punctuation and marks
+  aside) all keep them, and all but one get a number from the server
+  (`actor_number`), the lowest that is free. It is kept for ten minutes after they
+  leave. It is a field of its own and drawn as a plate, so a typed `Ann · 2` is
+  not like it. A miss or a false hit of the comparison costs a number.
+- **A courtesy for agents.** A name that reads as the label of an agent that is
+  here, or is `claude-` and at least four hex digits, is refused, to avoid mix-ups.
+  Other names that suggest an agent are taken, and shown as a person's.
+- **Cleaning keeps honest names whole.** NFC, then letters, numbers and marks of any
+  script, single spaces, hyphens, stops, apostrophes, geresh and gershayim, and the
+  middle dots of Catalan and Japanese; 40 characters in all, at most four
+  nonspacing marks on a letter and none twice. Left out: control, format, line and
+  private-use characters, whatever is ignorable or drawn as nothing (U+16FE4
+  too), symbols. ZWNJ and ZWJ stay between letters of scripts that are spelt with
+  them. NFKC is used only to compare. Names are isolated where they are drawn, so
+  that a right-to-left one moves nothing beside it.
+- One door for every socket, `AppState::name`. Who brings no usable name, or an
+  agent's, is let in as `guest` and told why; a refused rename leaves the old name.
+  An older page asking for voice under an agent's name gets 403, and an XR member is
+  called by its key, as its protocol has no message for this.
+- `/ws/events` gains, additively, `you` (name, number and actor id of this client),
+  `people` (everyone connected and where they are: on connect, after a client has
+  missed events, and when someone comes, leaves or changes name, at most every
+  300 ms and always with the final state), `actor_number` on a person, and
+  `browser` in `hello`. `?hello=1` says that the first message will be one.
+- A person whose last connection closes leaves the map at once. Someone connected
+  and idle fades after two minutes and leaves the map after ten, but stays in the
+  list.
 - An address may open 60 sockets at once and then 10 a second; past that it gets
   429 and the page tries again.
-- The browser makes up its name (`desktop-` and four random hex digits), keeps
-  it in local storage and sends nothing else about the person or the machine.
 
 ## Consequences
-Two people who choose the same spelling are one actor: they share a place on the
-map, and the second to press push-to-talk is refused. Anyone can do that on
-purpose, and telling them apart needs sign-in. A name proves nothing; the agent
-kind, which only ingest can give, does. An XR member's key is claimed, not
-proven, until P6.
+Anybody may be called what somebody else is, and is then a different actor with a
+number. Whoever takes a name first has it without one, so a stranger can cost Ann
+a number, and nothing else. The number says that there are several, not which of
+them is the one you know: that needs sign-in.
 
-Reading alike is judged generously, so some honest names are refused while the
-other is here (`Ali` and `All`), and `Claude 2024` always is. It is not
-complete either: TS 39 lists confusable characters, not every resemblance, and a
-name is not judged again when an agent of that name arrives later. Emoji are
-left out of names. Everyone behind a proxy that `--trust-proxy` does not name
-shares one address and one connection limit. An older client ignores the two new
-messages.
+Whoever can read a browser's local storage can be that browser here. Clearing it
+makes a new person. The server remembers 4,096 browsers and forgets the longest
+gone first. Ids of people are per boot now; an `actors.bin` from before is no longer
+read and may be deleted.
+
+Behind one address (a proxy that `--trust-proxy` does not name, or a shared
+network) everybody shares one connection limit: a stranger who opens 20 a second
+there leaves the others about a quarter of their attempts. The token cannot lift
+this, as it arrives after the handshake that the limit is for. Name the proxy with
+`--trust-proxy` so that each client counts by itself.
+
+The tables are not of one Unicode version. `unicode-security`,
+`unicode-properties` and `unicode-script` are at 18; `unicode-normalization` is held
+at 0.1.22 (Unicode 15) by an exact pin in `graphicle`, and Cargo takes one 0.1
+version only. A character newer than that is kept but not composed, which can cost
+a number. Raising the pin there is the remedy.
+
+Emoji are left out of names.
 
 ## Verification
-`cargo test --workspace --locked` (`names.rs`, `agents.rs`,
-`tests/live_agents.rs`: `every_door_makes_the_same_of_a_hostile_name`,
-`a_guest_keeps_its_name_for_its_own_voice_and_nobody_else_can_take_it`,
+`cargo test --workspace --locked` (`names.rs`, `people.rs`, `agents.rs`,
+`tests/live_agents.rs`: `every_door_makes_the_same_of_a_name`,
+`two_anns_are_two_people_and_a_squatter_costs_ann_a_number_at_most`,
+`a_browsers_token_is_told_to_nobody_and_written_nowhere`,
+`an_answer_says_who_is_an_agent_whatever_they_are_called`,
+`a_network_client_cannot_pass_itself_off_as_an_agent`,
 `a_closed_page_does_not_come_back_with_its_last_answer`,
 `a_browser_that_fell_behind_is_told_again_who_is_here`,
 `a_flood_of_connections_is_bounded_and_told_in_a_few_messages`,

@@ -18,10 +18,13 @@ use std::time::Duration;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, Session};
-use codescape_model::events::{CaptionEvent, FloorState, PresenceEvent, PresenceKind, ServerEvent};
+use codescape_model::events::{
+    CaptionEvent, ClientEvent, FloorState, PresenceEvent, PresenceKind, ServerEvent,
+};
 use codescape_model::Tier;
-use codescape_server::names::{Named, Refusal};
+use codescape_server::names::Refusal;
 use codescape_server::now_ms;
+use codescape_server::people::{Browser, Member};
 use codescape_server::voice::asr::{f32le_samples, AsrSession, AsrUpdate};
 use codescape_server::voice::tts::SAMPLE_RATE;
 use futures_util::StreamExt;
@@ -30,11 +33,8 @@ use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 
 use super::run_command;
-use super::ws::{
-    check_origin, page_of, register_actor, source_ip, take_slot, Heartbeat, InFlight, WsQuery,
-    MAX_INBOUND,
-};
-use crate::engine::RepoEngine;
+use super::ws::{check_origin, introduce, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND};
+use crate::engine::{focus_event, RepoEngine};
 use crate::queries::{CommandCtx, Effect};
 use crate::state::{AppState, FloorCaller};
 
@@ -67,25 +67,11 @@ pub async fn voice(
     let repo = st
         .repo(q.repo.as_deref())
         .ok_or_else(|| actix_web::error::ErrorNotFound("unknown repo"))?;
-    let conn = st.conn_id();
-    let page = page_of(&q, conn);
-    let label = match q.name.as_deref().map(|raw| st.take_name(raw, &page)) {
-        Some(Ok(name)) => name,
-        None | Some(Err(Refusal::Empty)) => st.give_name("voice", &page),
-        Some(Err(why @ Refusal::Taken(_))) => return Err(actix_web::error::ErrorConflict(why)),
-        Some(Err(why)) => return Err(actix_web::error::ErrorForbidden(why)),
-    };
-    // One voice connection per actor: refuse a second one before upgrading
-    // (looked up, never allocated, so a refused handshake costs nothing).
-    if let Some(id) = st.lookup_actor(label.as_str()) {
-        if st.floor.lock().is_claimed(id) {
-            return Err(actix_web::error::ErrorConflict(
-                "this name already has an open voice connection",
-            ));
-        }
+    // An older page has its name in the address, and can be refused at the door.
+    let raw = q.name.as_deref().filter(|_| q.hello.is_none());
+    if let Some(Err(why @ Refusal::Agent)) = raw.map(|raw| st.name(raw)) {
+        return Err(actix_web::error::ErrorForbidden(why));
     }
-    let source = source_ip(&st, &req);
-    let session_key = q.session.clone();
     let slot = take_slot(&st, &req)?;
     let (res, session, stream) = actix_ws::handle(&req, body)?;
     let stream = stream
@@ -94,20 +80,10 @@ pub async fn voice(
         .max_continuation_size(MAX_INBOUND);
     let view = st.view_for(q.session.as_deref(), Tier::L2);
     let st2 = st.clone();
+    let q = q.into_inner();
     actix_web::rt::spawn(async move {
         let _slot = slot;
-        voice_session(
-            session,
-            stream,
-            st2,
-            repo,
-            label,
-            conn,
-            view,
-            source,
-            session_key,
-        )
-        .await;
+        voice_session(session, stream, st2, repo, view, q).await;
     });
     Ok(res)
 }
@@ -124,7 +100,12 @@ async fn speak(session: &mut Session, st: &AppState, text: &str) {
     if text.trim().is_empty() {
         return;
     }
-    match st.tts.speak(text).await {
+    // Isolates are for the eye.
+    match st
+        .tts
+        .speak(&text.replace(['\u{2068}', '\u{2069}'], ""))
+        .await
+    {
         Ok(mut chunks) => {
             if session
                 .text(
@@ -190,69 +171,94 @@ async fn speak_until_press(
     }
 }
 
-/// After the upgrade: allocate the actor (rate-limited), claim its floor for this
-/// connection, run the loop, and drop the claim on close.
-#[allow(clippy::too_many_arguments)]
+/// How long a page has to introduce itself.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The name and token in a page's first message; `None` when the socket closed, or
+/// said nothing or something else.
+async fn await_hello(
+    session: &mut Session,
+    inbound: &mut actix_ws::AggregatedMessageStream,
+) -> Option<(String, Option<Browser>)> {
+    let first = async {
+        loop {
+            match inbound.next().await?.ok()? {
+                AggregatedMessage::Text(t) => match serde_json::from_str(&t).ok()? {
+                    ClientEvent::Hello { name, browser, .. } => {
+                        return Some((name, browser.as_deref().and_then(Browser::from_token)));
+                    }
+                    _ => return None,
+                },
+                AggregatedMessage::Ping(p) => session.pong(&p).await.ok()?,
+                AggregatedMessage::Pong(_) => {}
+                _ => return None,
+            }
+        }
+    };
+    tokio::time::timeout(HELLO_TIMEOUT, first).await.ok()?
+}
+
+/// After the upgrade: find out who it is, claim their floor for this connection, run
+/// the loop, and drop the claim on close.
 async fn voice_session(
     mut session: Session,
-    inbound: actix_ws::AggregatedMessageStream,
+    mut inbound: actix_ws::AggregatedMessageStream,
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
-    label: Named,
-    conn: u64,
     view: Arc<crate::state::SharedView>,
-    source: Option<std::net::IpAddr>,
-    session_key: Option<String>,
+    q: WsQuery,
 ) {
-    let refuse = |message: String| json!({"type": "error", "message": message}).to_string();
-    let actor = match register_actor(&st, &repo, &label, source) {
-        Ok(a) => a,
+    let error = |message: String| json!({"type": "error", "message": message}).to_string();
+    let (name, browser) = if q.hello.is_some() {
+        match await_hello(&mut session, &mut inbound).await {
+            Some((name, browser)) => (Some(name), browser),
+            None => {
+                let _ = session.close(None).await;
+                return;
+            }
+        }
+    } else {
+        (q.name, None)
+    };
+    let me = match introduce(&st, &repo, browser, name.as_deref()) {
+        Ok((me, why)) => {
+            if let Some(why) = why {
+                let _ = session.text(error(why.to_string())).await;
+            }
+            me
+        }
         Err(message) => {
-            let _ = session.text(refuse(message)).await;
+            let _ = session.text(error(message)).await;
             let _ = session.close(None).await;
             return;
         }
     };
-    if !st.floor.lock().claim(actor, conn, session_key.as_deref()) {
+    let actor = me.member.id();
+    let conn = st.conn_id();
+    if !st.floor.lock().claim(actor, conn, q.session.as_deref()) {
         let _ = session
-            .text(refuse(
-                "this name already has an open voice connection".into(),
-            ))
+            .text(error("another of your windows has voice open".into()))
             .await;
         let _ = session.close(None).await;
         return;
     }
-    // Listed like everybody else, and off the map when the last of their sockets closes.
-    let _here = repo.enter(actor, label.as_str());
-    let said_by = label.as_str().to_owned();
-    voice_loop(
-        session,
-        inbound,
-        st.clone(),
-        repo,
-        actor,
-        conn,
-        said_by,
-        view,
-    )
-    .await;
+    voice_loop(session, inbound, st.clone(), repo, &me.member, conn, view).await;
     let changed = st.floor.lock().unclaim(actor, conn, now_ms());
     if let Some(state) = changed {
         st.broadcast_floor(state);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn voice_loop(
     mut session: Session,
     mut inbound: actix_ws::AggregatedMessageStream,
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
-    actor: u32,
+    person: &Member,
     conn: u64,
-    label: String,
     view: Arc<crate::state::SharedView>,
 ) {
+    let actor = person.id();
     let me = FloorCaller::Voice(conn);
     let mut hb = Heartbeat::new();
     let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -415,7 +421,7 @@ async fn voice_loop(
                         // "this" is what the page has selected, however it was selected.
                         let focus = view.get().0.focus;
                         ctx.lock().focus = focus;
-                        repo.record_presence(PresenceEvent { actor, actor_label: label.clone(), actor_kind: "human".into(), kind: PresenceKind::Say, node_ids: focus.into_iter().collect(), paths: vec![], text: Some(text.clone()), ts_ms: now_ms(), agent: None });
+                        repo.record_presence(PresenceEvent { kind: PresenceKind::Say, text: Some(text.clone()), ..focus_event(&person.who(), focus, now_ms()) });
                         let mut press2 = press.subscribe();
                         let (st2, repo2, ctx2, view2, mut sess2) = (st.clone(), repo.clone(), ctx.clone(), view.clone(), session.clone());
                         tokio::spawn(async move {

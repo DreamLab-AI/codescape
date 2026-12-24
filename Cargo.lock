@@ -859,6 +859,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "unicode-properties",
+ "unicode-script",
  "unicode-security",
  "visionclaw-wire",
 ]

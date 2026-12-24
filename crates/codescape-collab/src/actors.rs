@@ -233,6 +233,7 @@ mod tests {
         PresenceEvent {
             actor,
             actor_label: format!("a{actor}"),
+            actor_number: None,
             actor_kind: "agent".into(),
             kind,
             node_ids: nodes.to_vec(),

@@ -33,7 +33,12 @@ pub struct PresenceEvent {
     pub actor: u32,
     /// Display name (`claude:tab0`, `john`…).
     pub actor_label: String,
-    /// `agent` or `human`.
+    /// The server's number for one of several people whose names read alike; no part
+    /// of the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_number: Option<u32>,
+    /// `agent` for what the ingest listener reported, `human` for a connection. The
+    /// server decides it from where the actor came, never from a name.
     pub actor_kind: String,
     /// What happened.
     pub kind: PresenceKind,
@@ -179,6 +184,9 @@ pub enum ServerEvent {
         actor: u32,
         /// Its name.
         name: String,
+        /// As in [`PresenceEvent::actor_number`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u32>,
     },
     /// The people connected now, whenever that changes: a `focus` event each,
     /// with no node for someone looking at nothing.
@@ -203,6 +211,10 @@ pub enum ClientEvent {
         name: String,
         /// Actor kind.
         kind: String,
+        /// The browser's random token (32 hex digits), which makes its pages, reloads
+        /// and voice one person. It is told to nobody.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser: Option<String>,
     },
     /// Typed command in the same grammar as voice.
     Command {

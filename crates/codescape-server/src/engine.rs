@@ -24,6 +24,7 @@ use codescape_server::cache::{ids_key, BoundedCache};
 use codescape_server::config::{Config, DataLayout, RepoSpec};
 use codescape_server::ingest_api::{truncate_chars, SHARED_TEXT_CHARS};
 use codescape_server::now_ms;
+use codescape_server::people::{Member, Who};
 use codescape_server::persist::{atomic_write, RotatingLog, WarmPositions};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::{Mutex, RwLock};
@@ -240,8 +241,8 @@ pub struct RepoEngine {
     pub layout: RwLock<LayoutStatus>,
     /// Actors, heat and timeline.
     pub collab: Mutex<Collab>,
-    /// Connected people: name and number of connections by actor id.
-    people: Mutex<BTreeMap<u32, (String, usize)>>,
+    /// Connected people, with how many connections each has, by actor id.
+    people: Mutex<BTreeMap<u32, (Who, usize)>>,
     /// Somebody came or went ([`RepoEngine::tell_people`]).
     people_changed: tokio::sync::Notify,
     /// JSON events for `/ws/events`.
@@ -286,10 +287,11 @@ impl Drop for Here {
 }
 
 /// A person's `focus` event.
-pub fn focus_event(id: u32, label: &str, node: Option<u32>, ts_ms: u64) -> PresenceEvent {
+pub fn focus_event(who: &Who, node: Option<u32>, ts_ms: u64) -> PresenceEvent {
     PresenceEvent {
-        actor: id,
-        actor_label: label.to_owned(),
+        actor: who.id,
+        actor_label: who.name.clone(),
+        actor_number: who.number,
         actor_kind: ActorKind::Human.as_str().into(),
         kind: PresenceKind::Focus,
         node_ids: node.into_iter().collect(),
@@ -501,7 +503,7 @@ impl RepoEngine {
         self.emit(ServerEvent::Presence(ev));
     }
 
-    /// Take an agent out of the registry and tell everyone. A repository that
+    /// Take an actor out of the registry and tell everyone. A repository that
     /// never had it says nothing.
     pub fn record_departure(&self, ev: PresenceEvent) {
         {
@@ -520,37 +522,53 @@ impl RepoEngine {
     }
 
     /// Count a person's connection until the returned guard is dropped.
-    pub fn enter(self: &Arc<Self>, id: u32, label: &str) -> Here {
+    pub fn enter(self: &Arc<Self>, member: &Member) -> Here {
         let mut people = self.people.lock();
-        let connections = &mut people.entry(id).or_insert_with(|| (label.to_owned(), 0)).1;
-        *connections += 1;
-        if *connections == 1 {
-            self.people_changed.notify_one();
-        }
+        // Asked under the lock, here and in `renamed`, so that the last name wins.
+        let who = member.who();
+        self.admit_actor(who.id, &who.name, ActorKind::Human, now_ms());
+        people.entry(who.id).or_insert((who, 0)).1 += 1;
+        drop(people);
+        self.people_changed.notify_one();
         Here {
             repo: self.clone(),
-            id,
+            id: member.id(),
         }
     }
 
-    fn leave(&self, id: u32) {
-        let label = {
-            let mut people = self.people.lock();
-            let Some(entry) = people.get_mut(&id) else {
-                return;
-            };
-            entry.1 -= 1;
-            if entry.1 > 0 {
-                return;
-            }
-            let label = std::mem::take(&mut entry.0);
-            people.remove(&id);
-            label
-        };
-        let placed = self.collab.lock().registry.focus_of(id).is_some();
-        if placed {
-            self.record_presence(focus_event(id, &label, None, now_ms()));
+    /// Show somebody who is here under their new name.
+    pub fn renamed(&self, member: &Member) {
+        if let Some(entry) = self.people.lock().get_mut(&member.id()) {
+            entry.0 = member.who();
+            self.admit_actor(entry.0.id, &entry.0.name, ActorKind::Human, now_ms());
+            self.people_changed.notify_one();
         }
+    }
+
+    /// The people here, by actor id.
+    pub fn people_here(&self) -> BTreeMap<u32, Who> {
+        let people = self.people.lock();
+        people.iter().map(|(&id, p)| (id, p.0.clone())).collect()
+    }
+
+    /// Whoever closes their last connection is gone: nothing of them stays in the
+    /// registry, so it holds no more people than there are connections.
+    fn leave(&self, id: u32) {
+        let mut people = self.people.lock();
+        let Some(entry) = people.get_mut(&id) else {
+            return;
+        };
+        entry.1 -= 1;
+        if entry.1 > 0 {
+            return;
+        }
+        let who = people.remove(&id).map(|p| p.0);
+        let placed = self.collab.lock().registry.focus_of(id).is_some();
+        match who {
+            Some(who) if placed => self.record_departure(focus_event(&who, None, now_ms())),
+            _ => self.forget_actor(id),
+        }
+        drop(people);
         self.people_changed.notify_one();
     }
 
@@ -570,16 +588,15 @@ impl RepoEngine {
         self.people_list(&self.people.lock())
     }
 
-    fn people_list(&self, people: &BTreeMap<u32, (String, usize)>) -> ServerEvent {
+    fn people_list(&self, people: &BTreeMap<u32, (Who, usize)>) -> ServerEvent {
         let c = self.collab.lock();
         ServerEvent::People {
             people: people
                 .iter()
-                .map(|(&id, (label, _))| {
+                .map(|(&id, (who, _))| {
                     let a = c.registry.get(id);
                     focus_event(
-                        id,
-                        label,
+                        who,
                         a.and_then(|a| a.focus),
                         a.map_or(0, |a| a.last_seen_ms),
                     )
@@ -1255,7 +1272,12 @@ mod tests {
             vel: vec![[0.0; 3]],
         });
         let then = now_ms();
-        engine.record_presence(focus_event(9_000, "ann", Some(node), then));
+        let ann = Who {
+            id: 9_000,
+            name: "ann".into(),
+            number: None,
+        };
+        engine.record_presence(focus_event(&ann, Some(node), then));
         let shown = |at: u64| engine.base_records(at).actors.len();
         assert_eq!(shown(then + STALE_ACTOR_MS - 1), 1);
         assert_eq!(shown(then + STALE_ACTOR_MS), 0);
@@ -1352,6 +1374,7 @@ mod tests {
         let ev = |actor: u32, node: u32, ts: u64| PresenceEvent {
             actor,
             actor_label: format!("a{actor}"),
+            actor_number: None,
             actor_kind: "agent".into(),
             kind: PresenceKind::Update,
             node_ids: vec![node],

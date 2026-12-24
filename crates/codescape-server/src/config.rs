@@ -2,7 +2,7 @@
 //!
 //! Every option is settable as a flag or as an environment variable with the
 //! `CODESCAPE_` prefix. The data directory layout per repository is
-//! `<data>/<repo>/{ids.bin, actors.bin, positions.bin, graphicle/, timeline.jsonl}`.
+//! `<data>/<repo>/{ids.bin, positions.bin, graphicle/, timeline.jsonl}`.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -341,10 +341,6 @@ impl DataLayout {
     /// Persisted id interner.
     pub fn ids(&self) -> PathBuf {
         self.dir.join("ids.bin")
-    }
-    /// Persisted actor id table.
-    pub fn actors(&self) -> PathBuf {
-        self.dir.join("actors.bin")
     }
     /// Warm layout positions.
     pub fn positions(&self) -> PathBuf {

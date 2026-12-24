@@ -109,6 +109,7 @@ impl EngineSink {
                 repo.record_departure(PresenceEvent {
                     actor,
                     actor_label: label.clone(),
+                    actor_number: None,
                     actor_kind: "agent".into(),
                     kind: PresenceKind::Focus,
                     node_ids: vec![],
@@ -152,7 +153,8 @@ impl EngineSink {
         if !repo.admit_actor(
             actor,
             &body.actor,
-            codescape_collab::ActorKind::from_wire(&body.kind),
+            // What comes this way is an agent, whatever it says of itself.
+            codescape_collab::ActorKind::Agent,
             ts,
         ) {
             tracing::warn!(repo = %repo.label, "actor registry full of active actors; activity dropped");
@@ -189,7 +191,8 @@ impl EngineSink {
         repo.record_presence(PresenceEvent {
             actor,
             actor_label: body.actor.clone(),
-            actor_kind: body.kind.clone(),
+            actor_number: None,
+            actor_kind: codescape_collab::ActorKind::Agent.as_str().into(),
             kind,
             node_ids: ids,
             paths: rels,

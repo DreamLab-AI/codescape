@@ -18,7 +18,8 @@ use actix_ws::{AggregatedMessage, Session};
 use codescape_collab::ActorKind;
 use codescape_model::events::{ClientEvent, ServerEvent};
 use codescape_model::{NodeKind, Tier};
-use codescape_server::names::{self, Named, Refusal};
+use codescape_server::names::{self, Refusal};
+use codescape_server::people::{Browser, Member, Who};
 use codescape_server::xr::{classify_text, pong, InboundText};
 use codescape_server::{now_ms, VERSION};
 use futures_util::StreamExt;
@@ -46,8 +47,11 @@ pub struct WsQuery {
     pub session: Option<String>,
     /// Initial LOD tier.
     pub tier: Option<String>,
-    /// Display name (events, voice).
+    /// Display name (events, voice), from pages that cannot introduce themselves.
     pub name: Option<String>,
+    /// The first message will be a `hello` with the name and the browser's token
+    /// (events, voice): neither is put in an address, which proxies write down.
+    pub hello: Option<String>,
 }
 
 fn file_of(repo: &RepoEngine, id: u32) -> Option<u32> {
@@ -112,7 +116,7 @@ pub fn source_ip(st: &AppState, req: &HttpRequest) -> Option<std::net::IpAddr> {
         .client_ip(req.headers(), req.peer_addr().map(|a| a.ip()))
 }
 
-/// Most new names one `/ws/events` connection may take; a refused one costs nothing.
+/// Most new names one `/ws/events` connection may take.
 pub const MAX_RENAMES: u32 = 4;
 /// Marks a connection's command slot free when dropped (also on panic or cancellation).
 pub struct InFlight(pub Arc<std::sync::atomic::AtomicBool>);
@@ -463,25 +467,11 @@ pub async fn events(
         slot,
     } = open(&req, body, &st, &q)?;
     let view = st.view_for(q.session.as_deref(), Tier::L2);
-    let page = page_of(&q, st.conn_id());
-    let name = q.name.clone();
     let st2 = st.clone();
-    let source = source_ip(&st, &req);
-    let session_key = q.session.clone();
+    let q = q.into_inner();
     actix_web::rt::spawn(async move {
         let _slot = slot;
-        events_loop(
-            session,
-            stream,
-            st2,
-            repo,
-            view,
-            name,
-            page,
-            source,
-            session_key,
-        )
-        .await;
+        events_loop(session, stream, st2, repo, view, q).await;
     });
     Ok(res)
 }
@@ -524,41 +514,50 @@ fn roster(st: &AppState, repo: &RepoEngine) -> ServerEvent {
     }
 }
 
-/// What a page's sockets have in common: its session, or this connection alone.
-pub fn page_of(q: &WsQuery, conn: u64) -> String {
-    match q.session.as_deref() {
-        Some(s) if !s.is_empty() && s.len() <= 128 => format!("page-{s}"),
-        _ => format!("conn-{conn}"),
-    }
+/// A connected person: who they are, and their place in this repository.
+pub struct Present {
+    // In this order: off the map before the name is let go.
+    _here: Here,
+    /// Who they are.
+    pub member: Member,
 }
 
-/// Allocate (rate-limited per `source`) and register a person in this repo's registry.
-/// Call only after the WebSocket upgrade, so a refused handshake allocates nothing.
-pub fn register_actor(
+/// Let somebody in under the name `raw`, or under [`names::NAMELESS`] with the reason.
+/// A browser that is here already is who it is, whatever its page calls it.
+pub fn introduce(
     st: &AppState,
-    repo: &RepoEngine,
-    name: &Named,
-    source: Option<std::net::IpAddr>,
-) -> Result<u32, String> {
-    let label = name.as_str();
-    let id = st.actor_id(label, source).map_err(|e| e.to_string())?;
-    if !repo.admit_actor(id, label, ActorKind::Human, now_ms()) {
-        return Err("too many active collaborators; try again later".into());
-    }
-    Ok(id)
+    repo: &Arc<RepoEngine>,
+    browser: Option<Browser>,
+    raw: Option<&str>,
+) -> Result<(Present, Option<Refusal>), String> {
+    let (name, why) = match raw.map(|raw| st.name(raw)) {
+        Some(Ok(name)) => (name, None),
+        Some(Err(why)) => (names::NAMELESS.into(), Some(why)),
+        None => (names::NAMELESS.into(), None),
+    };
+    let why = why.filter(|_| !st.people.is_here(browser.as_ref()));
+    let member = st
+        .join(browser, name)
+        .ok_or("no room for more people on this map")?;
+    let _here = repo.enter(&member);
+    Ok((Present { _here, member }, why))
 }
 
-#[allow(clippy::too_many_arguments)]
+fn you(who: Who) -> ServerEvent {
+    ServerEvent::You {
+        actor: who.id,
+        name: who.name,
+        number: who.number,
+    }
+}
+
 async fn events_loop(
     mut session: Session,
     mut inbound: actix_ws::AggregatedMessageStream,
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
     view: Arc<SharedView>,
-    name: Option<String>,
-    page: String,
-    source: Option<std::net::IpAddr>,
-    session_key: Option<String>,
+    q: WsQuery,
 ) {
     let mut rx = repo.events.subscribe();
     if !send_event(&mut session, &hello(&st, &repo)).await {
@@ -568,38 +567,18 @@ async fn events_loop(
     let floor = st.floor.lock().state();
     let _ = send_event(&mut session, &ServerEvent::Floor(floor)).await;
     let _ = send_event(&mut session, &roster(&st, &repo)).await;
-    let mut label = match name.as_deref().map(|raw| (raw, st.take_name(raw, &page))) {
-        Some((_, Ok(name))) => name,
-        Some((raw, Err(why))) => {
-            // A guest who lost the connection comes back as a new one, without a word.
-            if !names::is_given(raw) {
-                let message = why.to_string();
-                let _ = send_event(&mut session, &ServerEvent::Error { message }).await;
-            }
-            st.give_name("guest", &page)
-        }
-        None => st.give_name("guest", &page),
-    };
-    let mut actor = match register_actor(&st, &repo, &label, source) {
-        Ok(a) => Some(a),
-        Err(message) => {
-            let _ = send_event(&mut session, &ServerEvent::Error { message }).await;
-            None
-        }
-    };
-    // The new one is taken before the old one goes: `=` drops what it replaces last.
-    let mut here: Option<Here> = actor.map(|a| repo.enter(a, label.as_str()));
-    let _ = send_event(&mut session, &repo.people_event()).await;
-    if let Some(actor) = actor {
-        let name = label.as_str().to_owned();
-        let _ = send_event(&mut session, &ServerEvent::You { actor, name }).await;
+    let mut me: Option<Present> = None;
+    // A page that says so introduces itself in its first message. An older one is let
+    // in now, under the name in its address.
+    if q.hello.is_none() {
+        me = let_in(&mut session, &st, &repo, None, q.name.as_deref()).await;
     }
     let mut renames = 0u32;
     let mut hb = Heartbeat::new();
     // One command at a time per connection; cleared by the task when it answers.
     let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ctx = Arc::new(Mutex::new(CommandCtx {
-        actor: actor.unwrap_or(0),
+        actor: me.as_ref().map_or(0, |me| me.member.id()),
         ..Default::default()
     }));
     let (res_tx, mut res_rx) = mpsc::channel::<(ServerEvent, Option<u32>)>(16);
@@ -627,24 +606,28 @@ async fn events_loop(
                     }
                 };
                 match ev {
-                    ClientEvent::Hello { name, kind: k } => {
-                        if names::clean(&name).as_deref() != Some(label.as_str()) || actor.is_none() {
+                    ClientEvent::Hello { name, kind, browser } => {
+                        let agent = ActorKind::from_wire(&kind) == ActorKind::Agent;
+                        let Some(me) = &me else {
+                            let browser = browser.as_deref().and_then(Browser::from_token);
+                            if agent && !send_event(&mut session, &ServerEvent::Error { message: Refusal::Agent.to_string() }).await { break }
+                            let name = (!agent).then_some(name.as_str());
+                            me = let_in(&mut session, &st, &repo, browser, name).await;
+                            ctx.lock().actor = me.as_ref().map_or(0, |me| me.member.id());
+                            continue;
+                        };
+                        if agent || names::clean(&name).as_deref() != Some(me.member.who().name.as_str()) {
                             let taken = if renames >= MAX_RENAMES {
                                 Err(format!("at most {MAX_RENAMES} renames per connection"))
-                            } else if ActorKind::from_wire(&k) == ActorKind::Agent {
+                            } else if agent {
                                 Err(Refusal::Agent.to_string())
                             } else {
-                                st.take_name(&name, &page)
-                                    .map_err(|why| why.to_string())
-                                    .and_then(|name| register_actor(&st, &repo, &name, source).map(|a| (a, name)))
+                                st.name(&name).map_err(|why| why.to_string())
                             };
                             match taken {
-                                Ok((a, name)) => {
+                                Ok(name) => {
                                     renames += 1;
-                                    here = Some(repo.enter(a, name.as_str()));
-                                    label = name;
-                                    actor = Some(a);
-                                    ctx.lock().actor = a;
+                                    st.rename(&me.member, name);
                                 }
                                 Err(message) => {
                                     if !send_event(&mut session, &ServerEvent::Error { message }).await { break }
@@ -652,10 +635,7 @@ async fn events_loop(
                             }
                         }
                         // Whatever was asked for, this is what the others see.
-                        if let Some(actor) = actor {
-                            let name = label.as_str().to_owned();
-                            if !send_event(&mut session, &ServerEvent::You { actor, name }).await { break }
-                        }
+                        if !send_event(&mut session, &you(me.member.who())).await { break }
                     }
                     ClientEvent::Command { text } => {
                         if in_flight.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -687,14 +667,14 @@ async fn events_loop(
                         apply_view_event(&repo, &view, &ev);
                         if let ClientEvent::Focus { node_id } = ev {
                             ctx.lock().focus = (node_id != 0).then_some(node_id);
-                            if let Some(a) = actor {
-                                repo.record_presence(focus_event(a, label.as_str(), (node_id != 0).then_some(node_id), now_ms()));
+                            if let Some(me) = &me {
+                                repo.record_presence(focus_event(&me.member.who(), (node_id != 0).then_some(node_id), now_ms()));
                             }
                         }
                     }
                     ClientEvent::Floor { request } => {
-                        let Some(a) = actor else { continue };
-                        let caller = FloorCaller::Events(session_key.as_deref());
+                        let Some(a) = me.as_ref().map(|me| me.member.id()) else { continue };
+                        let caller = FloorCaller::Events(q.session.as_deref());
                         let result = {
                             let mut f = st.floor.lock();
                             if request { f.request(a, caller, now_ms()) } else { f.release(a, caller, now_ms()) }
@@ -725,8 +705,8 @@ async fn events_loop(
                 if let Some((ev, went)) = r {
                     // Here and not where it was worked out: an answer that comes after the
                     // connection has closed must not put its owner back on the map.
-                    if let (Some(a), Some(id)) = (actor, went) {
-                        repo.record_presence(focus_event(a, label.as_str(), Some(id), now_ms()));
+                    if let (Some(me), Some(id)) = (&me, went) {
+                        repo.record_presence(focus_event(&me.member.who(), Some(id), now_ms()));
                     }
                     if !send_event(&mut session, &ev).await { break }
                 }
@@ -742,9 +722,31 @@ async fn events_loop(
             }
         }
     }
-    drop(here);
+    drop(me);
     // The floor belongs to the voice connection; closing this socket releases nothing.
     let _ = session.close(None).await;
+}
+
+/// [`introduce`] somebody on an events socket, and tell them who they are.
+async fn let_in(
+    session: &mut Session,
+    st: &AppState,
+    repo: &Arc<RepoEngine>,
+    browser: Option<Browser>,
+    raw: Option<&str>,
+) -> Option<Present> {
+    let (me, said) = match introduce(st, repo, browser, raw) {
+        Ok((me, why)) => (Some(me), why.map(|why| why.to_string())),
+        Err(message) => (None, Some(message)),
+    };
+    if let Some(message) = said {
+        let _ = send_event(session, &ServerEvent::Error { message }).await;
+    }
+    let _ = send_event(session, &repo.people_event()).await;
+    if let Some(me) = &me {
+        let _ = send_event(session, &you(me.member.who())).await;
+    }
+    me
 }
 
 #[cfg(test)]

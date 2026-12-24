@@ -52,6 +52,7 @@ pub mod http;
 pub mod ingest_api;
 pub mod names;
 pub mod origin;
+pub mod people;
 pub mod persist;
 pub mod proxy;
 pub mod voice;

@@ -237,65 +237,6 @@ impl IpBuckets {
     }
 }
 
-/// Sliding-window cap on new actor allocations per source address
-/// (`per_window` allocations per `window`). Lookups of known labels never count.
-#[derive(Debug)]
-pub struct AllocLimiter {
-    per_window: usize,
-    window: std::time::Duration,
-    seen: Mutex<std::collections::HashMap<std::net::IpAddr, std::collections::VecDeque<Instant>>>,
-}
-
-impl AllocLimiter {
-    /// New allocations allowed per address per hour.
-    pub const DEFAULT_PER_HOUR: usize = 64;
-    /// Addresses tracked before idle ones are dropped.
-    const MAX_TRACKED: usize = 4096;
-
-    /// `per_window` allocations per `window` per address.
-    pub fn new(per_window: usize, window: std::time::Duration) -> Self {
-        Self {
-            per_window,
-            window,
-            seen: Mutex::new(std::collections::HashMap::new()),
-        }
-    }
-
-    /// The default: 64 per hour.
-    pub fn hourly() -> Self {
-        Self::new(Self::DEFAULT_PER_HOUR, std::time::Duration::from_secs(3600))
-    }
-
-    /// Take one allocation for `ip` at `now`; `false` when the window is full.
-    pub fn try_take_at(&self, ip: std::net::IpAddr, now: Instant) -> bool {
-        let mut g = self.seen.lock();
-        if g.len() >= Self::MAX_TRACKED && !g.contains_key(&ip) {
-            let window = self.window;
-            g.retain(|_, q| {
-                q.back()
-                    .is_some_and(|t| now.saturating_duration_since(*t) < window)
-            });
-        }
-        let q = g.entry(ip).or_default();
-        while q
-            .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) >= self.window)
-        {
-            q.pop_front();
-        }
-        if q.len() >= self.per_window {
-            return false;
-        }
-        q.push_back(now);
-        true
-    }
-
-    /// [`Self::try_take_at`] now.
-    pub fn try_take(&self, ip: std::net::IpAddr) -> bool {
-        self.try_take_at(ip, Instant::now())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -342,21 +283,6 @@ mod tests {
         let v = build_verifier(false).unwrap();
         assert_eq!(v.name(), "open");
         assert!(v.verify_http("GET", "http://x/api/health", None).is_ok());
-    }
-
-    #[test]
-    fn alloc_limiter_caps_per_address_per_window() {
-        let l = AllocLimiter::new(64, Duration::from_secs(3600));
-        let a: std::net::IpAddr = "10.0.0.1".parse().unwrap();
-        let b: std::net::IpAddr = "10.0.0.2".parse().unwrap();
-        let t0 = Instant::now();
-        assert_eq!((0..100).filter(|_| l.try_take_at(a, t0)).count(), 64);
-        assert!(l.try_take_at(b, t0), "addresses are independent");
-        assert!(!l.try_take_at(a, t0 + Duration::from_secs(3599)));
-        assert!(
-            l.try_take_at(a, t0 + Duration::from_secs(3600)),
-            "window slides"
-        );
     }
 
     #[test]

@@ -60,10 +60,12 @@ fn start_in(dir: tempfile::TempDir, with_token: bool, extra: &[&str]) -> Server 
     std::fs::write(repo.join("src/acme.key"), "x").unwrap();
     std::fs::write(dir.path().join("token"), TOKEN).unwrap();
     let (port, ingest) = (free_port(), free_port());
+    let log = std::fs::File::create(dir.path().join("log")).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_codescape-server"));
     cmd.env_clear()
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .env("CODESCAPE_LOG_LEVEL", "debug")
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log))
         .args(["--bind", "127.0.0.1", "--prefer-cuda", "false"])
         .args(["--port", &port.to_string()])
         .args(["--ingest-port", &ingest.to_string()])
@@ -290,10 +292,7 @@ async fn a_network_client_cannot_pass_itself_off_as_an_agent() {
     assert!(e["message"].as_str().unwrap().contains("agent"), "{e}");
     c.send(json!({"type": "focus", "node_id": 1})).await;
     let p = c.next("presence", |_| true).await;
-    assert!(
-        p["actor_label"].as_str().unwrap().starts_with("guest-"),
-        "{p}"
-    );
+    assert_eq!(p["actor_label"], "guest");
     assert_eq!(p["actor_kind"], "human");
 
     // Its name by renaming, and the agent kind under any name.
@@ -373,9 +372,6 @@ async fn everyone_is_told_who_is_connected_and_who_has_gone() {
     assert_eq!(first, [at("ann", Some(1)), at("bob", None)]);
     ann.next("people", |v| people(v).len() == 2).await;
 
-    // A second window under the same name is the same person, until both close.
-    let second = s.client("?name=ann").await;
-    drop(second);
     // A new name replaces the old one.
     bob.send(json!({"type": "hello", "name": "bea", "kind": "human"}))
         .await;
@@ -401,115 +397,279 @@ async fn everyone_is_told_who_is_connected_and_who_has_gone() {
     );
 }
 
-/// What each door makes of a name: `None` when it is refused.
-async fn at_every_door(s: &Server, raw: &str) -> [Option<String>; 4] {
-    let named = |v: Value| v["name"].as_str().unwrap().to_owned();
-    let own = |name: String| (!name.starts_with("guest-")).then_some(name);
-    let query: String = raw.bytes().map(|b| format!("%{b:02X}")).collect();
+/// Everything that anybody was sent, to look for what must not be in it.
+#[derive(Default)]
+struct Heard(String);
 
+impl Heard {
+    async fn all(&mut self, c: &mut Client) {
+        while let Ok(Some(Ok(m))) =
+            tokio::time::timeout(Duration::from_millis(400), c.0.next()).await
+        {
+            self.0 += &m.into_text().unwrap_or_default();
+        }
+    }
+}
+
+fn token(n: u32) -> String {
+    format!("{n:08x}").repeat(4)
+}
+
+/// How a person is listed: name, the server's number, actor id.
+type Listed = (String, Option<u64>, u64);
+
+fn listed(v: &Value) -> Vec<Listed> {
+    let mut l: Vec<Listed> = v["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            // The kind is the server's word, whatever the name says.
+            assert_eq!(p["actor_kind"], "human");
+            (
+                p["actor_label"].as_str().unwrap().to_owned(),
+                p["actor_number"].as_u64(),
+                p["actor"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    l.sort_by_key(|p| p.1);
+    l
+}
+
+impl Server {
+    /// A page that introduces itself, as the client does.
+    async fn page(&self, door: &str, name: &str, token: &str) -> Client {
+        let url = format!("ws://127.0.0.1:{}/ws/{door}?hello=1", self.port);
+        let mut c = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        c.send(json!({"type": "hello", "name": name, "kind": "human", "browser": token}))
+            .await;
+        c
+    }
+
+    async fn xr(&self, name: &str) -> Client {
+        let url = format!("ws://127.0.0.1:{}/ws/presence", self.port);
+        let mut c = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        c.send(json!({"type": "auth", "metadata": {"display_name": name}}))
+            .await;
+        c
+    }
+}
+
+fn name_of(you: &Value) -> String {
+    you["name"].as_str().unwrap().to_owned()
+}
+
+/// What each door makes of a name: an address, a page's first word, a rename, voice, XR.
+async fn at_every_door(s: &Server, raw: &str) -> [String; 5] {
+    let query: String = raw.bytes().map(|b| format!("%{b:02X}")).collect();
     let mut c = s.client(&format!("?name={query}")).await;
-    let by_link = own(named(c.next("you", |_| true).await));
+    let by_link = name_of(&c.next("you", |_| true).await);
     drop(c);
 
-    let mut c = s.client("").await;
+    let mut c = s.page("events", raw, &token(1)).await;
+    let by_hello = name_of(&c.next("you", |_| true).await);
+    drop(c);
+
+    let mut c = s.page("events", "guest", &token(2)).await;
     c.next("you", |_| true).await;
     c.send(json!({"type": "hello", "name": raw, "kind": "human"}))
         .await;
-    let by_rename = own(named(c.next("you", |_| true).await));
+    let by_rename = name_of(&c.next("you", |_| true).await);
     drop(c);
 
     // Voice says nothing about names: who is there is in the list.
-    let mut desk = s.client("?name=desk").await;
-    desk.next("you", |_| true).await;
-    let url = format!("ws://127.0.0.1:{}/ws/voice?name={query}", s.port);
-    let by_voice = match tokio_tungstenite::connect_async(url).await {
-        Err(_) => None,
-        Ok(open) => {
-            let listed = desk
-                .next("people", |v| {
-                    let p = people(v);
-                    p.len() == 3 && p.iter().all(|p| !p.0.starts_with("guest-"))
-                })
-                .await;
-            drop(open);
-            let voice = people(&listed)
-                .into_iter()
-                .map(|p| p.0)
-                .find(|n| n != "desk" && n != "Ann B")
-                .unwrap();
-            (!voice.starts_with("voice-")).then_some(voice)
-        }
-    };
-    drop(desk);
-
-    let url = format!("ws://127.0.0.1:{}/ws/presence", s.port);
-    let mut xr = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
-    xr.send(json!({"type": "auth", "metadata": {"display_name": raw}}))
+    let mut desk = s.page("events", "desk", &token(3)).await;
+    let voice = s.page("voice", raw, &token(4)).await;
+    let list = desk
+        .next("people", |v| {
+            listed(v).len() == 2 && listed(v).iter().any(|p| p.0 == "desk")
+        })
         .await;
-    let joined = xr.next("joined", |_| true).await;
-    let by_xr = own(joined["members"][0]["display_name"]
-        .as_str()
-        .unwrap()
-        .to_owned());
-    [by_link, by_rename, by_voice, by_xr]
+    let by_voice = listed(&list).into_iter().find(|p| p.0 != "desk").unwrap().0;
+    drop((voice, desk));
+
+    let joined = s.xr(raw).await.next("joined", |_| true).await;
+    let by_xr = joined["members"][0]["display_name"].as_str().unwrap();
+    [by_link, by_hello, by_rename, by_voice, by_xr.to_owned()]
 }
 
-/// One rule at every door: what reads as an agent, as somebody here or as a name the
-/// server gives out is refused, and what is let in is let in clean.
+/// One rule at every door. What suggests an agent is let in, as a person's name.
 #[tokio::test(flavor = "multi_thread")]
-async fn every_door_makes_the_same_of_a_hostile_name() {
+async fn every_door_makes_the_same_of_a_name() {
     let s = start(true);
-    s.post(event("robo-dev-3f9a", "session_start", "", None));
-    let mut ann = s.client("?name=Ann%20B").await;
-    ann.next("you", |_| true).await;
+    s.post(event("robo-7b2c", "session_start", "", None));
     for (raw, want) in [
-        ("claude-7b2c.", None),
-        ("claude-7b2c_", None),
-        ("claude-7b2c\u{34f}", None),
-        ("\u{217d}\u{217c}aude-7b2c", None),
-        ("claude-9999<", None),
-        ("Robo Dev 77aa", None),
-        ("\u{410}nn-b", None),
-        ("guest-4", None),
-        ("\u{3164}\u{17b4}", None),
-        ("<b>E\u{34f}ve\u{e3f}\u{202e}", Some("bEve")),
+        // Plainly an agent's.
+        ("claude-3f9a", "guest"),
+        ("Robo 7b2c", "guest"),
+        ("\u{3164}\u{17b4}", "guest"),
+        // Anything else is a name like another.
+        ("my claude-3f9a", "my claude-3f9a"),
+        ("Dr. robo-7b2c", "Dr. robo-7b2c"),
+        ("claude-3f\u{430}9", "claude-3f\u{430}9"),
+        ("A\u{16fe4}n\u{200d}n\u{202e}<b>", "Annb"),
+        ("Arnold", "Arnold"),
+        ("Amold", "Amold"),
+        ("น้ำ", "น้ำ"),
+        ("צ׳רלי", "צ׳רלי"),
+        ("علی\u{200c}رضا", "علی\u{200c}رضا"),
+        ("ジョン・スミス", "ジョン・スミス"),
+        ("Seán O’Brien", "Seán O’Brien"),
+        ("José", "José"),
     ] {
         let got = at_every_door(&s, raw).await;
         println!("{raw:?}: {got:?}");
-        assert_eq!(got, [(); 4].map(|()| want.map(str::to_owned)), "{raw:?}");
-        // Four or five connections each; an address may open ten a second.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(got, [want; 5], "{raw:?}");
+        // Seven connections each; an address may open ten a second.
+        tokio::time::sleep(Duration::from_millis(600)).await;
     }
-    // A refusal says why.
-    let mut c = s.client("?name=ann%20b").await;
-    let why = c.next("error", |_| true).await;
-    assert!(why["message"].as_str().unwrap().contains("Ann B"), "{why}");
 }
 
-/// The page's own sockets share its session, and so a guest's name.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_guest_keeps_its_name_for_its_own_voice_and_nobody_else_can_take_it() {
+async fn two_anns_are_two_people_and_a_squatter_costs_ann_a_number_at_most() {
     let s = start(false);
-    let mut c = s.client("?session=one").await;
-    let me = c.next("you", |_| true).await["name"]
+    let mut desk = s.page("events", "desk", &token(9)).await;
+    let you = |v: Value| {
+        (
+            name_of(&v),
+            v["number"].as_u64(),
+            v["actor"].as_u64().unwrap(),
+        )
+    };
+
+    // The squatter is first, under Ann's name and some that read like it.
+    let mut squatters = vec![];
+    for (n, name) in ["Ann.", "\u{410}nn", "Ann"].into_iter().enumerate() {
+        let mut c = s.page("events", name, &token(20 + n as u32)).await;
+        c.next("you", |_| true).await;
+        squatters.push(c);
+    }
+    let mut ann = s.page("events", "Ann", &token(1)).await;
+    let first = you(ann.next("you", |_| true).await);
+    assert_eq!((first.0.as_str(), first.1), ("Ann", Some(4)));
+    ann.send(json!({"type": "focus", "node_id": 1})).await;
+    let p = desk.next("presence", |v| v["actor_label"] == "Ann").await;
+    assert_eq!(
+        (p["actor"].as_u64(), p["actor_number"].as_u64()),
+        (Some(first.2), Some(4))
+    );
+
+    // Another window, her voice, and a reload: always the same person.
+    let mut window = s.page("events", "whatever", &token(1)).await;
+    assert_eq!(you(window.next("you", |_| true).await), first);
+    let mut voice = s.page("voice", "whatever", &token(1)).await;
+    voice.next("floor", |_| true).await;
+    let l = desk.next("people", |v| listed(v).len() == 5).await;
+    assert!(listed(&l).contains(&first));
+    drop((ann, window, voice));
+    desk.next("people", |v| listed(v).len() == 4).await;
+    let mut ann = s.page("events", "Ann", &token(1)).await;
+    assert_eq!(you(ann.next("you", |_| true).await), first);
+
+    // A new name reaches her voice too, which stays open.
+    let mut voice = s.page("voice", "Ann", &token(1)).await;
+    voice.next("floor", |_| true).await;
+    ann.send(json!({"type": "hello", "name": "Bea", "kind": "human"}))
+        .await;
+    assert_eq!(
+        you(ann.next("you", |_| true).await),
+        ("Bea".into(), None, first.2)
+    );
+    let l = desk
+        .next("people", |v| listed(v).iter().any(|p| p.0 == "Bea"))
+        .await;
+    assert_eq!(listed(&l).len(), 5, "voice is no sixth person");
+
+    // Typing a name, or an old page's address, makes nobody her.
+    let mut old = s.client("?name=Bea").await;
+    let other = you(old.next("you", |_| true).await);
+    assert!(other.1 == Some(2) && other.2 != first.2);
+}
+
+/// The token says which browser it is, so it must stay between that browser and the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browsers_token_is_told_to_nobody_and_written_nowhere() {
+    let s = start_in(
+        tempfile::tempdir().unwrap(),
+        true,
+        &["--share-agent-text=true"],
+    );
+    let secret = "00c0ffee00c0ffee00c0ffee00c0ffee";
+    let mut heard = Heard::default();
+    let mut bob = s.page("events", "Bob", &token(1)).await;
+    let mut ann = s.page("events", "Ann", secret).await;
+    let mut voice = s.page("voice", "Ann", secret).await;
+    let mut xr = s.xr("Ann").await;
+    for m in [
+        json!({"type": "focus", "node_id": 1}),
+        json!({"type": "hello", "name": "Ann B", "kind": "human", "browser": secret}),
+        json!({"type": "hello", "name": "", "kind": "agent", "browser": secret}),
+        json!({"type": "command", "text": "what is everyone doing"}),
+    ] {
+        ann.send(m).await;
+    }
+    for c in [&mut ann, &mut bob, &mut voice, &mut xr] {
+        heard.all(c).await;
+    }
+    for path in ["/api/health", "/api/graph/snapshot"] {
+        heard.0 += &s.get(path).to_string();
+    }
+    assert!(heard.0.contains("Ann B") && heard.0.contains("joined"));
+    assert!(!heard.0.contains(secret), "sent to somebody");
+    let dir = s.dir.path().to_owned();
+    drop((ann, voice));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut files = 0;
+    let mut open = vec![dir];
+    while let Some(d) = open.pop() {
+        // The server's log is among them.
+        for f in std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path()) {
+            if f.is_dir() {
+                open.push(f);
+            } else {
+                files += 1;
+                let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
+                assert!(!text.contains(secret), "{}", f.display());
+            }
+        }
+    }
+    assert!(files > 3);
+    let log = std::fs::read_to_string(s.dir.path().join("log")).unwrap();
+    assert!(log.contains("presence joined"), "the log was looked at");
+}
+
+/// Whoever says what everybody is doing says of each whether it is an agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_says_who_is_an_agent_whatever_they_are_called() {
+    let s = start(true);
+    s.post(event(
+        "claude-3f9a",
+        "post_tool_use",
+        "Read",
+        Some("src/a.rs"),
+    ));
+    // The ingest listener reports agents, whatever it says they are.
+    let mut human = event("robo", "post_tool_use", "Read", Some("src/a.rs"));
+    human["kind"] = json!("human");
+    s.post(human);
+    let mut fake = s.page("events", "my claude-3f9a", &token(1)).await;
+    let mut twin = s.page("events", "my claude 3f9a", &token(2)).await;
+    twin.next("you", |v| v["number"] == 2).await;
+    fake.send(json!({"type": "command", "text": "what is everyone doing"}))
+        .await;
+    let said = fake.next("query", |_| true).await["answer"]
         .as_str()
         .unwrap()
-        .to_owned();
-    assert!(me.starts_with("guest-"));
-    let voice = |session: &str| {
-        let url = format!(
-            "ws://127.0.0.1:{}/ws/voice?name={me}&session={session}",
-            s.port
-        );
-        tokio_tungstenite::connect_async(url)
-    };
-    assert!(voice("two").await.is_err());
-    assert!(voice("one").await.is_ok());
-    // A guest whose connection was lost is a new guest, and is not told off for it.
-    let mut other = s.client(&format!("?name={me}&session=two")).await;
-    let first = other.next_of(&["you", "error"], |_| true).await;
-    assert_eq!(first["type"], "you");
-    assert_ne!(first["name"], me.as_str());
+        .replace(['\u{2068}', '\u{2069}'], "");
+    for want in [
+        "agent “claude-3f9a” ",
+        "agent “robo” ",
+        "person “my claude-3f9a” ",
+        "2nd person called “my claude 3f9a” ",
+    ] {
+        assert!(said.contains(want), "{want}: {said}");
+    }
 }
 
 /// A command answered after its connection closed used to put its owner back on the map.
@@ -618,9 +778,8 @@ async fn a_name_is_cleaned_and_the_browser_is_told_what_became_of_it() {
     for (asked, want, refused) in [
         ("  Ann \u{200b} B ", "Ann B", false),
         ("\u{202e}\u{3164}", "Ann B", true),
-        // No agent has been here yet, but these are made like one's name.
+        // No agent has been here yet, but this is plainly made like one's name.
         ("claude-12ab", "Ann B", true),
-        ("\u{441}laude-12ab", "Ann B", true),
         (long.as_str(), &long[..40], false),
         ("Claude", "Claude", false),
     ] {

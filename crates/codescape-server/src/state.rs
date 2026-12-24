@@ -7,13 +7,15 @@ use std::sync::{Arc, Weak};
 use codescape_collab::{FloorArbiter, PathMap};
 use codescape_model::events::{FloorState, ServerEvent};
 use codescape_model::Tier;
-use codescape_server::agents::Agents;
-use codescape_server::auth::{AllocLimiter, IpBuckets, Verifier};
+use codescape_server::agents::{Agents, MAX_AGENTS};
+use codescape_server::auth::{IpBuckets, Verifier};
 use codescape_server::config::Config;
 use codescape_server::egress::EgressAllowlist;
-use codescape_server::names::{Named, People, Refusal};
+use codescape_server::names::{self, Refusal};
+use codescape_server::now_ms;
 use codescape_server::origin::OriginPolicy;
-use codescape_server::persist::{atomic_write, is_ephemeral_label, ActorIds};
+use codescape_server::people::{Browser, Member, People};
+use codescape_server::persist::actor_id;
 use codescape_server::proxy::{ProxyTrust, PublicOrigin};
 use codescape_server::voice::jev::JevClient;
 use codescape_server::voice::loom::LoomClient;
@@ -151,11 +153,6 @@ impl FloorGate {
         }
     }
 
-    /// `true` when some connection has claimed `actor`.
-    pub fn is_claimed(&self, actor: u32) -> bool {
-        self.claims.contains_key(&actor)
-    }
-
     /// Voice connection `conn` closed: drop its claim and its hold or queue place.
     /// Returns the new state when anything changed. A different connection's claim is untouched.
     pub fn unclaim(&mut self, actor: u32, conn: u64, now_ms: u64) -> Option<FloorState> {
@@ -264,17 +261,6 @@ pub fn try_take_slot(
     }
 }
 
-/// Why an actor id could not be handed out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ActorError {
-    /// The id range is full.
-    #[error("actor id space exhausted")]
-    Exhausted,
-    /// This address allocated too many new actors in the last hour.
-    #[error("too many new actor names from this address; try again later")]
-    RateLimited,
-}
-
 /// Parse a `ClientEvent::View` tier string.
 pub fn parse_tier(s: &str) -> Option<Tier> {
     match s.to_ascii_lowercase().as_str() {
@@ -299,14 +285,8 @@ pub struct AppState {
     pub path_map: PathMap,
     /// The single ASR floor (shared by every repo: there is one ASR).
     pub floor: Mutex<FloorGate>,
-    /// Persisted actor ids (named actors), shared across repos so the floor sees one id space.
-    pub actor_ids: Mutex<ActorIds>,
-    /// Agents reported by ingest: reserved names, departures, last activity.
+    /// Agents reported by ingest: who is here, departures, last activity.
     pub agents: Agents,
-    /// Per-boot ids for anonymous actors (`guest-*`, `voice-*`), never persisted.
-    pub ephemeral_ids: Mutex<ActorIds>,
-    /// New-actor allocations per source address.
-    pub alloc_limiter: AllocLimiter,
     /// WebSocket handshake origin policy.
     pub origins: OriginPolicy,
     /// Public origin per request, and the reverse-proxy trust it carries.
@@ -324,8 +304,7 @@ pub struct AppState {
     sessions: Mutex<HashMap<String, Weak<SharedView>>>,
     /// Set on SIGTERM.
     pub shutdown: Arc<AtomicBool>,
-    anon: AtomicU64,
-    /// The names people have now.
+    /// Everybody who is or was connected.
     pub people: Arc<People>,
     /// WebSocket handshakes per source address.
     connects: IpBuckets,
@@ -340,7 +319,6 @@ impl AppState {
         egress: EgressAllowlist,
         verifier: Arc<dyn Verifier>,
         path_map: PathMap,
-        actor_ids: ActorIds,
         origins: OriginPolicy,
         public: PublicOrigin,
         shutdown: Arc<AtomicBool>,
@@ -357,10 +335,7 @@ impl AppState {
             verifier,
             path_map,
             floor: Mutex::new(FloorGate::new(codescape_collab::DEFAULT_HOLD_CAP_MS)),
-            actor_ids: Mutex::new(actor_ids),
             agents: Agents::default(),
-            ephemeral_ids: Mutex::new(ActorIds::ephemeral()),
-            alloc_limiter: AllocLimiter::hourly(),
             origins,
             public,
             presence: PresenceHub::new(),
@@ -371,7 +346,6 @@ impl AppState {
             jev,
             sessions: Mutex::new(HashMap::new()),
             shutdown,
-            anon: AtomicU64::new(1),
             people: Arc::new(People::default()),
             connects: IpBuckets::new(CONNECT_RATE, CONNECT_BURST),
         }
@@ -425,85 +399,40 @@ impl AppState {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// The actor id of the `n`th agent. Agents come and go all day, so their ids
-    /// are per boot and reused, under keys no client's name can reach.
+    /// The actor id of the `n`th place, over every repository.
+    fn actor_id(&self, n: u32) -> Option<u32> {
+        let len = self.repos.iter().map(|r| r.interner_len()).max();
+        actor_id(n, len.unwrap_or(0))
+    }
+
+    /// The actor id of the `n`th agent.
     pub fn agent_id(&self, n: u32) -> Option<u32> {
-        let max_len = self
-            .repos
-            .iter()
-            .map(|r| r.interner_len())
-            .max()
-            .unwrap_or(0);
-        self.ephemeral_ids
-            .lock()
-            .get_or_alloc(&format!("\u{1}agent:{n}"), max_len)
+        self.actor_id(n)
     }
 
-    /// The id already assigned to `label`, without allocating.
-    pub fn lookup_actor(&self, label: &str) -> Option<u32> {
-        if is_ephemeral_label(label) {
-            self.ephemeral_ids.lock().get(label)
-        } else {
-            self.actor_ids.lock().get(label)
+    /// What `raw` may be called: the one door for every socket. Another person's
+    /// name is no reason to refuse it.
+    pub fn name(&self, raw: &str) -> Result<String, Refusal> {
+        let name = names::clean(raw).ok_or(Refusal::Empty)?;
+        if self.agents.is_agent_name(&name, now_ms()) {
+            return Err(Refusal::Agent);
         }
+        Ok(name)
     }
 
-    /// Actor id for a label, allocated on first use. Named labels are persisted to
-    /// `actors.bin`; `guest-*`/`voice-*` labels get per-boot ids from a separate
-    /// range. A new allocation from a network client (`source`) counts against
-    /// that address's hourly cap; known labels and authenticated ingest
-    /// (`source = None`) never do.
-    pub fn actor_id(
-        &self,
-        label: &str,
-        source: Option<std::net::IpAddr>,
-    ) -> Result<u32, ActorError> {
-        if let Some(id) = self.lookup_actor(label) {
-            return Ok(id);
-        }
-        if let Some(ip) = source {
-            if !self.alloc_limiter.try_take(ip) {
-                return Err(ActorError::RateLimited);
-            }
-        }
-        let max_len = self
-            .repos
-            .iter()
-            .map(|r| r.interner_len())
-            .max()
-            .unwrap_or(0);
-        if is_ephemeral_label(label) {
-            return self
-                .ephemeral_ids
-                .lock()
-                .get_or_alloc(label, max_len)
-                .ok_or(ActorError::Exhausted);
-        }
-        let mut ids = self.actor_ids.lock();
-        let id = ids
-            .get_or_alloc(label, max_len)
-            .ok_or(ActorError::Exhausted)?;
-        let bytes = ids.to_bytes();
-        drop(ids);
-        if let Err(e) = atomic_write(&self.cfg.data_dir.join("actors.bin"), &bytes) {
-            tracing::warn!(error = %e, "persisting actors.bin failed");
-        }
-        Ok(id)
+    /// Add a connection of the person behind `browser`, or of one nobody knows.
+    /// `None` when the graph has left no ids for actors.
+    pub fn join(&self, browser: Option<Browser>, name: String) -> Option<Member> {
+        // Agents have the first places.
+        let id = |slot: u32| self.actor_id(slot + MAX_AGENTS as u32);
+        self.people.join(browser, name, now_ms(), id)
     }
 
-    /// The name `raw` gives `page`, if it may have it: the one door for every socket.
-    pub fn take_name(&self, raw: &str, page: &str) -> Result<Named, Refusal> {
-        self.people
-            .take(raw, page, |name| self.agents.is_agent_name(name))
-    }
-
-    /// A name for somebody who brings none: `guest-N` or `voice-N`.
-    pub fn give_name(&self, prefix: &str, page: &str) -> Named {
-        loop {
-            let n = self.anon.fetch_add(1, Ordering::Relaxed);
-            if let Ok(name) = self.people.give(format!("{prefix}-{n}"), page) {
-                return name;
-            }
+    /// Give `member` a new name wherever they are shown.
+    pub fn rename(&self, member: &Member, name: String) {
+        member.rename(name, now_ms());
+        for repo in &self.repos {
+            repo.renamed(member);
         }
     }
 
@@ -590,7 +519,7 @@ mod tests {
         assert!(
             matches!(g.unclaim(2, 20, 2), Some(FloorState::Held { holder: 1, ref queue }) if queue.is_empty())
         );
-        assert!(!g.is_claimed(2));
+        assert!(!g.claims.contains_key(&2));
         assert!(matches!(g.unclaim(1, 10, 3), Some(FloorState::Free)));
         assert_eq!(
             g.request(1, FloorCaller::Voice(10), 4),
