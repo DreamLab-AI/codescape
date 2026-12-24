@@ -15,6 +15,9 @@ export function groundPoint(cam: THREE.PerspectiveCamera, fx: number, fy: number
   return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
 }
 
+/** What covers the canvas. */
+export const PANELS = '.cs-side, .cs-panel, .cs-palette input';
+
 /** Where the panels are, relative to the canvas. */
 export function panelRects(canvas: Element): Box[] {
   const o = canvas.getBoundingClientRect();
@@ -22,7 +25,7 @@ export function panelRects(canvas: Element): Box[] {
   // On a small screen the side panels scroll inside one sheet, and only the sheet counts.
   const sheet = side !== null && side.getBoundingClientRect().width > 0;
   const boxes: Box[] = [];
-  for (const el of document.querySelectorAll('.cs-side, .cs-panel, .cs-palette input')) {
+  for (const el of document.querySelectorAll(PANELS)) {
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || (sheet && el !== side && side.contains(el))) continue;
     boxes.push({ left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top });

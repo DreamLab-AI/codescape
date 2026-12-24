@@ -14,7 +14,7 @@ import { useScene } from './context';
 import { FLAG_HIGHLIGHT, FLAG_HOVER, FLAG_SELECTED } from './frameState';
 import { labelScore, selectLabels, topK, type Box, type LabelCandidate, type Placed, type SelectOptions } from './labelSelect';
 import { clip, mapLabels, mapScale, MAX_CHARS, type LabelItem } from './mapLabels';
-import { panelRects } from './mapView';
+import { PANELS, panelRects } from './mapView';
 import { Throttle } from './redraw';
 
 const MAX_LABELS = 300;
@@ -191,13 +191,39 @@ export function Labels() {
   const tagsAt = useRef(new Map<number, Shift>());
   const panels = useRef<Box[]>([]);
   const lookAtPanels = useMemo(() => new Throttle(PANELS_MS, invalidate), [invalidate]);
-  useEffect(() => () => lookAtPanels.stop(), [lookAtPanels]);
+  const canvas = useRef<Element | null>(null);
+  // A panel that opens, folds or closes asks for no frame, and the labels under it have to go.
+  useEffect(() => {
+    const look = () => {
+      if (!canvas.current || !lookAtPanels.ready(performance.now())) return;
+      const now = panelRects(canvas.current);
+      if (JSON.stringify(now) !== JSON.stringify(panels.current)) invalidate();
+      panels.current = now;
+    };
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(look);
+    const watch = () => {
+      sizes?.disconnect();
+      for (const el of document.querySelectorAll(PANELS)) sizes?.observe(el);
+    };
+    watch();
+    const tree = new MutationObserver(() => {
+      watch();
+      look();
+    });
+    tree.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      tree.disconnect();
+      sizes?.disconnect();
+      lookAtPanels.stop();
+    };
+  }, [lookAtPanels, invalidate]);
 
   useFrame(({ gl }) => {
     const m = frame.model;
     if (!m || m !== model) return;
     (material.uniforms.uViewport.value as THREE.Vector2).set(size.width, size.height);
     frameNo.current++;
+    canvas.current = gl.domElement;
     // A look refused now is made later, with a frame of its own: the last one has to be right.
     if (lookAtPanels.ready(performance.now())) panels.current = panelRects(gl.domElement);
     camera.updateMatrixWorld();

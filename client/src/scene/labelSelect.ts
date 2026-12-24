@@ -95,6 +95,17 @@ export function selectLabels(candidates: readonly LabelCandidate[], opt: SelectO
       .sort((a, b) => Math.abs(a) - Math.abs(b));
   };
 
+  /** The nearest place in the window off every panel, clear of the labels so far if there is one. */
+  const anywhere = (c: LabelCandidate): Placed => {
+    const downs = [c.y, c.h + 1, height - 1, ...panels.flatMap((p) => [p.top - 2, p.bottom + c.h + 2]), ...out.flatMap((o) => [o.box.top, o.box.bottom + c.h])].map((y) => y - c.y);
+    const spots = downs.flatMap((dy) => sideways(c, Infinity).map((dx) => ({ dx, dy }))).sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy));
+    const inSight = (b: Box) => onScreen(b) && !panels.some((p) => overlaps(b, p));
+    const s = spots.find((d) => clear(boxOf(c, d.dx, d.dy), 0, [])) ?? spots.find((d) => inSight(boxOf(c, d.dx, d.dy))) ?? spots.find((d) => onScreen(boxOf(c, d.dx, d.dy)));
+    // Wider than the window: its beginning is worth most.
+    const { dx, dy } = s ?? { dx: c.w / 2 - c.x, dy: 0 };
+    return { index: c.index, dx, dy, box: boxOf(c, dx, dy) };
+  };
+
   for (const c of order) {
     if (out.length >= opt.max && !c.pinned) break;
     if (c.group !== undefined && groups.has(c.group)) continue;
@@ -115,7 +126,7 @@ export function selectLabels(candidates: readonly LabelCandidate[], opt: SelectO
         at = { index: c.index, dx, dy, box: boxOf(c, dx, dy) };
         break;
       }
-      at ??= { index: c.index, dx: 0, dy: 0, box: boxOf(c, 0, 0) };
+      at ??= anywhere(c);
     } else {
       const gap = kept(c) ? 0 : NEW_GAP;
       const moves = c.slide ? sideways(c, c.slide) : [0];

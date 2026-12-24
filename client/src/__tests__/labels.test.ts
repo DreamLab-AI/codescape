@@ -40,6 +40,17 @@ describe('label selection', () => {
     expect(out[1].box.right).toBeLessThanOrEqual(1000);
   });
 
+  it('keeps such a label whole wherever its node is: in a corner, or in the middle of a wide panel', () => {
+    const panels = [{ left: 100, top: 100, right: 900, bottom: 700 }];
+    for (const [x, y] of [[-5, -3], [1003, 799], [500, 400], [150, 690]]) {
+      const [{ box }] = selectLabels([c(1, x, y, 1, { pinned: true, w: 180, h: 20 })], { ...opt, panels });
+      expect(box.left >= 0 && box.top >= 0 && box.right <= 1000 && box.bottom <= 800, `${x},${y}`).toBe(true);
+      expect(none([box, ...panels]), `${x},${y}`).toBe(true);
+    }
+    // One wider than the window shows its beginning.
+    expect(selectLabels([c(1, 500, 400, 1, { pinned: true, w: 1500 })], opt)[0].box.left).toBe(0);
+  });
+
   it('draws none that a panel, a name tag or the edge would cut', () => {
     const box = { left: 80, top: 80, right: 95, bottom: 90 };
     expect(chosen([c(1, 100, 100, 1)], { panels: [box] })).toEqual([]);
