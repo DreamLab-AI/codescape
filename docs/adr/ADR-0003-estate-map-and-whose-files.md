@@ -52,7 +52,9 @@ The canvas was redrawn sixty times a second with nothing moving.
 ## Consequences
 Upgrading re-reads the repositories once; ids are append-only and the epoch does
 not change, so saved positions, links and timelines stay valid, and new files get
-new ids. A Python or Go dependency between repositories is not read from its
+new ids. The previous version still starts on an upgraded data directory: it
+reads the repositories again, keeps ids, epoch and timeline, and forgets the
+saved places of the files it does not map. A Python or Go dependency between repositories is not read from its
 manifest, so it is not drawn. A dependency used without being declared is not
 drawn either, which includes a relative import or include that reaches into
 another repository. A folder called `vendor` or `generated` that holds the
@@ -62,5 +64,6 @@ repository's own work needs a `-linguist-vendored` line in `.gitattributes`. The
 `cargo test --workspace --locked` (`codescape-ingest` `tests.rs`, `origin.rs`,
 `packages.rs`, `godot.rs`; `codescape-server/tests/live_agents.rs`
 `the_estate_says_what_is_generated_and_shows_no_text`) and `cd client && npm test`
-(`estateMap.test.ts`, `mapScene.test.tsx`). Run on a full-size estate of nine
+(`estateMap.test.ts`, `mapScene.test.tsx`, `redraw.test.tsx`,
+`demandFrames.test.tsx`). Run on a full-size estate of nine
 repositories. Not deployed, so activation is inactive.

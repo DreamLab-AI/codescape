@@ -31,7 +31,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - Nothing is drawn while nothing moves, and only nodes in sight are uploaded. Before, every node was uploaded and the full window redrawn for every screen refresh.
 - The repository list shows size, languages and agents, largest first; its names lead to the repository. The status panel leads with repositories, files and lines, and folds the rest.
 - Halos and heat are steady instead of pulsing.
-- A `.gitignore`d or secret-looking file is still never mapped. An existing data directory is read once more on upgrade; ids, epoch and positions are kept.
+- A file git ignores, now including by `info/exclude` and the user's global excludes, or a secret-looking one, is never mapped. An existing data directory is read once more on upgrade; ids, epoch and positions are kept.
 - Agent halos are a fixed size on screen. Activity events name to browsers only files that are in the graph. Agent ids are per boot, reused, and not persisted in `actors.bin`; at most 512 agents are present at once.
 - Fixed: labels could read past the end of a graph that a delta had just shrunk.
 - The client drops code nothing calls: `Api.search`, the `0x23` decoder and its hook (the server sends `0x23` only to XR), and the lower-case label list only the demo searched. The routes and the wire are unchanged.
@@ -45,6 +45,10 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - Communities are named after the directory most of their files share, or their two most central files; the number stays as the handle for commands. Hulls wrap open files at their own positions without the farthest tenth, and are not drawn at L0.
 
 ### Fixed
+- A small or settled repository opens fitted to the window, and the graph view is measured where its layout stops. A scene at rest is redrawn for a lost and restored WebGL context, a change of device pixel ratio, new community colours and the ageing of agents and their trails.
+- Pressing Map (or Graph) again, or Escape with nothing chosen, returns to the whole map. A scene with no source files says so.
+- A failed analytics pass is tried again.
+- A pipe named like a source file, a pathological `.gitattributes` pattern or a badly broken GDScript file no longer hangs ingest.
 - Questions, search and the inspector wait no longer for the analytics that follow every edit (24 s on nine repositories).
 - Links between repositories, and between crates, that no manifest declares are dropped, as are links between languages that cannot name each other. They came from matching bare names across the whole estate.
 - Packages from outside (`axios`, `https:`) are no longer listed as repositories.
