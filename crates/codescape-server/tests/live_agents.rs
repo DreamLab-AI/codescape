@@ -2,7 +2,7 @@
 //! loopback, ingest over HTTP, the view over `/ws/events`.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -36,12 +36,13 @@ impl Server {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// The port in the line of the log that says this listener is up.
+fn port_in(log: &str, listener: &str) -> Option<u16> {
+    let (upto, _) = log.rsplit_once('\n')?;
+    let line = upto.lines().find(|l| l.contains(listener))?;
+    let (_, port) = line.rsplit_once("127.0.0.1:")?;
+    let digits = port.find(|c: char| !c.is_ascii_digit());
+    port[..digits.unwrap_or(port.len())].parse().ok()
 }
 
 fn start(with_token: bool) -> Server {
@@ -59,16 +60,17 @@ fn start_in(dir: tempfile::TempDir, with_token: bool, extra: &[&str]) -> Server 
     // A file, but none that the graph holds.
     std::fs::write(repo.join("src/acme.key"), "x").unwrap();
     std::fs::write(dir.path().join("token"), TOKEN).unwrap();
-    let (port, ingest) = (free_port(), free_port());
-    let log = std::fs::File::create(dir.path().join("log")).unwrap();
+    let log_path = dir.path().join("log");
+    let log = std::fs::File::create(&log_path).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_codescape-server"));
     cmd.env_clear()
         .env("CODESCAPE_LOG_LEVEL", "debug")
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log))
         .args(["--bind", "127.0.0.1", "--prefer-cuda", "false"])
-        .args(["--port", &port.to_string()])
-        .args(["--ingest-port", &ingest.to_string()])
+        // The server takes free ports itself and says which. A port chosen here could go
+        // to another test before the server has it, and a dial would then find that one.
+        .args(["--port", "0", "--ingest-port", "0"])
         .arg("--data-dir")
         .arg(dir.path().join("data"))
         .arg("--repo")
@@ -77,21 +79,29 @@ fn start_in(dir: tempfile::TempDir, with_token: bool, extra: &[&str]) -> Server 
     if with_token {
         cmd.arg("--ingest-token-file").arg(dir.path().join("token"));
     }
-    let child = cmd.spawn().unwrap();
-    let server = Server {
-        child,
-        port,
-        ingest,
+    let mut server = Server {
+        child: cmd.spawn().unwrap(),
+        port: 0,
+        ingest: 0,
         dir,
     };
     let end = Instant::now() + Duration::from_secs(60);
-    while TcpStream::connect(("127.0.0.1", port)).is_err()
-        || (with_token && TcpStream::connect(("127.0.0.1", ingest)).is_err())
-    {
-        assert!(Instant::now() < end, "server did not start");
+    loop {
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        let ports = (
+            port_in(&log, "main listener up"),
+            port_in(&log, "ingest listener up"),
+        );
+        if let (Some(port), true) = (ports.0, ports.1.is_some() || !with_token) {
+            server.port = port;
+            server.ingest = ports.1.unwrap_or(0);
+            return server;
+        }
+        let ended = server.child.try_wait().unwrap();
+        assert!(ended.is_none(), "server ended with {ended:?}:\n{log}");
+        assert!(Instant::now() < end, "server did not start:\n{log}");
         std::thread::sleep(Duration::from_millis(50));
     }
-    server
 }
 
 fn http(port: u16, request: String) -> (u16, Value) {
@@ -1479,6 +1489,13 @@ async fn one_connection_asks_at_a_pace() {
         }
     }
     assert!(refused > 0);
+    // What only changes the view asks for no work, and is carried out all the same.
+    for k in 0..30 {
+        let text = ["zoom in", "show only rust", "hide tests", "back"][k % 4];
+        c.send(json!({"type": "command", "text": text})).await;
+        let v = c.next_of(&["query", "error"], |_| true).await;
+        assert_eq!(v["asked"], text, "{v}");
+    }
     let mut other = s.client("?name=bob").await;
     other.roster().await;
     other.send(help()).await;

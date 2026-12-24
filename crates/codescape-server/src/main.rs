@@ -160,10 +160,11 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             .map_or(4, |n| n.get())
             .min(MAX_WORKERS),
     )
-    .bind((cfg.bind.as_str(), cfg.port))?
-    .run();
+    .bind((cfg.bind.as_str(), cfg.port))?;
+    // The address that was bound: port 0 is given a free one.
+    tracing::info!(addr = ?main_server.addrs(), "main listener up");
+    let main_server = main_server.run();
     let main_handle = main_server.handle();
-    tracing::info!(addr = %format!("{}:{}", cfg.bind, cfg.port), "main listener up");
 
     let ingest_server = match ingest_token {
         Some(token) => {
@@ -176,10 +177,9 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             .disable_signals()
             .shutdown_timeout(2)
             .workers(2)
-            .bind((cfg.bind.as_str(), cfg.ingest_port))?
-            .run();
-            tracing::info!(addr = %format!("{}:{}", cfg.bind, cfg.ingest_port), "ingest listener up");
-            Some(server)
+            .bind((cfg.bind.as_str(), cfg.ingest_port))?;
+            tracing::info!(addr = ?server.addrs(), "ingest listener up");
+            Some(server.run())
         }
         None => {
             tracing::info!("no CODESCAPE_INGEST_TOKEN_FILE: presence ingest listener disabled");

@@ -380,6 +380,25 @@ pub fn is_plain_command(text: &str) -> bool {
     parse_command(cut_command(text)).is_ok()
 }
 
+/// Whether `text` only moves the camera or changes what is shown, so that the answer
+/// takes the server no work.
+pub fn is_view_command(text: &str) -> bool {
+    use codescape_collab::Command::*;
+    matches!(
+        parse_command(cut_command(text)),
+        Ok(ZoomIn
+            | ZoomOut
+            | Overview
+            | Back
+            | ShowOnly { .. }
+            | ShowAll
+            | HideTests
+            | Replay
+            | Live
+            | StopFollowing)
+    )
+}
+
 /// Text spoken when the model's reply fails validation. The reply is
 /// untrusted and unvalidated, so none of it is echoed (W4COVC-F2).
 fn invalid_reply_answer(_reply: &serde_json::Value) -> String {
