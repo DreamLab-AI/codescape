@@ -19,13 +19,17 @@ export interface AgentRecord {
 
 /** `GET /api/agents/{id}`. */
 export interface AgentWork extends AgentRecord {
-  /** In the order the agent came to them. `node` may have left the graph since. */
+  /** Those on the map when the server answered, in the order the agent came to them. */
   files: { path: string; node: number }[];
-  /** Oldest first; `file` is an index into `files`. */
-  steps: { file: number; ts_ms: number; changed: boolean }[];
+  /** How many others it touched that are no longer on the map: the server names none of them. */
+  gone: number;
+  /** Oldest first; `file` is an index into `files`, null for one that is no longer on the map. */
+  steps: { file: number | null; ts_ms: number; changed: boolean }[];
   /** Earlier actions the server left out of `steps`. */
   omitted: number;
-  /** The server has dropped its oldest events, so there may have been more. */
+  /** Files left out of `files` with them. */
+  unlisted: number;
+  /** The server no longer has its oldest actions, and does not count them. */
   cut: boolean;
   /** Actions on files that were not on the map. */
   unmapped: number;
@@ -44,11 +48,22 @@ export interface WorkRow {
   read: number;
 }
 
+/**
+ * The record as it may be shown now: a file that has left the map since the server
+ * answered goes unnamed like the others, also at a moment of the past when it was there.
+ */
+export function onMap(w: AgentWork, has: (node: number) => boolean): AgentWork {
+  const away = new Set(w.files.flatMap((f, k) => (has(f.node) ? [] : [k])));
+  if (!away.size) return w;
+  return { ...w, gone: w.gone + away.size, steps: w.steps.map((s) => (s.file !== null && away.has(s.file) ? { ...s, file: null } : s)) };
+}
+
 /** One row a file, in the order the agent came to them; up to `until` in a replay. */
 export function workRows(w: AgentWork, until: number | null): WorkRow[] {
   const rows = new Map<number, WorkRow>();
   for (const s of w.steps) {
     if (until !== null && s.ts_ms > until) break;
+    if (s.file === null) continue;
     let row = rows.get(s.file);
     if (!row) rows.set(s.file, (row = { n: rows.size + 1, ...w.files[s.file], times: [], changed: 0, read: 0 }));
     row.times.push({ ts: s.ts_ms, changed: s.changed });
@@ -58,14 +73,14 @@ export function workRows(w: AgentWork, until: number | null): WorkRow[] {
   return [...rows.values()];
 }
 
-/** The way from file to file as pairs of nodes, oldest first. A way gone twice is drawn once, as its latest. */
+/** The way from file to file as pairs of nodes, oldest first. A way gone twice is drawn once, as its latest; one over a file that has left the map is broken there. */
 export function workPath(w: AgentWork, until: number | null): [number, number][] {
   const legs = new Map<string, [number, number]>();
   let from = -1;
   for (const s of w.steps) {
     if (until !== null && s.ts_ms > until) break;
-    const to = w.files[s.file].node;
-    if (from >= 0 && from !== to) {
+    const to = s.file === null ? -1 : w.files[s.file].node;
+    if (from >= 0 && to >= 0 && from !== to) {
       const key = from < to ? `${from}-${to}` : `${to}-${from}`;
       legs.delete(key);
       legs.set(key, [from, to]);
@@ -105,13 +120,15 @@ export function workWindow(rows: readonly WorkRow[], path: [number, number][], a
 }
 
 /** What the list and the map show of the chosen agent's work at this moment: its files, and which of them are joined. */
-export function useWorkShown(): { rows: WorkRow[] } & WorkWindow {
-  const data = useCs((s) => s.work?.data ?? null);
+export function useWorkShown(): { data: AgentWork | null; rows: WorkRow[] } & WorkWindow {
+  const sent = useCs((s) => s.work?.data ?? null);
+  const model = useCs((s) => s.model);
+  const data = useMemo(() => sent && (model ? onMap(sent, (n) => model.index.has(n)) : sent), [sent, model]);
   const at = useCs((s) => s.work?.at ?? null);
   const until = useCs((s) => (s.timeline.mode === 'live' ? null : s.timeline.t));
   const rows = useMemo(() => (data ? workRows(data, until) : []), [data, until]);
   const path = useMemo(() => (data ? workPath(data, until) : []), [data, until]);
-  return useMemo(() => ({ rows, ...workWindow(rows, path, at) }), [rows, path, at]);
+  return useMemo(() => ({ data, rows, ...workWindow(rows, path, at) }), [data, rows, path, at]);
 }
 
 /** `changed 3 files, read 4 others`. */

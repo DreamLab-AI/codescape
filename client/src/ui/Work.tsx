@@ -2,7 +2,7 @@
  * What one agent did: its files in the order it came to them, how often it read and
  * changed each and when. A row leads to its place; its number is drawn there too.
  */
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { familyId, shortName } from '../agents';
 import type { Session } from '../session';
 import { dispatch, useCs, type Actor } from '../store';
@@ -18,20 +18,20 @@ const TIMES = 30;
 /** Marks the file on the map while its row is pointed at or walked over. */
 const point = (node: number | null) => dispatch({ type: 'hover', id: node });
 
-const Row = memo(function Row({ row, here, tab, known, day, go }: { row: WorkRow; here: boolean; tab: boolean; known: boolean; day: string; go: (row: WorkRow) => void }) {
+const Row = memo(function Row({ row, here, tab, day, go }: { row: WorkRow; here: boolean; tab: boolean; day: string; go: (row: WorkRow) => void }) {
   const cut = row.path.lastIndexOf('/') + 1;
   const now = Date.parse(day);
   const last = row.times[row.times.length - 1];
   return (
     <li>
-      <button className={`cs-step${here ? ' cs-on' : ''}`} aria-current={here || undefined} aria-disabled={!known || undefined} tabIndex={tab ? 0 : -1} title={row.path} onClick={() => known && go(row)} onPointerEnter={() => point(row.node)} onPointerLeave={() => point(null)} onFocus={() => point(row.node)} onBlur={() => point(null)}>
+      <button className={`cs-step${here ? ' cs-on' : ''}`} aria-current={here || undefined} tabIndex={tab ? 0 : -1} title={row.path} onClick={() => go(row)} onPointerEnter={() => point(row.node)} onPointerLeave={() => point(null)} onFocus={() => point(row.node)} onBlur={() => point(null)}>
         <span className="cs-num">{row.n}</span>
         <span className="cs-step-name">
           <bdi>{row.path.slice(cut)}</bdi>
         </span>
         <span className={row.changed ? 'cs-accent' : 'cs-dim'}>{howOften(row)}</span>
         <span className="cs-step-dir cs-dim">
-          <bdi>{known ? row.path.slice(0, cut) || 'at the root' : 'no longer on the map'}</bdi>
+          <bdi>{row.path.slice(0, cut) || 'at the root'}</bdi>
         </span>
         <span className="cs-step-when cs-dim">{when(row.times[0].ts, last.ts, now)}</span>
       </button>
@@ -50,7 +50,7 @@ const Row = memo(function Row({ row, here, tab, known, day, go }: { row: WorkRow
 });
 
 function Panel({ session, id }: { session: Session; id: number }) {
-  const data = useCs((s) => (s.work?.actor === id ? s.work.data : null));
+  const { data, rows, whole, from, to } = useWorkShown();
   const error = useCs((s) => s.work?.error ?? null);
   const actors = useCs((s) => s.actors);
   const model = useCs((s) => s.model);
@@ -62,9 +62,9 @@ function Panel({ session, id }: { session: Session; id: number }) {
   const now = useNow(5000);
   const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
-  const [at, setAt] = useState(0);
 
-  // At once when opened and on coming back, then at most every second while it works.
+  // At once when opened and on coming back, then at most every second while it works or
+  // the map changes: a file that comes back may be named again.
   const asked = useRef(-Infinity);
   useEffect(() => {
     const timer = setTimeout(
@@ -78,7 +78,7 @@ function Panel({ session, id }: { session: Session; id: number }) {
       Math.max(0, asked.current + AGAIN_MS - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [session, id, heard, online]);
+  }, [session, id, heard, online, model]);
 
   // Whoever opened it with a press goes on from here, and goes back there; typing is left alone.
   useEffect(() => {
@@ -91,17 +91,19 @@ function Panel({ session, id }: { session: Session; id: number }) {
     };
   }, [id]);
 
-  const { rows, whole, from, to } = useWorkShown();
   const file = useMemo(() => {
     const i = selection === null ? undefined : model?.index.get(selection);
     if (i === undefined) return null;
     return model!.ids[model!.tier[i] === 2 ? model!.parent[i] : i] ?? null;
   }, [selection, model]);
   const here = rows.findIndex((r) => r.node === file);
-  const atEnd = useCs((s) => s.work?.at == null);
+  const rowAt = useCs((s) => s.work?.at ?? null);
+  const atEnd = rowAt === null;
   /** A key or a choice moved the list last: the scrolling that causes is not the reader's. */
   const led = useRef(false);
   const total = rows.length;
+  /** The row the Tab key comes to, and the arrows go on from: the one the map is at. */
+  const at = Math.min(total - 1, rowAt ?? (whole ? 0 : total - 1));
   // A long history opens at its end and stays there while the agent works, until it is moved.
   useEffect(() => {
     if (!whole && atEnd) list.current?.lastElementChild?.scrollIntoView?.({ block: 'end' });
@@ -148,7 +150,6 @@ function Panel({ session, id }: { session: Session; id: number }) {
   useEffect(() => () => point(null), []);
   useEffect(() => {
     if (here < 0) return;
-    setAt(here);
     led.current = true;
     dispatch({ type: 'work_at', at: here });
     list.current?.children[here]?.scrollIntoView?.({ block: 'nearest' });
@@ -172,11 +173,15 @@ function Panel({ session, id }: { session: Session; id: number }) {
     if (to === undefined || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     const next = Math.min(rows.length - 1, Math.max(0, to));
-    setAt(next);
     led.current = true;
-    dispatch({ type: 'work_at', at: next === rows.length - 1 ? null : next });
+    dispatch({ type: 'work_at', at: !whole && next === rows.length - 1 ? null : next });
     list.current.children[next]?.querySelector('button')?.focus();
   };
+  /** The first action there still is, and whether the replay is at a moment before it. */
+  const kept = data?.steps[0]?.ts_ms ?? data?.from_ms;
+  const early = data !== null && until !== null && (until < data.from_ms || ((data.omitted > 0 || data.cut) && until < kept!));
+  const goneNow = !data ? 0 : until === null ? data.gone : data.steps.filter((s) => s.file === null && s.ts_ms <= until).length;
+  const subagents = data?.subagents.filter((a) => until === null || a.from_ms <= until) ?? [];
   const day = new Date(now).toDateString();
   const colour = actors[id] ? familyId(actors[id], actors) : (data?.parent_id ?? id);
   const counted = until === null && data ? data : { changed: rows.filter((r) => r.changed).length, read: rows.filter((r) => !r.changed).length };
@@ -200,21 +205,21 @@ function Panel({ session, id }: { session: Session; id: number }) {
           </div>
         )}
         {!whole && (
-          <div className="cs-dim cs-small cs-window">
-            on the map: files {from + 1} to {to} of {total}
+          <div className="cs-dim cs-small cs-window" role="status">
+            On the map: files {from + 1} to {to} of {total}
           </div>
         )}
       </div>
       {error && !data && (
         <div className="cs-small cs-warn" role="status">
-          The server did not say what it did: {error}
+          {error.startsWith('410') ? 'What it did is no longer kept: newer work took its place.' : `The server did not say what it did: ${error}`}
         </div>
       )}
       {!data && !error && <div className="cs-dim cs-small">Asking the server…</div>}
       {data && (
         <>
           <div className="cs-dim cs-small">
-            {howMuch(counted)}
+            {early ? 'nothing to show' : howMuch(counted)}
             {until === null
               ? ` · ${when(data.from_ms, data.to_ms, now)} · ${data.here ? 'here now' : 'gone'}`
               : ` · until ${clock(until, now, true)}`}
@@ -234,21 +239,35 @@ function Panel({ session, id }: { session: Session; id: number }) {
           {!whole && <div className="cs-dim cs-small">Lines join the files in the order it first came to them. Scroll, or use the arrow keys, to move along.</div>}
           <ol ref={list} className="cs-steps" aria-label="Files, in the order it came to them">
             {rows.map((r, k) => (
-              <Row key={r.path} row={r} here={k === here} tab={k === Math.min(at, rows.length - 1)} known={model?.index.has(r.node) ?? false} day={day} go={go} />
+              <Row key={r.path} row={r} here={k === here} tab={k === at} day={day} go={go} />
             ))}
           </ol>
+          {early && (
+            <div className="cs-dim cs-small" role="status">
+              {until < data.from_ms ? 'It had not come yet.' : `What it did before ${clock(kept!, now, true)} is not kept.`}
+            </div>
+          )}
+          {goneNow > 0 && (
+            <div className="cs-dim cs-small">
+              {until === null
+                ? `${goneNow} ${goneNow === 1 ? 'file that is' : 'files that are'} no longer on the map: counted, not named.`
+                : `${goneNow} ${goneNow === 1 ? 'action' : 'actions'} on files that are no longer on the map.`}
+            </div>
+          )}
           {until === null && data.unmapped > 0 && (
             <div className="cs-dim cs-small">
               {data.unmapped} {data.unmapped === 1 ? 'action' : 'actions'} on files that were not on the map: new, hidden or outside it.
             </div>
           )}
           {data.omitted > 0 && <div className="cs-dim cs-small">{data.omitted.toLocaleString('en-GB')} earlier actions are not listed.</div>}
-          {data.cut && <div className="cs-dim cs-small">The server has dropped its oldest events; there may have been more.</div>}
-          {data.subagents.length > 0 && (
+          {data.unlisted > 0 && <div className="cs-dim cs-small">{data.unlisted.toLocaleString('en-GB')} earlier files are not listed.</div>}
+          {data.cut && <div className="cs-dim cs-small">Its oldest actions are no longer kept, nor counted.</div>}
+          {subagents.length > 0 && (
             <>
-              <div className="cs-section">Its subagents ({data.subagents.length})</div>
+              <div className="cs-section">Its subagents ({subagents.length})</div>
+              {until !== null && <div className="cs-dim cs-small">Those that had come by then, with all they did until now.</div>}
               <ul className="cs-links">
-                {data.subagents.map((a) => (
+                {subagents.map((a) => (
                   <li key={a.id}>
                     <button onClick={() => dispatch({ type: 'work', actor: a.id })}>
                       <span>{shortName(a.label)}</span>

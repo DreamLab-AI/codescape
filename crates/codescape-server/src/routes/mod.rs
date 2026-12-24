@@ -234,9 +234,15 @@ async fn agents(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> HttpRespon
         Ok(r) => r,
         Err(e) => return *e,
     };
-    let list = web::block(move || work::sessions(&repo.collab.lock().timeline, now_ms())).await;
+    let list = web::block(move || {
+        let history = &repo.collab.lock().history;
+        (history.sessions(now_ms()), history.dropped())
+    })
+    .await;
     match list {
-        Ok(agents) => HttpResponse::Ok().json(json!({ "agents": agents })),
+        Ok((agents, dropped)) => {
+            HttpResponse::Ok().json(json!({ "agents": agents, "dropped": dropped }))
+        }
         Err(_) => HttpResponse::InternalServerError().finish(),
     }
 }
@@ -252,10 +258,19 @@ async fn agent_work(
         Err(e) => return *e,
     };
     let id = id.into_inner();
-    let found = web::block(move || work::work_of(&repo.collab.lock().timeline, id, now_ms())).await;
+    let found = web::block(move || {
+        let on_map = repo.current();
+        let history = &repo.collab.lock().history;
+        let work = history.work_of(id, now_ms(), &on_map.files);
+        work.ok_or_else(|| history.has_dropped(id))
+    })
+    .await;
     match found {
-        Ok(Some(w)) => HttpResponse::Ok().json(w.latest(work::MAX_STEPS)),
-        Ok(None) => {
+        Ok(Ok(w)) => HttpResponse::Ok().json(w.latest(work::MAX_STEPS)),
+        Ok(Err(true)) => {
+            HttpResponse::Gone().json(json!({"error": "what this agent did is no longer kept"}))
+        }
+        Ok(Err(false)) => {
             HttpResponse::NotFound().json(json!({"error": "nothing is recorded of this agent"}))
         }
         Err(_) => HttpResponse::InternalServerError().finish(),

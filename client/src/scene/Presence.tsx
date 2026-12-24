@@ -11,6 +11,7 @@ import { doingOf, familyId, shortName, TAG_LIFT } from '../agents';
 import { actorCss, actorHue } from '../colours';
 import { hslToRgb } from '../graph';
 import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
+import type { PresenceEvent } from '../protocol';
 import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
 import { useWorkShown } from '../work';
@@ -149,17 +150,18 @@ function NodeTags({ focus, who, now }: { focus: number; who: Present[]; now: num
   );
 }
 
+/** The live trails to draw: none over a part of a long path, which can be followed only while no other lines cross it. */
+export function trailsOf(actors: readonly Actor[], presence: readonly PresenceEvent[], now: number, whole: boolean): { actor: Actor; nodes: ReturnType<typeof trailOf> }[] {
+  return whole ? actors.slice(0, 32).map((actor) => ({ actor, nodes: trailOf(presence, actor.id, now, TRAIL_LEN) })) : [];
+}
+
 /** Wide lines from node to node, fading into the background with age. */
 function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
   const everyone = useCs((s) => s.actors);
   const { frame } = useScene();
   const presence = useCs((s) => s.presence);
-  // Part of a long path can be followed only while no other lines cross it.
-  const hidden = !useWorkShown().whole;
-  const trails = useMemo(() => {
-    const now = t ?? Date.now();
-    return actors.slice(0, 32).map((a) => ({ actor: a, nodes: trailOf(presence, a.id, now, TRAIL_LEN) }));
-  }, [actors, presence, t]);
+  const { whole } = useWorkShown();
+  const trails = useMemo(() => trailsOf(actors, presence, t ?? Date.now(), whole), [actors, presence, t, whole]);
   const lines = useMemo(() => new FatLines(3.5, 5), []);
   useEffect(() => () => lines.dispose(), [lines]);
 
@@ -168,7 +170,7 @@ function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
     if (!m) return;
     lines.begin(32 * TRAIL_LEN);
     const now = t ?? Date.now();
-    for (const { actor, nodes } of hidden ? [] : trails) {
+    for (const { actor, nodes } of trails) {
       const rgb = hslToRgb(actorHue(familyId(actor, everyone)), 0.85, 0.62);
       for (let k = 1; k < nodes.length; k++) {
         const a = m.index.get(nodes[k - 1].id);

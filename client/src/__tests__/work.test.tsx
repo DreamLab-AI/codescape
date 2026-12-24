@@ -3,10 +3,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentNodes } from '../presence';
-import type { CsState } from '../store';
-import { clock, howMuch, howOften, WINDOW, workPath, workRows, workWindow, type AgentWork } from '../work';
+import type { PresenceEvent } from '../protocol';
+import type { Actor, CsState } from '../store';
+import { clock, howMuch, howOften, onMap, WINDOW, workPath, workRows, workWindow, type AgentWork } from '../work';
 import { Agents } from '../ui/Agents';
 import { Work } from '../ui/Work';
+import { trailsOf } from '../scene/Presence';
 import { legStrength } from '../scene/WorkPath';
 import commands from './fixtures/commands.json';
 import { estate } from './fixtures';
@@ -15,12 +17,12 @@ import { flush, hello, live, type Live } from './live';
 const T = new Date(2026, 11, 24, 14, 0, 0).getTime();
 const MIN = 60_000;
 const FILES: [string, number][] = [['src/a.rs', 10], ['src/deep/b.rs', 20], ['lib/c.rs', 5]];
-/** a read, b read, b changed twice, a read, c read; c is no longer in the graph when `gone`. */
+/** a read, b read, b changed twice, a read, c read. */
 const work = (over: Partial<AgentWork> = {}): AgentWork => ({
   id: 901, label: 'claude-3f9a', here: true, from_ms: T, to_ms: T + 9 * MIN, changed: 1, read: 2,
   files: [{ path: 'src/a.rs', node: 100 }, { path: 'src/deep/b.rs', node: 101 }, { path: 'lib/c.rs', node: 102 }],
   steps: ([[0, 0, false], [1, 2, false], [1, 3, true], [1, 4, true], [0, 5, false], [2, 9, false]] as [number, number, boolean][]).map(([file, m, changed]) => ({ file, ts_ms: T + m * MIN, changed })),
-  omitted: 0, cut: false, unmapped: 0, subagents: [], ...over,
+  gone: 0, omitted: 0, unlisted: 0, cut: false, unmapped: 0, subagents: [], ...over,
 });
 
 describe('the record', () => {
@@ -42,6 +44,24 @@ describe('the record', () => {
     expect(workPath(work(), null)).toEqual([[101, 100], [100, 102]]);
     const many = Array.from({ length: 900 }, (_, k) => ({ file: k % 3, ts_ms: T + k, changed: false }));
     expect(workPath(work({ steps: many }), null)).toHaveLength(3);
+  });
+
+  it('names no file that has left the map, at no moment, and joins none over it', () => {
+    const w = onMap(work(), (n) => n !== 101);
+    expect([w.gone, w.steps.map((s) => s.file)]).toEqual([1, [0, null, null, null, 0, 2]]);
+    expect(workRows(w, null).map((r) => [r.n, r.path])).toEqual([[1, 'src/a.rs'], [2, 'lib/c.rs']]);
+    expect(workRows(w, T + 3 * MIN).map((r) => r.path)).toEqual(['src/a.rs']);
+    expect(workPath(w, T + 5 * MIN)).toEqual([]);
+    expect(workPath(w, null)).toEqual([[100, 102]]);
+    const whole = work();
+    expect(onMap(whole, () => true)).toBe(whole);
+  });
+
+  it('lets the live trails rest over a part of a long path only', () => {
+    const actors = [{ id: 901 }] as Actor[];
+    const seen = [100, 101].map((n, k) => ({ actor: 901, node_ids: [n], ts_ms: T + k })) as PresenceEvent[];
+    expect(trailsOf(actors, seen, T + 2, window(work(), null).whole).map((t) => t.nodes.length)).toEqual([2]);
+    expect(trailsOf(actors, seen, T + 2, window(long(260), null).whole)).toEqual([]);
   });
 
   it('fades the way behind the agent', () => {
@@ -194,15 +214,45 @@ describe('the panel', () => {
     expect(state().work!.actor).toBe(902);
   });
 
-  it('names a file that has left the map, and leads nowhere', async () => {
-    const w = work();
-    w.files[2].node = 999;
-    served['/api/agents/901'] = w;
+  it('drops the name of a file that leaves the map, and asks again when the map changes', async () => {
+    served['/api/agents/901'] = work({ gone: 1 });
     await press(button('What claude-3f9a did'));
     await settle();
-    expect(steps()[2].textContent).toContain('no longer on the map');
-    await press(steps()[2]);
-    expect(state().selection).toBeNull();
+    const asks = () => l.fetched.filter((u) => u.includes('/api/agents/901')).length;
+    const panel = () => box.querySelector('.cs-work')!.textContent;
+    expect(panel()).toContain('c.rs');
+    expect(panel()).toContain('1 file that is no longer on the map: counted, not named.');
+    const revision = state().model!.snapshot.revision;
+    await act(async () => l.session.store.dispatch({ type: 'server', nowMs: T, event: { type: 'delta', from_revision: revision, to_revision: revision + 1, generated_at_ms: T, added_nodes: [], changed_nodes: [], removed_nodes: [102], added_edges: [], removed_edges: [], changed_paths: [] } }));
+    expect(panel()).not.toContain('c.rs');
+    expect(panel()).toContain('2 files that are no longer on the map');
+    // Nor at a moment when it was there.
+    await act(async () => l.session.store.dispatch({ type: 'timeline', patch: { mode: 'paused', t: T + 9 * MIN } }));
+    expect(panel()).not.toContain('c.rs');
+    expect(panel()).toContain('1 action on files that are no longer on the map.');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(asks()).toBe(2);
+  });
+
+  it('says of a moment whose actions are not kept that they are not, and lists who had come by then', async () => {
+    const sub = (id: number, from_ms: number) => ({ id, label: `claude-3f9a/Explore-${id}`, parent: 'claude-3f9a', here: false, from_ms, to_ms: from_ms, changed: 0, read: 1 });
+    served['/api/agents/901'] = work({ from_ms: T - 60 * MIN, omitted: 1500, unlisted: 4, subagents: [sub(1, T - 50 * MIN), sub(2, T + 3 * MIN)] });
+    await press(button('What claude-3f9a did'));
+    await settle();
+    const panel = () => box.querySelector('.cs-work')!.textContent;
+    expect(panel()).toContain('4 earlier files are not listed');
+    expect(panel()).toContain('Its subagents (2)');
+    const go = (t: number) => act(async () => l.session.store.dispatch({ type: 'timeline', patch: { mode: 'paused', t } }));
+    await go(T - MIN);
+    expect(panel()).toContain('What it did before 14:00:00 is not kept.');
+    expect(panel()).not.toContain('no files on this map');
+    expect(panel()).toContain('Its subagents (1)');
+    expect(panel()).toContain('with all they did until now');
+    await go(T - 61 * MIN);
+    expect(panel()).toContain('It had not come yet.');
+    expect(panel()).not.toContain('Its subagents');
+    await go(T + 2 * MIN);
+    expect(panel()).not.toContain('is not kept');
   });
 
   it('says so when the server cannot tell, and forgets the last run of it', async () => {
@@ -236,13 +286,20 @@ describe('the panel', () => {
     expect(steps().filter((b) => b.tabIndex === 0)).toHaveLength(1);
     expect(box.textContent).toContain('1,500 earlier actions are not listed');
     const shown = () => box.querySelector('.cs-window')!.textContent;
-    expect(shown()).toBe('on the map: files 585 to 600 of 600');
+    expect(shown()).toBe('On the map: files 585 to 600 of 600');
+    expect(box.querySelector('.cs-window')!.getAttribute('role')).toBe('status');
+    // The Tab key comes to where the map is, and one arrow goes one row from there.
+    expect(steps()[599].tabIndex).toBe(0);
+    act(() => steps()[599].focus());
+    await key('ArrowUp');
+    expect(document.activeElement).toBe(steps()[598]);
+    expect(shown()).toBe('On the map: files 585 to 600 of 600');
     // The arrows take the map along, and the walked file is marked on it.
     act(() => steps()[0].focus());
     await key('Home');
-    expect(shown()).toBe('on the map: files 1 to 16 of 600');
+    expect(shown()).toBe('On the map: files 1 to 16 of 600');
     for (let k = 0; k < 20; k++) await key('ArrowDown');
-    expect(shown()).toBe('on the map: files 13 to 28 of 600');
+    expect(shown()).toBe('On the map: files 13 to 28 of 600');
     expect(state().hover).toBe(102);
     await key('Escape');
     expect(state().hover).toBeNull();
@@ -264,7 +321,8 @@ describe('the panel', () => {
     expect(state().work!.at).toBe(4);
     await scroll(2000);
     expect(state().work!.at).toBe(54);
-    expect(box.querySelector('.cs-window')!.textContent).toBe('on the map: files 47 to 62 of 100');
+    expect(steps()[54].tabIndex).toBe(0);
+    expect(box.querySelector('.cs-window')!.textContent).toBe('On the map: files 47 to 62 of 100');
     await scroll(3680);
     expect(state().work!.at).toBeNull();
     // A key moves the list too, and the map stays where the key led, however late the scrolling comes.

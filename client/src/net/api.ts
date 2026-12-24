@@ -100,8 +100,8 @@ export class Api {
   }
 
   /** The sessions that have worked here since the server started, the latest first. */
-  agents(signal?: AbortSignal): Promise<{ agents: AgentRecord[] }> {
-    return fetch(this.url('/api/agents'), { signal }).then((r) => json<{ agents: AgentRecord[] }>(r));
+  agents(signal?: AbortSignal): Promise<{ agents: AgentRecord[]; dropped?: number }> {
+    return fetch(this.url('/api/agents'), { signal }).then((r) => json<{ agents: AgentRecord[]; dropped?: number }>(r));
   }
 
   agentWork(id: number, signal?: AbortSignal): Promise<AgentWork> {

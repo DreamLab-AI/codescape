@@ -1,23 +1,34 @@
-//! What agents did, read from the timeline kept in memory: the one source for the
-//! page's list and path, and for the answer to "what did claude do".
+//! What agents did, kept in memory: the one source for the page's list and path, and
+//! for the answer to "what did claude do".
 //!
 //! It goes back to the start of the server at most, holds paths and the kind of
 //! action, and never the text of an event. A file is named only if it was on the map
-//! when it was touched, so a hidden configuration file is counted and not named.
+//! when it was touched and its path is on the map now (BASELINE, I16). So a hidden
+//! configuration file, a deleted file and the old name of a renamed one are counted
+//! and not named, and nothing sent tells one of them from another.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use serde::Serialize;
 
-use codescape_collab::{Entry, TimelineLog};
-use codescape_model::events::PresenceKind;
+use codescape_model::events::{PresenceEvent, PresenceKind};
 
 use crate::agents::STALE_MS;
 
 /// Most actions sent to a page, the latest ones.
 pub const MAX_STEPS: usize = 2000;
+/// Most touches of a file kept of one agent, the latest ones.
+const MAX_KEPT: usize = 10_000;
+/// Most touches kept of all agents together.
+const MAX_KEPT_IN_ALL: usize = 100_000;
+/// Most agents kept, subagents counted.
+const MAX_AGENTS: usize = 5_000;
 /// Most sessions listed, the latest ones.
 pub const MAX_LISTED: usize = 200;
+
+/// The files on the map at this moment, by path, with their node ids.
+pub type OnMap = HashMap<Arc<str>, u32>;
 
 /// An agent, and how much it did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,26 +46,26 @@ pub struct Agent {
     pub from_ms: u64,
     /// See `from_ms`.
     pub to_ms: u64,
-    /// Files it changed.
+    /// Files it changed, on the map now or not.
     pub changed: usize,
     /// Files it read and did not change.
     pub read: usize,
 }
 
-/// A file an agent touched.
+/// A file an agent touched that is on the map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct File {
     /// Repository-relative path.
     pub path: String,
-    /// Its node id. The file may have left the graph since.
+    /// Its node id.
     pub node: u32,
 }
 
 /// One action on one file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Step {
-    /// Index into [`Work::files`].
-    pub file: usize,
+    /// Index into [`Work::files`]; `None` for a file that is no longer on the map.
+    pub file: Option<usize>,
     /// Unix milliseconds.
     pub ts_ms: u64,
     /// Changed it, or only read it.
@@ -67,13 +78,18 @@ pub struct Work {
     /// Who, and how much.
     #[serde(flatten)]
     pub agent: Agent,
-    /// Its files, in the order it came to them.
+    /// Its files that are on the map, in the order it came to them.
     pub files: Vec<File>,
+    /// How many others it touched that are no longer on the map.
+    pub gone: usize,
     /// Its actions, oldest first.
     pub steps: Vec<Step>,
     /// Earlier actions left out of `steps`.
     pub omitted: usize,
-    /// The timeline has dropped its oldest events, so there may have been more.
+    /// Files that are on the map and left out of `files`, because all that was done to
+    /// them is in the actions left out.
+    pub unlisted: usize,
+    /// Its oldest actions are no longer kept, nor counted.
     pub cut: bool,
     /// Actions on files that were not on the map: new, hidden or outside it.
     pub unmapped: usize,
@@ -82,36 +98,44 @@ pub struct Work {
     pub parent_id: Option<u32>,
     /// Its subagents, in the order they came.
     pub subagents: Vec<Agent>,
+    /// The file it touched most, and how often, when that was more than once and the
+    /// file is on the map.
+    #[serde(skip)]
+    pub most_touched: Option<(String, usize)>,
 }
 
-struct Touch<'a> {
-    path: &'a str,
-    node: u32,
+/// One file in one action.
+struct Touch {
+    path: Arc<str>,
     ts_ms: u64,
     changed: bool,
 }
 
-struct Seen<'a> {
-    label: &'a str,
-    parent: Option<&'a str>,
+/// What is kept of one agent.
+struct Past {
+    label: String,
+    parent: Option<String>,
     from_ms: u64,
     to_ms: u64,
     left: bool,
-    touches: Vec<Touch<'a>>,
+    /// Oldest first.
+    touches: VecDeque<Touch>,
+    /// Its oldest touches have been dropped.
+    cut: bool,
     unmapped: usize,
 }
 
-impl Seen<'_> {
+impl Past {
     fn agent(&self, id: u32, now_ms: u64) -> Agent {
         let mut files: HashMap<&str, bool> = HashMap::new();
         for t in &self.touches {
-            *files.entry(t.path).or_default() |= t.changed;
+            *files.entry(&t.path).or_default() |= t.changed;
         }
         let changed = files.values().filter(|&&c| c).count();
         Agent {
             id,
-            label: self.label.to_owned(),
-            parent: self.parent.map(str::to_owned),
+            label: self.label.clone(),
+            parent: self.parent.clone(),
             here: !self.left && now_ms.saturating_sub(self.to_ms) < STALE_MS,
             from_ms: self.from_ms,
             to_ms: self.to_ms,
@@ -121,117 +145,173 @@ impl Seen<'_> {
     }
 }
 
-fn read(log: &TimelineLog) -> BTreeMap<u32, Seen<'_>> {
-    let mut all: BTreeMap<u32, Seen<'_>> = BTreeMap::new();
-    for e in log.iter() {
-        let Entry::Presence(ev) = &e.entry else {
-            continue;
-        };
+/// What every agent did. Only an event that the ingest listener reported of an agent
+/// gets in, so nothing a visitor sends can take the place of any of it. It is bounded
+/// for one agent, so that a busy one pushes out nobody, and in all: then whoever has
+/// been silent longest is dropped whole.
+#[derive(Default)]
+pub struct History {
+    agents: BTreeMap<u32, Past>,
+    /// Touches of all agents together.
+    touches: usize,
+    /// Agents that have been dropped.
+    dropped: HashSet<u32>,
+}
+
+impl History {
+    /// Take in one event; anything but an agent's is passed over.
+    pub fn record(&mut self, ev: &PresenceEvent) {
         let Some(state) = &ev.agent else {
-            continue;
+            return;
         };
-        let seen = all.entry(ev.actor).or_insert_with(|| Seen {
-            label: &ev.actor_label,
+        let past = self.agents.entry(ev.actor).or_insert_with(|| Past {
+            label: ev.actor_label.clone(),
             parent: None,
             from_ms: ev.ts_ms,
             to_ms: ev.ts_ms,
             left: false,
-            touches: vec![],
+            touches: VecDeque::new(),
+            cut: false,
             unmapped: 0,
         });
-        seen.parent = state.parent.as_deref();
-        seen.to_ms = ev.ts_ms;
-        seen.left = state.action == "left";
+        past.from_ms = past.from_ms.min(ev.ts_ms);
+        // An event may come after a later one.
+        if ev.ts_ms >= past.to_ms {
+            past.to_ms = ev.ts_ms;
+            past.parent.clone_from(&state.parent);
+            past.left = state.action == "left";
+        }
         let changes = matches!(state.action.as_str(), "edit" | "write");
         let changed = match ev.kind {
-            PresenceKind::Update | PresenceKind::Create | PresenceKind::Delete => true,
+            PresenceKind::Update | PresenceKind::Create | PresenceKind::Delete => Some(true),
             // An edit reported as a query is only about to happen.
-            PresenceKind::Query if !changes => false,
-            _ => continue,
+            PresenceKind::Query if !changes => Some(false),
+            _ => None,
         };
-        if ev.node_ids.is_empty() && (changed || state.action == "read") {
-            seen.unmapped += 1;
-        }
-        // A path given twice in one event has one node.
-        let mut paths: Vec<&String> = vec![];
-        for p in &ev.paths {
-            if !paths.contains(&p) {
-                paths.push(p);
+        if let Some(changed) = changed {
+            if ev.node_ids.is_empty() && (changed || state.action == "read") {
+                past.unmapped += 1;
+            }
+            // A path given twice in one event has one node.
+            let mut paths: Vec<&String> = vec![];
+            for p in &ev.paths {
+                if !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+            for path in paths.into_iter().take(ev.node_ids.len()) {
+                let at = past.touches.partition_point(|t| t.ts_ms <= ev.ts_ms);
+                let touch = Touch {
+                    path: path.as_str().into(),
+                    ts_ms: ev.ts_ms,
+                    changed,
+                };
+                past.touches.insert(at, touch);
+                self.touches += 1;
+            }
+            while past.touches.len() > MAX_KEPT {
+                past.touches.pop_front();
+                past.cut = true;
+                self.touches -= 1;
             }
         }
-        let files = paths.into_iter().zip(&ev.node_ids);
-        seen.touches.extend(files.map(|(path, &node)| Touch {
-            path,
-            node,
-            ts_ms: ev.ts_ms,
-            changed,
-        }));
-    }
-    all
-}
-
-/// Every agent the timeline knows, whoever did something last first.
-pub fn everyone(log: &TimelineLog, now_ms: u64) -> Vec<Agent> {
-    let mut all: Vec<Agent> = read(log)
-        .iter()
-        .map(|(&id, seen)| seen.agent(id, now_ms))
-        .collect();
-    all.sort_by_key(|a| std::cmp::Reverse((a.to_ms, a.id)));
-    all
-}
-
-/// The latest sessions, for a list to choose from. A subagent is found through its
-/// session, unless the timeline no longer has that.
-pub fn sessions(log: &TimelineLog, now_ms: u64) -> Vec<Agent> {
-    let mut all = everyone(log, now_ms);
-    let labels: std::collections::HashSet<String> = all.iter().map(|a| a.label.clone()).collect();
-    all.retain(|a| a.parent.as_ref().is_none_or(|p| !labels.contains(p)));
-    all.truncate(MAX_LISTED);
-    all
-}
-
-/// What the agent `id` did, or `None` when the timeline has nothing of it.
-pub fn work_of(log: &TimelineLog, id: u32, now_ms: u64) -> Option<Work> {
-    let all = read(log);
-    let seen = all.get(&id)?;
-    let mut index: HashMap<&str, usize> = HashMap::new();
-    let mut files: Vec<File> = vec![];
-    let steps = seen.touches.iter().map(|t| {
-        let file = *index.entry(t.path).or_insert_with(|| {
-            files.push(File {
-                path: t.path.to_owned(),
-                node: t.node,
-            });
-            files.len() - 1
-        });
-        // A file that went and came back is where it is now.
-        files[file].node = t.node;
-        Step {
-            file,
-            ts_ms: t.ts_ms,
-            changed: t.changed,
+        while self.touches > MAX_KEPT_IN_ALL || self.agents.len() > MAX_AGENTS {
+            let others = self.agents.iter().filter(|(&id, _)| id != ev.actor);
+            let Some((&id, _)) = others.min_by_key(|(_, p)| p.to_ms) else {
+                break;
+            };
+            self.touches -= self.agents.remove(&id).map_or(0, |p| p.touches.len());
+            self.dropped.insert(id);
         }
-    });
-    let steps = steps.collect();
-    let mut subagents: Vec<Agent> = all
-        .iter()
-        .filter(|(_, s)| s.parent == Some(seen.label))
-        .map(|(&id, s)| s.agent(id, now_ms))
-        .collect();
-    subagents.sort_by_key(|a| (a.from_ms, a.id));
-    Some(Work {
-        agent: seen.agent(id, now_ms),
-        files,
-        steps,
-        omitted: 0,
-        cut: log.len() == log.capacity(),
-        unmapped: seen.unmapped,
-        parent_id: seen
-            .parent
-            .and_then(|p| all.iter().rev().find(|(_, s)| s.label == p))
-            .map(|(&id, _)| id),
-        subagents,
-    })
+    }
+
+    /// How many agents are no longer kept.
+    pub fn dropped(&self) -> usize {
+        self.dropped.len()
+    }
+
+    /// Whether this agent worked here and is no longer kept.
+    pub fn has_dropped(&self, id: u32) -> bool {
+        self.dropped.contains(&id)
+    }
+
+    /// Every agent that is kept, whoever did something last first.
+    pub fn everyone(&self, now_ms: u64) -> Vec<Agent> {
+        let all = self.agents.iter();
+        let mut all: Vec<Agent> = all.map(|(&id, p)| p.agent(id, now_ms)).collect();
+        all.sort_by_key(|a| std::cmp::Reverse((a.to_ms, a.id)));
+        all
+    }
+
+    /// The latest sessions, for a list to choose from. A subagent is found through its
+    /// session, unless that is no longer kept.
+    pub fn sessions(&self, now_ms: u64) -> Vec<Agent> {
+        let mut all = self.everyone(now_ms);
+        let labels: HashSet<String> = all.iter().map(|a| a.label.clone()).collect();
+        all.retain(|a| a.parent.as_ref().is_none_or(|p| !labels.contains(p)));
+        all.truncate(MAX_LISTED);
+        all
+    }
+
+    /// What the agent `id` did, or `None` when nothing of it is kept. Only files in
+    /// `on_map` are named.
+    pub fn work_of(&self, id: u32, now_ms: u64, on_map: &OnMap) -> Option<Work> {
+        let past = self.agents.get(&id)?;
+        // Where each path it touched is in `files`, and how often it touched it.
+        let mut index: HashMap<&str, (Option<usize>, usize)> = HashMap::new();
+        let mut files: Vec<File> = vec![];
+        let mut steps = vec![];
+        for t in &past.touches {
+            let (file, times) = index.entry(&t.path).or_insert_with(|| {
+                let named = on_map.get(&t.path).map(|&node| {
+                    files.push(File {
+                        path: t.path.to_string(),
+                        node,
+                    });
+                    files.len() - 1
+                });
+                (named, 0)
+            });
+            *times += 1;
+            steps.push(Step {
+                file: *file,
+                ts_ms: t.ts_ms,
+                changed: t.changed,
+            });
+        }
+        // Of files touched equally often the first; none if one that has gone was touched as often.
+        let most = index
+            .values()
+            .max_by_key(|(file, n)| (*n, file.is_none(), std::cmp::Reverse(*file)));
+        let most_touched = most
+            .filter(|(_, n)| *n > 1)
+            .and_then(|&(file, n)| Some((files[file?].path.clone(), n)));
+        let gone = index.values().filter(|(file, _)| file.is_none()).count();
+        let mut subagents: Vec<Agent> = self
+            .agents
+            .iter()
+            .filter(|(_, p)| p.parent.as_ref() == Some(&past.label))
+            .map(|(&id, p)| p.agent(id, now_ms))
+            .collect();
+        subagents.sort_by_key(|a| (a.from_ms, a.id));
+        Some(Work {
+            agent: past.agent(id, now_ms),
+            files,
+            gone,
+            steps,
+            omitted: 0,
+            unlisted: 0,
+            cut: past.cut,
+            unmapped: past.unmapped,
+            parent_id: past
+                .parent
+                .as_ref()
+                .and_then(|label| self.agents.iter().rev().find(|(_, p)| p.label == *label))
+                .map(|(&id, _)| id),
+            subagents,
+            most_touched,
+        })
+    }
 }
 
 impl Work {
@@ -245,30 +325,24 @@ impl Work {
         let mut moved: HashMap<usize, usize> = HashMap::new();
         let mut files = vec![];
         for step in &mut self.steps {
-            step.file = *moved.entry(step.file).or_insert_with(|| {
-                files.push(self.files[step.file].clone());
+            let Some(file) = step.file else {
+                continue;
+            };
+            step.file = Some(*moved.entry(file).or_insert_with(|| {
+                files.push(self.files[file].clone());
                 files.len() - 1
-            });
+            }));
         }
+        self.unlisted = self.files.len() - files.len();
         self.files = files;
         self
-    }
-
-    /// The file it touched most, and how often, when that was more than once.
-    pub fn most_touched(&self) -> Option<(&str, usize)> {
-        let mut times = vec![0; self.files.len()];
-        for s in &self.steps {
-            times[s.file] += 1;
-        }
-        let (file, &n) = times.iter().enumerate().rev().max_by_key(|(_, &n)| n)?;
-        (n > 1).then(|| (self.files[file].path.as_str(), n))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codescape_model::events::{AgentState, PresenceEvent};
+    use codescape_model::events::AgentState;
 
     fn ev(actor: u32, kind: PresenceKind, action: &str, path: &str, ts: u64) -> PresenceEvent {
         let (label, parent) = match actor {
@@ -298,9 +372,17 @@ mod tests {
         }
     }
 
-    fn log(events: Vec<PresenceEvent>) -> TimelineLog {
-        let mut log = TimelineLog::new(10_000);
-        events.into_iter().for_each(|e| log.push_presence(e));
+    fn on_map(paths: &[&str]) -> OnMap {
+        paths
+            .iter()
+            .zip(1..)
+            .map(|(&p, id)| (p.into(), id))
+            .collect()
+    }
+
+    fn log(events: Vec<PresenceEvent>) -> History {
+        let mut log = History::default();
+        events.iter().for_each(|e| log.record(e));
         log
     }
 
@@ -324,7 +406,8 @@ mod tests {
             ev(3, Query, "read", "a.rs", 41),
             ev(1, Focus, "left", "", 60),
         ]);
-        let w = work_of(&log, 1, 61).unwrap();
+        let map = on_map(&["a.rs", "b.rs", "z.rs"]);
+        let w = log.work_of(1, 61, &map).unwrap();
         let paths: Vec<&str> = w.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.rs", "b.rs"]);
         let steps: Vec<_> = w
@@ -335,26 +418,26 @@ mod tests {
         assert_eq!(
             steps,
             [
-                (0, 20, false),
-                (1, 30, false),
-                (1, 40, true),
-                (0, 50, false)
+                (Some(0), 20, false),
+                (Some(1), 30, false),
+                (Some(1), 40, true),
+                (Some(0), 50, false)
             ]
         );
+        assert!(!serde_json::to_string(&w).unwrap().contains("secret"));
         assert_eq!((w.agent.changed, w.agent.read, w.unmapped), (1, 1, 1));
         assert_eq!((w.agent.from_ms, w.agent.to_ms), (10, 60));
         assert!(!w.agent.here && !w.cut);
         assert_eq!(w.subagents.len(), 1);
-        assert_eq!(work_of(&log, 2, 61).unwrap().parent_id, Some(1));
-        assert_eq!(w.most_touched(), Some(("a.rs", 2)));
-        assert!(!serde_json::to_string(&w).unwrap().contains("secret"));
+        assert_eq!(log.work_of(2, 61, &map).unwrap().parent_id, Some(1));
+        assert_eq!((w.most_touched, w.gone), (Some(("a.rs".into(), 2)), 0));
         assert!(
-            work_of(&log, 9, 61).is_none(),
+            log.work_of(9, 61, &map).is_none(),
             "a person's past is not shown"
         );
         let ids = |l: Vec<Agent>| l.iter().map(|a| (a.id, a.here)).collect::<Vec<_>>();
-        assert_eq!(ids(sessions(&log, 61)), [(1, false), (3, true)]);
-        assert_eq!(ids(sessions(&log, 41 + STALE_MS)), [(1, false), (3, false)]);
+        assert_eq!(ids(log.sessions(61)), [(1, false), (3, true)]);
+        assert_eq!(ids(log.sessions(41 + STALE_MS)), [(1, false), (3, false)]);
     }
 
     #[test]
@@ -363,13 +446,102 @@ mod tests {
         let log = log((0..50)
             .map(|k| ev(1, PresenceKind::Query, "read", &name(k), k))
             .collect());
-        let w = work_of(&log, 1, 50).unwrap().latest(3);
+        let names: Vec<String> = (0..7).map(name).collect();
+        let map = on_map(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let w = log.work_of(1, 50, &map).unwrap().latest(3);
         assert_eq!((w.steps.len(), w.omitted, w.agent.read), (3, 47, 7));
+        assert_eq!((w.files.len(), w.unlisted), (3, 4));
         let last: Vec<_> = w
             .steps
             .iter()
-            .map(|s| (w.files[s.file].path.clone(), s.ts_ms))
+            .map(|s| (w.files[s.file.unwrap()].path.clone(), s.ts_ms))
             .collect();
         assert_eq!(last, [(name(47), 47), (name(48), 48), (name(49), 49)]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_on_the_map_now_is_counted_and_in_no_way_named() {
+        use PresenceKind::{Query, Update};
+        let log = log(vec![
+            ev(1, Query, "read", "a.rs", 10),
+            ev(1, Update, "edit", "gone/x.rs", 20),
+            ev(1, Query, "read", "gone/y.rs", 30),
+            ev(1, Query, "read", "gone/x.rs", 40),
+            ev(1, Query, "read", "b.rs", 50),
+        ]);
+        let w = log.work_of(1, 60, &on_map(&["b.rs", "a.rs"])).unwrap();
+        assert_eq!((w.agent.changed, w.agent.read, w.gone), (1, 3, 2));
+        assert_eq!(w.most_touched, None, "it was one that has gone");
+        let sent = serde_json::to_value(w.latest(4)).unwrap();
+        assert_eq!(
+            sent["files"],
+            serde_json::json!([{"path": "b.rs", "node": 1}])
+        );
+        assert_eq!(
+            sent["steps"],
+            serde_json::json!([
+                {"file": null, "ts_ms": 20, "changed": true},
+                {"file": null, "ts_ms": 30, "changed": false},
+                {"file": null, "ts_ms": 40, "changed": false},
+                {"file": 0, "ts_ms": 50, "changed": false}
+            ])
+        );
+        // Back on the map, it has its name again, and the node it is now.
+        let w = log.work_of(1, 60, &on_map(&["gone/x.rs"])).unwrap();
+        assert_eq!((w.files.len(), w.files[0].node, w.gone), (1, 1, 3));
+        assert_eq!(w.most_touched, Some(("gone/x.rs".into(), 2)));
+    }
+
+    #[test]
+    fn a_file_read_again_after_a_change_still_counts_as_changed() {
+        use PresenceKind::{Query, Update};
+        let log = log(vec![
+            ev(1, Update, "edit", "a.rs", 10),
+            ev(1, Query, "read", "a.rs", 20),
+        ]);
+        let w = log.work_of(1, 30, &on_map(&["a.rs"])).unwrap();
+        assert_eq!((w.agent.changed, w.agent.read), (1, 0));
+    }
+
+    #[test]
+    fn a_busy_agent_loses_its_own_past_and_nobody_elses() {
+        let mut log = log(vec![ev(3, PresenceKind::Query, "read", "a.rs", 1)]);
+        let most = MAX_KEPT as u64;
+        for ts in 0..most + 5 {
+            log.record(&ev(1, PresenceKind::Query, "read", "b.rs", ts));
+        }
+        let map = on_map(&["a.rs", "b.rs"]);
+        let w = log.work_of(1, most, &map).unwrap();
+        assert_eq!(
+            (w.steps.len(), w.steps[0].ts_ms, w.cut),
+            (MAX_KEPT, 5, true)
+        );
+        assert_eq!(w.agent.from_ms, 0, "when it came is known still");
+        let w = log.work_of(3, most, &map).unwrap();
+        assert_eq!((w.steps.len(), w.cut, log.dropped()), (1, false, 0));
+    }
+
+    #[test]
+    fn when_there_is_too_much_whoever_was_silent_longest_is_dropped() {
+        let read = |actor: u32, ts: u64| ev(actor, PresenceKind::Query, "read", "a.rs", ts);
+        let agents = (MAX_KEPT_IN_ALL / MAX_KEPT) as u32;
+        let mut log = History::default();
+        for actor in 10..10 + agents {
+            for _ in 0..MAX_KEPT {
+                log.record(&read(actor, u64::from(actor)));
+            }
+        }
+        assert_eq!(log.dropped(), 0);
+        // One that comes late with an old event does not drop itself.
+        log.record(&read(5, 1));
+        assert!(log.has_dropped(10) && !log.has_dropped(11) && !log.has_dropped(5));
+        assert!(log.work_of(10, 50, &OnMap::new()).is_none());
+        assert_eq!(log.touches, MAX_KEPT_IN_ALL - MAX_KEPT + 1);
+
+        let mut log = History::default();
+        for actor in 0..MAX_AGENTS as u32 + 3 {
+            log.record(&read(actor, u64::from(actor)));
+        }
+        assert_eq!((log.agents.len(), log.dropped()), (MAX_AGENTS, 3));
     }
 }

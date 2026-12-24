@@ -435,7 +435,13 @@ fn the_worker(
                 called(one)
             )
         }
-        _ => format!("No agent called {asked} has worked here since the server started."),
+        _ => match repo.collab.lock().history.dropped() {
+            0 => format!("No agent called {asked} has worked here since the server started."),
+            n => format!(
+                "Nothing is kept of an agent called {asked}; {} dropped to make room.",
+                count(n, "earlier agent was", "earlier agents were")
+            ),
+        },
     };
     None
 }
@@ -487,11 +493,25 @@ fn told(w: &work::Work, now_ms: u64) -> String {
     if last.ts_ms - first.ts_ms >= 1000 {
         said.push_str(&format!(" in {}", span(last.ts_ms - first.ts_ms)));
     }
-    if let Some((path, n)) = w.most_touched() {
+    if let Some((path, n)) = &w.most_touched {
         said.push_str(&format!(", most often {} ({n} times)", tail(path)));
     }
+    match (w.gone, w.agent.changed + w.agent.read) {
+        (0, _) => {}
+        (1, 1) => said.push_str("; it is no longer on the map"),
+        (gone, all) if gone == all => said.push_str("; none of them is on the map any more"),
+        (1, _) => said.push_str("; 1 of them is no longer on the map"),
+        (gone, _) => said.push_str(&format!("; {gone} of them are no longer on the map")),
+    }
+    if w.cut {
+        said.push_str("; its oldest actions are not counted");
+    }
     let what = if last.changed { "changed" } else { "read" };
-    let path = tail(&w.files[last.file].path);
+    let path = last
+        .file
+        .map_or("a file that is no longer on the map", |f| {
+            tail(&w.files[f].path)
+        });
     let ago = span(now_ms.saturating_sub(last.ts_ms));
     let gone = if w.agent.here { "" } else { " and has gone" };
     format!(
@@ -787,7 +807,7 @@ pub fn execute(
             };
         }
         Command::WhatDid { actor } => {
-            let all = work::everyone(&repo.collab.lock().timeline, now_ms);
+            let all = repo.collab.lock().history.everyone(now_ms);
             let Some(name) = actor else {
                 out.actors = all.iter().map(|a| a.id).collect();
                 let mut parts: Vec<String> = all.iter().take(LISTED).map(how_much).collect();
@@ -802,7 +822,11 @@ pub fn execute(
                 return (out, effect);
             };
             if let Some(id) = the_worker(name, &all, repo, now_ms, &mut out) {
-                let found = work::work_of(&repo.collab.lock().timeline, id, now_ms);
+                let found = repo
+                    .collab
+                    .lock()
+                    .history
+                    .work_of(id, now_ms, &published.files);
                 out.answer = found.map(|w| told(&w, now_ms)).unwrap_or_default();
             }
         }
@@ -994,12 +1018,93 @@ mod tests {
         assert_eq!(r.actors, [2, 1]);
         assert!(r.answer.starts_with("claude may be any of 2: agent"));
         assert_eq!(ask("what did everyone do", later).actors, [3, 2, 1]);
+        // Files that are not on the map now are counted, and never named.
+        let gone = |id: u32, label: &str, action: &str, path: &str| {
+            repo.record_presence(PresenceEvent {
+                actor: id,
+                actor_label: label.into(),
+                actor_number: None,
+                actor_kind: "agent".into(),
+                kind: q,
+                node_ids: vec![4242],
+                paths: vec![path.into()],
+                text: None,
+                ts_ms: later,
+                agent: Some(codescape_model::events::AgentState {
+                    action: action.into(),
+                    parent: None,
+                }),
+            });
+        };
+        gone(5, "gemini-5", "read", "old/gone.rs");
+        let said = ask("what did gemini 5 do", later).answer;
+        assert!(
+            said.ends_with(
+                "read 1 file; it is no longer on the map. \
+                 Last it read a file that is no longer on the map 0 seconds ago."
+            ),
+            "{said}"
+        );
+        gone(5, "gemini-5", "read", "old/gone.rs");
+        gone(5, "gemini-5", "read", "old/too.rs");
+        let said = ask("what did gemini 5 do", later).answer;
+        assert!(
+            said.contains("read 2 files; none of them is on the map any more. "),
+            "{said}"
+        );
+        did(5, "gemini-5", q, "read", "src/wire.rs", later);
+        let said = ask("what did gemini 5 do", later).answer;
+        assert!(
+            said.ends_with(
+                "read 3 files; 2 of them are no longer on the map. Last it read src/wire.rs 0 seconds ago."
+            ),
+            "{said}"
+        );
         repo.admit_actor(9, "Ann", ActorKind::Human, later);
         let said = ask("what did ann do", later).answer;
         assert!(said.starts_with("person"), "{said}");
         assert!(ask("what did bob do", later)
             .answer
             .starts_with("No agent called bob"));
+    }
+
+    /// People's selections, questions said aloud and departures all pass here. None of
+    /// them may take the place of anything an agent did.
+    #[test]
+    fn nothing_a_visitor_sends_pushes_out_what_agents_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let node = repo.current().files["src/wire.rs"];
+        let event = |id: u32, kind: PresenceKind, ts: u64, agent: bool| PresenceEvent {
+            actor: id,
+            actor_label: if agent { "claude-1111" } else { "Ann" }.into(),
+            actor_number: None,
+            actor_kind: if agent { "agent" } else { "human" }.into(),
+            kind,
+            node_ids: vec![node],
+            paths: vec!["src/wire.rs".into()],
+            text: None,
+            ts_ms: ts,
+            agent: agent.then(|| codescape_model::events::AgentState {
+                action: "read".into(),
+                parent: None,
+            }),
+        };
+        repo.record_presence(event(1, PresenceKind::Query, 1, true));
+        let history = || {
+            let c = repo.collab.lock();
+            let work = c.history.work_of(1, 200_000, &repo.current().files);
+            (c.history.everyone(200_000), work, c.history.dropped())
+        };
+        let before = history();
+        assert_eq!(before.1.as_ref().unwrap().steps.len(), 1);
+        let room = repo.collab.lock().timeline.capacity() as u64;
+        for ts in 2..room + 10 {
+            repo.admit_actor(9, "Ann", ActorKind::Human, ts);
+            repo.record_presence(event(9, PresenceKind::Focus, ts, false));
+        }
+        repo.record_departure(event(9, PresenceKind::Focus, room + 10, false));
+        assert_eq!(history(), before);
     }
 
     #[test]

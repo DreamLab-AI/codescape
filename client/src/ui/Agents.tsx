@@ -27,12 +27,17 @@ function Earlier({ session, here, now }: { session: Session; here: ReadonlySet<n
   const boot = useCs((s) => s.hello?.boot);
   const shown = useCs((s) => s.work?.actor ?? null);
   const [list, setList] = useState<AgentRecord[] | string | null>(null);
+  const [dropped, setDropped] = useState(0);
   useEffect(() => {
     if (!open) return;
     let gone = false;
     const look = () =>
       session.api.agents().then(
-        (r) => !gone && setList(r.agents),
+        (r) => {
+          if (gone) return;
+          setList(r.agents);
+          setDropped(r.dropped ?? 0);
+        },
         (e: unknown) => !gone && setList(String(e instanceof Error ? e.message : e)),
       );
     setList(null);
@@ -57,7 +62,7 @@ function Earlier({ session, here, now }: { session: Session; here: ReadonlySet<n
               The server did not list them: {list}
             </div>
           )}
-          {Array.isArray(list) && !rows.length && <div className="cs-dim cs-small">None since the server started.</div>}
+          {Array.isArray(list) && !rows.length && !dropped && <div className="cs-dim cs-small">None since the server started.</div>}
           <ul aria-label="Agents that have gone">
             {rows.map((a) => (
               <li key={a.id}>
@@ -69,6 +74,7 @@ function Earlier({ session, here, now }: { session: Session; here: ReadonlySet<n
               </li>
             ))}
           </ul>
+          {dropped > 0 && Array.isArray(list) && <div className="cs-dim cs-small">{dropped.toLocaleString('en-GB')} before them {dropped === 1 ? 'is' : 'are'} no longer kept.</div>}
         </>
       )}
     </>

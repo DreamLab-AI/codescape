@@ -307,7 +307,7 @@ export class FrameState {
     const timelineT = s.timeline.mode === 'live' ? null : s.timeline.t;
     this.refreshAgents(s);
     const work = s.work?.data ?? null;
-    const stateKey = `${this.agentsKey}|${work ? `${work.id}:${work.steps.length}` : ''}|${s.tierMode}|${s.currentTier}|${s.modelVersion}|${sel}|${hov}|${s.focusHops}|${map ? s.place : ''}|${s.highlight ? s.highlight.ids.length + ':' + s.highlight.command : ''}|${s.filter.langs.join(',')}|${s.filter.community}|${s.filter.hideTests}|${s.filter.hideForeign}|${s.filter.hiddenRoots.join(',')}|${timelineT === null ? 'live' : Math.round(timelineT / 250)}`;
+    const stateKey = `${this.agentsKey}|${work ? `${work.id}:${work.to_ms}:${work.steps.length}:${work.files.length}` : ''}|${s.tierMode}|${s.currentTier}|${s.modelVersion}|${sel}|${hov}|${s.focusHops}|${map ? s.place : ''}|${s.highlight ? s.highlight.ids.length + ':' + s.highlight.command : ''}|${s.filter.langs.join(',')}|${s.filter.community}|${s.filter.hideTests}|${s.filter.hideForeign}|${s.filter.hiddenRoots.join(',')}|${timelineT === null ? 'live' : Math.round(timelineT / 250)}`;
     if (stateKey !== this.lastStateKey) {
       this.lastStateKey = stateKey;
       this.selectedIndex = sel;
