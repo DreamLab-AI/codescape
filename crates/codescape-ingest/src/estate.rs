@@ -159,3 +159,41 @@ fn members(root: &Path, rels: &[String]) -> BTreeSet<String> {
         BTreeSet::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[&str]) -> (tempfile::TempDir, Vec<String>) {
+        let tmp = tempfile::tempdir().unwrap();
+        for f in files {
+            let path = tmp.path().join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let name = f.split('/').next().unwrap();
+            let text = format!("[package]\nname='{name}'\n[dependencies]\nlib='1'\n");
+            std::fs::write(path, text).unwrap();
+        }
+        (tmp, files.iter().map(|f| f.to_string()).collect())
+    }
+
+    #[test]
+    fn repositories_are_told_from_the_folders_of_one() {
+        let of = |files: &[&str]| -> Vec<String> {
+            let (tmp, rels) = tree(files);
+            members(tmp.path(), &rels).into_iter().collect()
+        };
+        assert_eq!(of(&["a/.git/x", "b/.git/x", "c/README.md"]), ["a", "b"]);
+        assert_eq!(of(&[".git/x", "a/.git/x", "b/.git/x"]), [""; 0]);
+        assert_eq!(of(&["a/README.md", "b/go.mod", "c/x.c"]), ["a", "b"]);
+        assert_eq!(of(&["Cargo.toml", "a/Cargo.toml", "b/go.mod"]), [""; 0]);
+        assert_eq!(of(&["a/Cargo.toml", "b/x.c"]), [""; 0]);
+    }
+
+    #[test]
+    fn what_a_vendored_package_uses_is_not_the_repositorys_dependency() {
+        let (tmp, rels) = tree(&["a/vendor/x/Cargo.toml", "b/Cargo.toml", "lib/Cargo.toml"]);
+        let links = Tree::read(tmp.path(), &rels).links();
+        let ends: Vec<_> = links.iter().map(|l| (&*l.from, &*l.to)).collect();
+        assert_eq!(ends, [("b", "lib")]);
+    }
+}
