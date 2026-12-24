@@ -9,6 +9,7 @@ import { kindName } from '../protocol';
 import type { Session } from '../session';
 import { dispatch, useCs } from '../store';
 import { Crumbs } from './PlacePanel';
+import { Who } from './Who';
 
 /** Rows shown before "show all". */
 const SHORT = 8;
@@ -116,7 +117,7 @@ export function Inspector({ session }: { session: Session }) {
       <div className="cs-dim">
         {n.community === 0 ? 'in no community' : community ? `${community.name} (community ${n.community})` : `community ${n.community}`} · {degree} links · importance {n.importance.toFixed(2)}
       </div>
-      {follow !== null && <div className="cs-accent">following {actors[follow]?.label ?? follow}</div>}
+      {follow !== null && <div className="cs-accent">following {actors[follow] ? <Who actor={actors[follow]} /> : `#${follow}`}</div>}
       {groups.map((g) => (
         <Links key={`${sel}-${g.title}`} group={g} />
       ))}

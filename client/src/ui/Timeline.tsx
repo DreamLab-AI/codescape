@@ -1,7 +1,7 @@
 /** Scrubber over the presence log: rewind, replay, pause, live. */
 import { useEffect, useMemo, useRef } from 'react';
 import { familyId } from '../agents';
-import { actorCss } from '../scene/Presence';
+import { actorCss } from '../colours';
 import { dispatch, getStore, useCs } from '../store';
 import { logRange } from '../timeline';
 import { Icon } from './icons';
@@ -15,6 +15,7 @@ export function Timeline() {
   const presence = useCs((s) => s.presence);
   const tl = useCs((s) => s.timeline);
   const actors = useCs((s) => s.actors);
+  const online = useCs((s) => s.demo || s.events.status === 'open');
   const range = logRange(presence);
   const raf = useRef(0);
 
@@ -41,8 +42,8 @@ export function Timeline() {
   const end = Date.now();
   const marks = useMemo(() => {
     const step = Math.max(1, Math.floor(presence.length / 300));
-    const out: { x: number; actor: number; key: number }[] = [];
-    for (let k = 0; k < presence.length; k += step) out.push({ x: presence[k].ts_ms, actor: presence[k].actor, key: k });
+    const out: { x: number; actor: number; agent: boolean; key: number }[] = [];
+    for (let k = 0; k < presence.length; k += step) out.push({ x: presence[k].ts_ms, actor: presence[k].actor, agent: presence[k].actor_kind === 'agent', key: k });
     return out;
   }, [presence]);
   const head = tl.t ?? end;
@@ -64,7 +65,7 @@ export function Timeline() {
       )}
       <div className="cs-track">
         {marks.map((m) => (
-          <span key={m.key} className="cs-mark" style={{ left: `${frac(m.x) * 100}%`, background: actorCss(actors[m.actor] ? familyId(actors[m.actor], actors) : m.actor) }} />
+          <span key={m.key} className={`cs-mark ${m.agent ? 'cs-is-agent' : 'cs-is-person'}`} style={{ left: `${frac(m.x) * 100}%`, background: actorCss(actors[m.actor] ? familyId(actors[m.actor], actors) : m.actor) }} />
         ))}
         <input
           type="range"
@@ -78,7 +79,7 @@ export function Timeline() {
           }}
         />
       </div>
-      <span className="cs-mono cs-dim">{tl.mode === 'live' ? 'LIVE' : fmt(head)}</span>
+      <span className={`cs-clock cs-mono ${online ? 'cs-dim' : 'cs-warn'}`}>{tl.mode !== 'live' ? fmt(head) : online ? 'LIVE' : 'OFFLINE'}</span>
       <button className={tl.mode === 'live' ? 'cs-on' : ''} title="Back to live" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'live' } })}>
         live
       </button>

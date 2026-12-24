@@ -36,6 +36,8 @@ export interface Connection {
 export interface Actor {
   id: number;
   label: string;
+  /** The server's, for one of several people whose names read alike. */
+  number?: number;
   kind: string;
   /** Wire id of the node the actor last touched or focused. */
   focus: number | null;
@@ -74,7 +76,6 @@ export interface Timeline {
 
 export interface Hud {
   fps: number;
-  framesApplied: number;
   lastSeq: number;
   /** Frames behind: waiting in the decoder, or reported by the server in the last few seconds. */
   lag: number;
@@ -126,8 +127,12 @@ export interface CsState {
   actors: Record<number, Actor>;
   /** Null until a server says (an older one never does). */
   feed: Feed | null;
-  /** This browser's name; the actor with this label is the person at the screen. */
+  /** This browser's name. Others may have the same: `me` is who we are. */
   self: string;
+  /** This browser's actor id, once the server has said. */
+  me: number | null;
+  /** Actor ids of the people connected, this browser's among them. */
+  people: number[];
   presence: PresenceEvent[];
   captions: Record<number, CaptionEvent>;
   floor: FloorState;
@@ -159,6 +164,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     place: null,
     demo: opts.demo,
     self: opts.self ?? '',
+    me: null,
     server: opts.server,
     events: conn(''),
     positions: conn(''),
@@ -178,6 +184,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     currentTier: 'l0',
     actors: {},
     feed: null,
+    people: [],
     presence: [],
     captions: {},
     floor: { state: 'free' },
@@ -186,7 +193,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     query: null,
     asked: '',
     follow: null,
-    hud: { fps: 0, framesApplied: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
+    hud: { fps: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
     serverLag: null,
     errors: [],
     cameraCue: { kind: 'overview', n: 0 },
@@ -249,6 +256,7 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
   const actor: Actor = {
     id: p.actor,
     label: p.actor_label,
+    number: p.actor_number,
     kind: p.actor_kind,
     focus: touched,
     lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, p.ts_ms),
@@ -311,8 +319,11 @@ export function reduce(s: CsState, a: Action): CsState {
     case 'server': {
       const e = a.event;
       switch (e.type) {
-        case 'hello':
-          return { ...s, hello: e };
+        case 'hello': {
+          if (!s.hello || s.hello.boot === e.boot) return { ...s, hello: e };
+          // Another run of the server gives the same actor ids to others: the past cannot be told by them.
+          return { ...s, hello: e, actors: {}, people: [], me: null, presence: [], captions: {}, follow: null, timeline: { ...s.timeline, mode: 'live', t: null } };
+        }
         case 'delta': {
           if (!s.model) return s;
           const d = deltaOf(e);
@@ -339,6 +350,32 @@ export function reduce(s: CsState, a: Action): CsState {
           }
           const follow = s.follow !== null && actors[s.follow]?.agent?.action === 'left' ? null : s.follow;
           return e.agents.reduce(recordPresence, { ...s, actors, follow, feed: { on: e.feed, lastMs: e.last_activity_ms } });
+        }
+        case 'you':
+          return { ...s, self: e.name, me: e.actor };
+        case 'people': {
+          const people = e.people.map((p) => p.actor);
+          const actors = { ...s.actors };
+          for (const p of e.people) {
+            const known = actors[p.actor];
+            if (known?.label === p.actor_label && known.lastSeenMs > p.ts_ms) {
+              if (known.number !== p.actor_number) actors[p.actor] = { ...known, number: p.actor_number };
+              continue;
+            }
+            actors[p.actor] = { id: p.actor, label: p.actor_label, number: p.actor_number, kind: p.actor_kind, focus: placeOf(p) ?? null, lastSeenMs: p.ts_ms };
+          }
+          // Whoever is no longer listed has gone.
+          for (const a of Object.values(actors)) {
+            if (a.kind === 'agent' || people.includes(a.id)) continue;
+            // Ids are never used again, so only those with a past are kept.
+            if (s.presence.some((p) => p.actor === a.id)) actors[a.id] = { ...a, focus: null };
+            else delete actors[a.id];
+          }
+          const followed = s.follow === null ? undefined : actors[s.follow];
+          const lost = followed && followed.kind !== 'agent' && !people.includes(followed.id);
+          // Another window of this browser may have changed the name.
+          const self = e.people.find((p) => p.actor === s.me)?.actor_label ?? s.self;
+          return { ...s, self, people, actors, follow: lost ? null : s.follow };
         }
         case 'caption': {
           const c = captionOf(e);

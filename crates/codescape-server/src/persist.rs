@@ -1,12 +1,10 @@
-//! Durable state under the data directory: atomic writes, warm positions and the
-//! actor id table.
+//! Durable state under the data directory: atomic writes and warm positions.
 //!
 //! Every file is written to a sibling temporary and renamed into place, so a
-//! crash never leaves a torn `ids.bin` or `positions.bin`. Positions and actor
-//! ids carry the interner epoch and are discarded on mismatch: after a
-//! re-extract the old ids name different nodes.
+//! crash never leaves a torn `ids.bin` or `positions.bin`. Positions
+//! carry the interner epoch and are discarded on mismatch: after a re-extract the
+//! old ids name different nodes.
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -122,132 +120,19 @@ impl WarmPositions {
     }
 }
 
-/// Size of each actor id range.
-pub const ACTOR_RANGE: u32 = 1 << 16;
+/// Ids for people in one run of the server: the upper half of the 26 bits that the
+/// position record has for an id, some 33 million.
+pub const PEOPLE_IDS: std::ops::RangeInclusive<u32> = (NODE_ID_MASK / 2 + 1)..=NODE_ID_MASK;
+/// Ids for agents in one run of the server: the million below that. Nodes have the
+/// rest, counted up from 1.
+pub const AGENT_IDS: std::ops::RangeInclusive<u32> =
+    (*PEOPLE_IDS.start() - (1 << 20))..=(*PEOPLE_IDS.start() - 1);
 
-/// Labels the server mints for anonymous connections (`guest-N`, `voice-N`), and any
-/// client-chosen label with the same prefix: never persisted.
-pub fn is_ephemeral_label(label: &str) -> bool {
-    label.starts_with("guest-") || label.starts_with("voice-")
-}
-
-/// Actor label → id, allocated downward inside a fixed range at the top of the
-/// 26-bit id space, so actors never meet the interner (which allocates upward
-/// from 1). Two ranges exist: [`ActorIds::new`] is the persisted table
-/// (`actors.bin`, named actors); [`ActorIds::ephemeral`] sits directly below it,
-/// lives only in memory and starts empty on every boot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActorIds {
-    epoch: u32,
-    by_label: BTreeMap<String, u32>,
-    next_down: u32,
-    bottom: u32,
-}
-
-impl ActorIds {
-    const MAGIC: &'static [u8; 6] = b"CSACT\x01";
-
-    /// An empty persisted table for `epoch`: ids `NODE_ID_MASK` down to
-    /// `NODE_ID_MASK - ACTOR_RANGE + 1`.
-    pub fn new(epoch: u32) -> Self {
-        Self {
-            epoch,
-            by_label: BTreeMap::new(),
-            next_down: NODE_ID_MASK,
-            bottom: NODE_ID_MASK - ACTOR_RANGE,
-        }
-    }
-
-    /// An empty per-boot table for anonymous actors, the range directly below [`ActorIds::new`].
-    pub fn ephemeral() -> Self {
-        let top = NODE_ID_MASK - ACTOR_RANGE;
-        Self {
-            epoch: 0,
-            by_label: BTreeMap::new(),
-            next_down: top,
-            bottom: top - ACTOR_RANGE,
-        }
-    }
-
-    /// Ids still available in this range.
-    pub fn remaining(&self) -> u32 {
-        self.next_down - self.bottom
-    }
-
-    /// The id for `label`, allocating when new. `interner_len` is the highest code
-    /// id in use; allocation fails rather than meeting it or leaving the range.
-    pub fn get_or_alloc(&mut self, label: &str, interner_len: u32) -> Option<u32> {
-        if let Some(&id) = self.by_label.get(label) {
-            return Some(id);
-        }
-        if self.next_down <= self.bottom || self.next_down <= interner_len.saturating_add(1) {
-            return None;
-        }
-        let id = self.next_down;
-        self.next_down -= 1;
-        self.by_label.insert(label.to_string(), id);
-        Some(id)
-    }
-
-    /// Lookup by label, never allocating.
-    pub fn get(&self, label: &str) -> Option<u32> {
-        self.by_label.get(label).copied()
-    }
-
-    /// Binary form: magic, epoch, count, then `u32 id, u32 len, utf8` per actor.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(Self::MAGIC);
-        out.extend_from_slice(&self.epoch.to_le_bytes());
-        out.extend_from_slice(&(self.by_label.len() as u32).to_le_bytes());
-        for (label, id) in &self.by_label {
-            out.extend_from_slice(&id.to_le_bytes());
-            out.extend_from_slice(&(label.len() as u32).to_le_bytes());
-            out.extend_from_slice(label.as_bytes());
-        }
-        out
-    }
-
-    /// Decode a persisted table, refusing another epoch, ids outside the persisted
-    /// range, and ephemeral labels (which a file must never contain).
-    pub fn from_bytes(b: &[u8], expect_epoch: u32) -> Result<Self, PersistError> {
-        if b.get(..6) != Some(&Self::MAGIC[..]) {
-            return Err(PersistError::Malformed("actors magic"));
-        }
-        let mut at = 6;
-        let epoch = read_u32(b, &mut at)?;
-        if epoch != expect_epoch {
-            return Err(PersistError::Epoch {
-                file: epoch,
-                current: expect_epoch,
-            });
-        }
-        let n = read_u32(b, &mut at)?;
-        let mut me = Self::new(epoch);
-        for _ in 0..n {
-            let id = read_u32(b, &mut at)?;
-            let len = read_u32(b, &mut at)? as usize;
-            let raw = b
-                .get(at..at + len)
-                .ok_or(PersistError::Malformed("actor label"))?;
-            at += len;
-            let label =
-                std::str::from_utf8(raw).map_err(|_| PersistError::Malformed("actor utf8"))?;
-            if id <= me.bottom || id > NODE_ID_MASK || me.by_label.values().any(|&v| v == id) {
-                return Err(PersistError::Malformed("actor id"));
-            }
-            if is_ephemeral_label(label) {
-                // Written by an older build; drop it rather than keep a squatted name.
-                continue;
-            }
-            me.by_label.insert(label.to_string(), id);
-            me.next_down = me.next_down.min(id - 1);
-        }
-        if at != b.len() {
-            return Err(PersistError::Malformed("actors trailing bytes"));
-        }
-        Ok(me)
-    }
+/// The `n`th id of `range`. None is given twice in a run, because clients keep the
+/// past by id; `None` when all have been given, or the graph's ids have come this far.
+pub fn actor_id(range: &std::ops::RangeInclusive<u32>, n: u32, interner_len: u32) -> Option<u32> {
+    let id = range.start().checked_add(n)?;
+    (range.contains(&id) && *range.start() > interner_len.saturating_add(1)).then_some(id)
 }
 
 /// An append-only JSON-lines log rotated by size: `log` → `log.1` → … → `log.<keep>`,
@@ -385,54 +270,18 @@ mod tests {
     }
 
     #[test]
-    fn actor_ids_allocate_downward_and_persist() {
-        let mut a = ActorIds::new(1);
-        let x = a.get_or_alloc("claude:tab0", 100).unwrap();
-        let y = a.get_or_alloc("john", 100).unwrap();
-        assert_eq!(x, NODE_ID_MASK);
-        assert_eq!(y, NODE_ID_MASK - 1);
-        assert_eq!(a.get_or_alloc("claude:tab0", 100), Some(x));
-        let back = ActorIds::from_bytes(&a.to_bytes(), 1).unwrap();
-        assert_eq!(back, a);
-        assert!(ActorIds::from_bytes(&a.to_bytes(), 2).is_err());
-        let mut full = ActorIds::new(1);
+    fn actor_ids_are_given_once_and_never_meet_the_interner() {
+        assert_eq!(actor_id(&PEOPLE_IDS, 0, 100), Some(1 << 25));
         assert_eq!(
-            full.get_or_alloc("z", NODE_ID_MASK - 1),
-            None,
-            "never meets the interner"
+            actor_id(&PEOPLE_IDS, (1 << 25) - 1, 100),
+            Some(NODE_ID_MASK)
         );
-    }
-
-    #[test]
-    fn ephemeral_range_sits_below_and_never_overlaps() {
-        let mut p = ActorIds::new(1);
-        let mut e = ActorIds::ephemeral();
-        let pid = p.get_or_alloc("john", 10).unwrap();
-        let eid = e.get_or_alloc("guest-1", 10).unwrap();
-        assert_eq!(eid, NODE_ID_MASK - ACTOR_RANGE);
-        assert!(eid < pid);
-        assert!(
-            is_ephemeral_label("guest-1")
-                && is_ephemeral_label("voice-9")
-                && !is_ephemeral_label("john")
-        );
-        // The persisted range is bounded: it cannot spill into the ephemeral one.
-        let mut small = ActorIds::new(1);
-        for i in 0..ACTOR_RANGE {
-            assert!(small.get_or_alloc(&format!("a{i}"), 10).is_some());
-        }
-        assert_eq!(small.remaining(), 0);
-        assert_eq!(small.get_or_alloc("one-more", 10), None);
-    }
-
-    #[test]
-    fn persisted_ephemeral_labels_are_dropped_on_load() {
-        let mut old = ActorIds::new(1);
-        old.get_or_alloc("guest-3", 10);
-        old.get_or_alloc("john", 10);
-        let back = ActorIds::from_bytes(&old.to_bytes(), 1).unwrap();
-        assert_eq!(back.get("guest-3"), None);
-        assert!(back.get("john").is_some());
+        assert_eq!(actor_id(&PEOPLE_IDS, 1 << 25, 100), None, "the end");
+        assert_eq!(actor_id(&PEOPLE_IDS, u32::MAX, 0), None);
+        let last = actor_id(&AGENT_IDS, (1 << 20) - 1, 100).unwrap();
+        assert!(!PEOPLE_IDS.contains(&last));
+        assert_eq!(actor_id(&AGENT_IDS, 1 << 20, 100), None);
+        assert_eq!(actor_id(&AGENT_IDS, 5, *AGENT_IDS.start()), None);
     }
 
     #[test]

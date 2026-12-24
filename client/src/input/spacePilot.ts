@@ -154,14 +154,6 @@ export class SpacePilotDevice {
     }
   }
 
-  dispose(): void {
-    void this.disconnect();
-    if (this.state !== 'unsupported') {
-      navigator.hid.removeEventListener('disconnect', this.onDisconnect);
-      navigator.hid.removeEventListener('connect', this.onConnect);
-    }
-  }
-
   /** Feed a report directly (tests, or a replayed capture). */
   ingest(reportId: number, data: DataView): void {
     const r = parseReport(reportId, data);

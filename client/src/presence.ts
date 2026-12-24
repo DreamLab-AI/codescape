@@ -34,7 +34,7 @@ export function placeOf(e: PresenceEvent): number | null | undefined {
 }
 
 /** The actors to draw at `t`, a moment in the replay, or now when `t` is null. */
-export function whoIsHere(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; self: string }, t: number | null, now: number): Present[] {
+export function whoIsHere(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; me: number | null }, t: number | null, now: number): Present[] {
   let at = (a: Actor): { focus: number | null; seen: number } | undefined => ({ focus: a.focus, seen: a.lastSeenMs });
   if (t !== null) {
     const then = new Map<number, { focus: number | null; seen: number }>();
@@ -50,7 +50,7 @@ export function whoIsHere(s: { actors: Record<number, Actor>; presence: readonly
     const w = at(actor);
     if (!w || w.focus === null) continue;
     const opacity = idleOpacity((t ?? now) - w.seen);
-    if (opacity > 0) out.push({ actor, focus: w.focus, opacity, self: actor.label === s.self });
+    if (opacity > 0) out.push({ actor, focus: w.focus, opacity, self: actor.id === s.me });
   }
   return out;
 }
@@ -60,7 +60,7 @@ export function whoIsHere(s: { actors: Record<number, Actor>; presence: readonly
  * scene keeps them open at any zoom, or an overview would fold every agent into
  * its top directory.
  */
-export function agentNodes(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; self: string; timeline: { t: number | null; mode: string } }, now: number): Set<number> {
+export function agentNodes(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; me: number | null; timeline: { t: number | null; mode: string } }, now: number): Set<number> {
   const t = s.timeline.mode === 'live' ? null : s.timeline.t;
   const out = new Set<number>();
   for (const { actor, focus } of whoIsHere(s, t, now)) {
@@ -71,13 +71,41 @@ export function agentNodes(s: { actors: Record<number, Actor>; presence: readonl
   return out;
 }
 
-const NAME_KEY = 'codescape.name';
-const NAME_MAX = 40;
+/** What the server calls whoever brings no name it can use. */
+export const NAMELESS = 'guest';
 
-/** A usable name, or null when nothing is left of it. */
+/** A label as people read it: an XR member is known by a public key, too long to show whole. */
+export function shownName(label: string): string {
+  return /^[0-9a-f]{64}$/.test(label) ? `XR ${label.slice(0, 6)}…${label.slice(-4)}` : label;
+}
+
+const ORDINAL = new Intl.PluralRules('en', { type: 'ordinal' });
+const ENDS: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'st', two: 'nd', few: 'rd' };
+
+/** Who an actor is, in words: the kind comes first, so that no name can say it. */
+export function spokenKind(actor: Pick<Actor, 'kind' | 'number'>): string {
+  if (actor.kind === 'agent') return 'agent';
+  const n = actor.number;
+  return n ? `${n}${ENDS[ORDINAL.select(n)] ?? 'th'} person called` : 'person';
+}
+
+/** The same with the name, for a tooltip: quoted and isolated, as nothing can be drawn in one. */
+export function inWords(actor: Pick<Actor, 'kind' | 'number' | 'label'>): string {
+  return `${spokenKind(actor)} “\u2068${shownName(actor.label)}\u2069”`;
+}
+
+const NAME_KEY = 'codescape.name';
+/** Longest name, in characters; the server cuts to the same. */
+export const NAME_MAX = 40;
+
+/**
+ * A usable name, or null when nothing is left of it. The server decides what may
+ * be in a name and says what it made of this one (`you`).
+ */
 export function cleanName(raw: string | null): string | null {
-  const n = (raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NAME_MAX).trim();
-  return n || null;
+  // Joiners stay: Persian and Sinhala, among others, are spelt with them.
+  const n = (raw ?? '').replace(/\s+/g, ' ').replace(/(?![\u200c\u200d])\p{C}/gu, '').trim();
+  return [...n].slice(0, NAME_MAX).join('').trim() || null;
 }
 
 /** Keep `name` for the next visit; storage can be blocked, and then it lasts for this page. */
@@ -89,7 +117,31 @@ export function keepName(name: string): void {
   }
 }
 
-/** This browser's own name. The server knows an actor by name, so two browsers must not share a default. */
+const TOKEN_KEY = 'codescape.browser';
+let pageToken = '';
+
+/**
+ * What the server knows this browser by: random, made here once, and told to nobody
+ * else. It says "the same browser as before" and nothing about whose it is.
+ */
+export function browserToken(): string {
+  const good = (t: string | null): t is string => /^[0-9a-f]{32}$/.test(t ?? '');
+  try {
+    const kept = localStorage.getItem(TOKEN_KEY);
+    if (good(kept)) return kept;
+  } catch {
+    // Blocked storage: this page and its voice are still one person.
+  }
+  if (!pageToken) pageToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  try {
+    localStorage.setItem(TOKEN_KEY, pageToken);
+  } catch {
+    // As above.
+  }
+  return pageToken;
+}
+
+/** This browser's own name. Two browsers with one default would only be told apart by a number. */
 export function browserName(): string {
   try {
     const kept = cleanName(localStorage.getItem(NAME_KEY));

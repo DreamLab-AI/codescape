@@ -32,8 +32,9 @@ hook in another product. The map is readable by anyone on the local network.
   `roster` message on connect and after lag; `/api/health` gains `agent_feed` and
   `last_activity_ms`. The V3/V5 records and `0x23` are unchanged.
 - Only ingest registers agent names. Network clients are refused those names and
-  the `agent` kind.
-- Agent ids are per boot and reused; at most 512 agents are present at once. Browsers are told only about files in the graph.
+  the `agent` kind. (Since ADR-0004 only the kind is a guarantee; plain agents'
+  names are refused as a courtesy.)
+- Agent ids are per boot (and, since ADR-0004, never reused in one); at most 512 agents are present at once. Browsers are told only about files in the graph.
 - No sign-in is added. Authentication stays as BASELINE P6 describes.
 
 ## Consequences

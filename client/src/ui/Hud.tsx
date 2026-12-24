@@ -3,50 +3,21 @@ import { useState } from 'react';
 import { short } from '../colours';
 import { mapOf } from '../map/estate';
 import type { Session } from '../session';
-import { useCs } from '../store';
+import { useCs, type Actor } from '../store';
+import { Who } from './Who';
 
-function floorText(f: ReturnType<typeof useFloor>, labelOf: (id: number) => string): string {
-  if (f.state === 'free') return 'free';
-  if (f.state === 'busy') return 'busy (shared ASR)';
-  return `${labelOf(f.holder)}${f.queue.length ? ` +${f.queue.length} waiting` : ''}`;
-}
-const useFloor = () => useCs((s) => s.floor);
-
-/** This browser's name; press it to change it. */
-function Name({ session }: { session: Session }) {
-  const name = useCs((s) => s.self);
-  const [draft, setDraft] = useState<string | null>(null);
-  if (draft === null) {
-    return (
-      <button className="cs-link" onClick={() => setDraft(name)} title="The name others see. Press to change it.">
-        {name}
-      </button>
-    );
-  }
+function FloorHolder({ floor, actors }: { floor: ReturnType<typeof useFloor>; actors: Record<number, Actor> }) {
+  if (floor.state === 'free') return 'free';
+  if (floor.state === 'busy') return 'busy (shared ASR)';
+  const holder = actors[floor.holder];
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        session.rename(draft);
-        setDraft(null);
-      }}
-    >
-      <input
-        className="cs-name"
-        aria-label="Your name"
-        value={draft}
-        maxLength={40}
-        autoFocus
-        onFocus={(e) => e.target.select()}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => setDraft(null)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') setDraft(null);
-        }}
-      />
-    </form>
+    <>
+      {holder ? <Who actor={holder} /> : `#${floor.holder}`}
+      {floor.queue.length ? ` +${floor.queue.length} waiting` : ''}
+    </>
   );
 }
+const useFloor = () => useCs((s) => s.floor);
 
 export function Hud({ session }: { session: Session }) {
   const hud = useCs((s) => s.hud);
@@ -60,7 +31,6 @@ export function Hud({ session }: { session: Session }) {
   const tierMode = useCs((s) => s.tierMode);
   const ev = useCs((s) => s.events.status);
   const pos = useCs((s) => s.positions.status);
-  const labelOf = (id: number) => actors[id]?.label ?? `#${id}`;
   const estate = useCs((s) => s.estate);
   const [open, setOpen] = useState(false);
   const tops = mapOf({ model, estate })?.places.filter((p) => p.depth === 0) ?? [];
@@ -88,7 +58,6 @@ export function Hud({ session }: { session: Session }) {
         {estate?.repositories.length ? `${estate.repositories.length} repositories · ` : ''}
         {files.toLocaleString('en-GB')} files · <span className="cs-nowrap">{short(lines)} lines</span>
       </div>
-      {model && !model.tier.includes(1) && <div className="cs-warn cs-small">No source files to map in what this server was given.</div>}
       {(ev !== 'open' || pos !== 'open') && !demo && (
         <div className="cs-warn cs-small" role="status">
           <span className={`cs-led ${ev === 'open' ? pos : ev}`} />
@@ -99,14 +68,6 @@ export function Hud({ session }: { session: Session }) {
         {open ? 'hide details' : 'details'}
       </button>
       <dl hidden={!open}>
-        {!demo && (
-          <>
-            <dt>you</dt>
-            <dd>
-              <Name session={session} />
-            </dd>
-          </>
-        )}
         <dt>nodes</dt>
         <dd>{nodes.toLocaleString('en-GB')}</dd>
         <dt>edges</dt>
@@ -132,7 +93,9 @@ export function Hud({ session }: { session: Session }) {
           {tierMode !== 'auto' ? ` (pinned ${tierMode.toUpperCase()})` : ''}
         </dd>
         <dt>floor</dt>
-        <dd>{floorText(floor, labelOf)}</dd>
+        <dd>
+          <FloorHolder floor={floor} actors={actors} />
+        </dd>
         <dt>links</dt>
         <dd>
           <span className={`cs-led ${ev}`} title={`events: ${ev}`} />

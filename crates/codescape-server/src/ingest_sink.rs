@@ -17,6 +17,7 @@ use codescape_model::wire::agent_action_frame;
 use codescape_server::agents::Admission;
 use codescape_server::ingest_api::{presence_text, AcceptReport, ActivityBody, ActivitySink};
 use codescape_server::now_ms;
+use codescape_server::persist::AGENT_IDS;
 use codescape_server::xr::action_for;
 
 use crate::engine::RepoEngine;
@@ -109,6 +110,7 @@ impl EngineSink {
                 repo.record_departure(PresenceEvent {
                     actor,
                     actor_label: label.clone(),
+                    actor_number: None,
                     actor_kind: "agent".into(),
                     kind: PresenceKind::Focus,
                     node_ids: vec![],
@@ -152,7 +154,8 @@ impl EngineSink {
         if !repo.admit_actor(
             actor,
             &body.actor,
-            codescape_collab::ActorKind::from_wire(&body.kind),
+            // What comes this way is an agent, whatever it says of itself.
+            codescape_collab::ActorKind::Agent,
             ts,
         ) {
             tracing::warn!(repo = %repo.label, "actor registry full of active actors; activity dropped");
@@ -189,7 +192,8 @@ impl EngineSink {
         repo.record_presence(PresenceEvent {
             actor,
             actor_label: body.actor.clone(),
-            actor_kind: body.kind.clone(),
+            actor_number: None,
+            actor_kind: codescape_collab::ActorKind::Agent.as_str().into(),
             kind,
             node_ids: ids,
             paths: rels,
@@ -221,14 +225,13 @@ impl ActivitySink for EngineSink {
             self.st
                 .agents
                 .admit(&body.actor, body.parent.as_deref(), ts, now, starts, |n| {
-                    self.st.agent_id(n)
+                    self.st.actor_id(&AGENT_IDS, n)
                 });
         let actor = match admission {
-            Admission::Here { id, reused } => {
-                if reused {
-                    // The forgotten agent's history is not the new one's.
+            Admission::Here { id, forgot } => {
+                if let Some(gone) = forgot {
                     for repo in &self.st.repos {
-                        repo.forget_actor(id);
+                        repo.forget_actor(gone);
                     }
                 }
                 id

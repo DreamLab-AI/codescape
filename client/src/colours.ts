@@ -52,3 +52,10 @@ export function short(n: number): string {
   if (n < 1_000_000) return `${(n / 1000).toFixed(n < 100_000 ? 1 : 0)}k`;
   return `${(n / 1_000_000).toFixed(1)}M`;
 }
+
+export function actorHue(id: number): number {
+  return (id * 137) % 360;
+}
+export function actorCss(id: number): string {
+  return `hsl(${actorHue(id)} 85% 62%)`;
+}

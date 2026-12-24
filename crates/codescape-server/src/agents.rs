@@ -1,15 +1,14 @@
-//! Which names belong to agents, and which of them are still here.
-//!
-//! Only the token-protected ingest listener registers a name. Network clients
-//! are refused those names and the `agent` kind, so what a browser shows as an
-//! agent came through ingest.
+//! The agents the token-protected ingest listener has reported, and which of them
+//! are still here. An actor is of the `agent` kind because it came that way and for
+//! no other reason; its name says nothing.
 
 use std::collections::{HashMap, HashSet};
 
 use parking_lot::Mutex;
 
-/// Most sessions and subagents remembered. The longest gone make way, and their
-/// ids and names with them, so agents never use up the ids that guests share.
+use crate::names;
+
+/// Most sessions and subagents remembered. The longest gone make way.
 pub const MAX_AGENTS: usize = 4096;
 /// Most agents here at once: half of what a repository's registry holds, so
 /// that ingest cannot shut people out.
@@ -20,25 +19,14 @@ pub const STALE_MS: u64 = 10 * 60 * 1000;
 /// overlap. A start is believed at once.
 pub const LATE_MS: u64 = 3000;
 
-/// A name as compared: case, spacing and invisible characters do not make
-/// two names different to a person reading them.
-fn plain_name(name: &str) -> String {
-    name.chars()
-        .filter(|&c| {
-            !(c.is_whitespace()
-                || c.is_control()
-                || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 #[derive(Debug)]
 struct Entry {
     id: u32,
     parent: Option<String>,
     last_ms: u64,
     departed_ms: Option<u64>,
+    /// The label as it is read.
+    read: String,
 }
 
 impl Entry {
@@ -50,8 +38,8 @@ impl Entry {
 #[derive(Debug, Default)]
 struct Inner {
     agents: HashMap<String, Entry>,
-    /// Compared names of those agents, with how many share each.
-    names: HashMap<String, usize>,
+    /// Ids given out; one is never given again.
+    given: u32,
     last_activity_ms: Option<u64>,
 }
 
@@ -64,13 +52,6 @@ impl Inner {
             .filter(|(_, a)| !a.here(now_ms))
             .min_by_key(|(_, a)| (a.departed_ms.is_none(), a.last_ms))
             .map(|(l, _)| l.clone())?;
-        let name = plain_name(&label);
-        if let Some(n) = self.names.get_mut(&name) {
-            *n -= 1;
-            if *n == 0 {
-                self.names.remove(&name);
-            }
-        }
         self.agents.remove(&label).map(|a| a.id)
     }
 }
@@ -82,8 +63,8 @@ pub enum Admission {
     Here {
         /// Its actor id.
         id: u32,
-        /// The id belonged to an agent now forgotten.
-        reused: bool,
+        /// The id of an agent forgotten to make room.
+        forgot: Option<u32>,
     },
     /// The event is from before the agent, or its session, left.
     Late,
@@ -96,9 +77,13 @@ pub enum Admission {
 pub struct Agents(Mutex<Inner>);
 
 impl Agents {
-    /// Whether `name` reads as an agent's.
-    pub fn is_agent_name(&self, name: &str) -> bool {
-        self.0.lock().names.contains_key(&plain_name(name))
+    /// Whether `name` is plainly that of an agent: it reads as one that is here, or
+    /// is `claude-` and a session number. A courtesy against mix-ups: other names
+    /// that suggest an agent are taken, and shown as a person's.
+    pub fn is_agent_name(&self, name: &str, now_ms: u64) -> bool {
+        let read = names::as_read(name);
+        let s = self.0.lock();
+        names::is_plain_session(name) || s.agents.values().any(|a| a.here(now_ms) && a.read == read)
     }
 
     /// Note that an event arrived.
@@ -121,7 +106,7 @@ impl Agents {
 
     /// Register an event from `label` at `ts`, received at `now_ms`. `starts`
     /// says that the event begins work rather than reporting some. A new agent's
-    /// id is `alloc(n)` for the `n`th agent, or that of a forgotten one.
+    /// id is `alloc(n)`, with an `n` that goes up and never comes again.
     pub fn admit(
         &self,
         label: &str,
@@ -139,23 +124,20 @@ impl Agents {
         {
             return Admission::Late;
         }
-        let mut reused = false;
+        let mut forgot = None;
         if !s.agents.get(label).is_some_and(|a| a.here(now_ms))
             && s.agents.values().filter(|a| a.here(now_ms)).count() >= MAX_PRESENT
         {
             return Admission::Full;
         }
         if !s.agents.contains_key(label) {
-            let id = if s.agents.len() < MAX_AGENTS {
-                alloc(s.agents.len() as u32)
-            } else {
-                reused = true;
-                s.forget_one(now_ms)
-            };
-            let Some(id) = id else {
+            let Some(id) = alloc(s.given) else {
                 return Admission::Full;
             };
-            *s.names.entry(plain_name(label)).or_default() += 1;
+            s.given += 1;
+            if s.agents.len() >= MAX_AGENTS {
+                forgot = s.forget_one(now_ms);
+            }
             s.agents.insert(
                 label.to_owned(),
                 Entry {
@@ -163,6 +145,7 @@ impl Agents {
                     parent: None,
                     last_ms: ts,
                     departed_ms: None,
+                    read: names::as_read(label),
                 },
             );
         }
@@ -172,7 +155,7 @@ impl Agents {
         a.parent = parent.map(str::to_owned);
         a.last_ms = a.last_ms.max(ts);
         a.departed_ms = None;
-        Admission::Here { id: a.id, reused }
+        Admission::Here { id: a.id, forgot }
     }
 
     /// Mark `label` and its subagents as gone at `ts`; returns those that were
@@ -214,13 +197,17 @@ mod tests {
     }
 
     #[test]
-    fn names_are_compared_as_read() {
+    fn only_a_plain_agents_name_is_kept_from_people() {
         let a = Agents::default();
-        id(&a, "claude-1f", None, 10);
-        for n in ["claude-1f", " CLAUDE-1F ", "claude\u{200b}-1f"] {
-            assert!(a.is_agent_name(n), "{n:?}");
+        id(&a, "robo-7b2c", None, 1000);
+        for n in ["robo-7b2c", "Robo 7b2c", "r\u{43e}bo-7b2c", "claude-3f9a"] {
+            assert!(a.is_agent_name(n, 1001), "{n}");
         }
-        assert!(!a.is_agent_name("claude-1"));
+        for n in ["robo-7b2d", "Dr. robo-7b2c", "Claude", "my claude-3f9a"] {
+            assert!(!a.is_agent_name(n, 1001), "{n}");
+        }
+        a.depart("robo-7b2c", 1002);
+        assert!(!a.is_agent_name("robo-7b2c", 1003));
     }
 
     #[test]
@@ -247,7 +234,6 @@ mod tests {
             );
         }
         assert_eq!(a.present(), HashSet::from([t]));
-        assert!(a.is_agent_name("s/x"), "still reserved");
         assert_eq!(id(&a, "s", None, 20_060), s, "resumed, under its old id");
         assert!(a.present().contains(&s));
     }
@@ -273,22 +259,18 @@ mod tests {
         assert!(matches!(back, Admission::Here { id, .. } if id == s));
     }
 
-    /// Days of sessions, or a flood from someone with the token, must not use up
-    /// the ids that guests share, nor the reserved names of the newest agents.
+    /// A browser keeps the past by id, so no agent may come by another's.
     #[test]
-    fn ids_and_names_are_reused_not_used_up() {
+    fn an_id_is_never_given_twice() {
         let a = Agents::default();
-        let mut most = 0;
-        for i in 0..(3 * MAX_AGENTS as u64) {
+        let mut ids = HashSet::new();
+        for i in 0..(2 * MAX_AGENTS as u64) {
             let label = format!("a{i}");
-            most = most.max(id(&a, &label, None, i));
+            assert!(ids.insert(id(&a, &label, None, i)), "{label}");
             a.depart(&label, i);
         }
-        assert_eq!(most as usize, MAX_AGENTS);
-        assert!(a.is_agent_name(&format!("a{}", 3 * MAX_AGENTS - 1)));
-        assert!(!a.is_agent_name("a0"));
-        let s = a.0.lock();
-        assert_eq!((s.agents.len(), s.names.len()), (MAX_AGENTS, MAX_AGENTS));
+        assert_eq!(a.0.lock().agents.len(), MAX_AGENTS);
+        assert!(ids.insert(id(&a, "a0", None, 1 << 20)), "forgotten since");
     }
 
     /// People need room in the registry, whatever ingest reports.
@@ -299,7 +281,6 @@ mod tests {
             id(&a, &format!("a{i}"), None, 1000);
         }
         assert_eq!(admit(&a, "one-more", None, 1000, START), Admission::Full);
-        assert!(!a.is_agent_name("one-more"));
         id(&a, "a0", None, 1001);
         a.depart("a1", 1002);
         id(&a, "one-more", None, 1003);

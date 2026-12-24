@@ -67,7 +67,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-const show = (el: ReactElement) => act(async () => root.render(<SceneContext.Provider value={{ session: session as unknown as Session, frame }}>{el}</SceneContext.Provider>));
+const show = (el: ReactElement) => act(async () => root.render(<SceneContext.Provider value={{ session: session as unknown as Session, frame, tags: new Map() }}>{el}</SceneContext.Provider>));
 
 describe('the frame driver asks for a frame', () => {
   it('when a lost WebGL context comes back, which starts blank', async () => {

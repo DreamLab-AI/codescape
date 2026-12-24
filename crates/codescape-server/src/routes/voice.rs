@@ -18,10 +18,11 @@ use std::time::Duration;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, Session};
-use codescape_collab::ActorKind;
 use codescape_model::events::{CaptionEvent, FloorState, PresenceEvent, PresenceKind, ServerEvent};
 use codescape_model::Tier;
+use codescape_server::names::Refusal;
 use codescape_server::now_ms;
+use codescape_server::people::Member;
 use codescape_server::voice::asr::{f32le_samples, AsrSession, AsrUpdate};
 use codescape_server::voice::tts::SAMPLE_RATE;
 use futures_util::StreamExt;
@@ -31,9 +32,9 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::run_command;
 use super::ws::{
-    check_origin, register_actor, source_ip, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND,
+    check_origin, first_word, introduce, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND,
 };
-use crate::engine::RepoEngine;
+use crate::engine::{focus_event, RepoEngine};
 use crate::queries::{CommandCtx, Effect};
 use crate::state::{AppState, FloorCaller};
 
@@ -66,26 +67,12 @@ pub async fn voice(
     let repo = st
         .repo(q.repo.as_deref())
         .ok_or_else(|| actix_web::error::ErrorNotFound("unknown repo"))?;
-    let label = q
-        .name
-        .clone()
-        .filter(|n| !n.trim().is_empty() && n.len() <= 128)
-        .unwrap_or_else(|| st.anon_label("voice"));
-    if st.agents.is_agent_name(&label) {
-        return Err(actix_web::error::ErrorForbidden(super::ws::AGENT_REFUSAL));
+    // An older page has its name in the address, and can be refused at the door.
+    let raw = q.name.as_deref().filter(|_| q.hello.is_none());
+    if let Some(Err(why @ Refusal::Agent)) = raw.map(|raw| st.name(raw)) {
+        return Err(actix_web::error::ErrorForbidden(why));
     }
-    // One voice connection per actor: refuse a second one before upgrading
-    // (looked up, never allocated, so a refused handshake costs nothing).
-    if let Some(id) = st.lookup_actor(&label) {
-        if st.floor.lock().is_claimed(id) {
-            return Err(actix_web::error::ErrorConflict(
-                "this name already has an open voice connection",
-            ));
-        }
-    }
-    let source = source_ip(&st, &req);
-    let session_key = q.session.clone();
-    let slot = take_slot(&st)?;
+    let slot = take_slot(&st, &req)?;
     let (res, session, stream) = actix_ws::handle(&req, body)?;
     let stream = stream
         .max_frame_size(MAX_INBOUND)
@@ -93,9 +80,10 @@ pub async fn voice(
         .max_continuation_size(MAX_INBOUND);
     let view = st.view_for(q.session.as_deref(), Tier::L2);
     let st2 = st.clone();
+    let q = q.into_inner();
     actix_web::rt::spawn(async move {
         let _slot = slot;
-        voice_session(session, stream, st2, repo, label, view, source, session_key).await;
+        voice_session(session, stream, st2, repo, view, q).await;
     });
     Ok(res)
 }
@@ -112,7 +100,12 @@ async fn speak(session: &mut Session, st: &AppState, text: &str) {
     if text.trim().is_empty() {
         return;
     }
-    match st.tts.speak(text).await {
+    // Isolates are for the eye.
+    match st
+        .tts
+        .speak(&text.replace(['\u{2068}', '\u{2069}'], ""))
+        .await
+    {
         Ok(mut chunks) => {
             if session
                 .text(
@@ -178,56 +171,60 @@ async fn speak_until_press(
     }
 }
 
-/// After the upgrade: allocate the actor (rate-limited), claim its floor for this
-/// connection, run the loop, and drop the claim on close.
-#[allow(clippy::too_many_arguments)]
+/// After the upgrade: find out who it is, claim their floor for this connection, run
+/// the loop, and drop the claim on close.
 async fn voice_session(
     mut session: Session,
-    inbound: actix_ws::AggregatedMessageStream,
+    mut inbound: actix_ws::AggregatedMessageStream,
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
-    label: String,
     view: Arc<crate::state::SharedView>,
-    source: Option<std::net::IpAddr>,
-    session_key: Option<String>,
+    q: WsQuery,
 ) {
-    let refuse = |message: String| json!({"type": "error", "message": message}).to_string();
-    let actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
-        Ok(a) => a,
+    let error = |message: String| json!({"type": "error", "message": message}).to_string();
+    let Some(first) = first_word(&mut session, &mut inbound, &q).await else {
+        let _ = session.close(None).await;
+        return;
+    };
+    let me = match introduce(&st, &repo, first) {
+        Ok((me, why)) => {
+            if let Some(why) = why {
+                let _ = session.text(error(why.to_string())).await;
+            }
+            me
+        }
         Err(message) => {
-            let _ = session.text(refuse(message)).await;
+            let _ = session.text(error(message)).await;
             let _ = session.close(None).await;
             return;
         }
     };
+    let actor = me.member.id();
     let conn = st.conn_id();
-    if !st.floor.lock().claim(actor, conn, session_key.as_deref()) {
+    if !st.floor.lock().claim(actor, conn, q.session.as_deref()) {
         let _ = session
-            .text(refuse(
-                "this name already has an open voice connection".into(),
-            ))
+            .text(error("another of your windows has voice open".into()))
             .await;
         let _ = session.close(None).await;
         return;
     }
-    voice_loop(session, inbound, st.clone(), repo, actor, conn, label, view).await;
+    voice_loop(session, inbound, st.clone(), repo, &me.member, conn, view).await;
     let changed = st.floor.lock().unclaim(actor, conn, now_ms());
     if let Some(state) = changed {
         st.broadcast_floor(state);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn voice_loop(
     mut session: Session,
     mut inbound: actix_ws::AggregatedMessageStream,
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
-    actor: u32,
+    person: &Member,
     conn: u64,
-    label: String,
     view: Arc<crate::state::SharedView>,
 ) {
+    let actor = person.id();
     let me = FloorCaller::Voice(conn);
     let mut hb = Heartbeat::new();
     let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -239,10 +236,7 @@ async fn voice_loop(
     // Audio that arrives between `start` and our own `Held` echo (the ASR is not open yet).
     let mut preroll: Vec<f32> = Vec::new();
     let mut events = repo.events.subscribe();
-    let ctx = Arc::new(Mutex::new(CommandCtx {
-        actor,
-        ..Default::default()
-    }));
+    let ctx = Arc::new(Mutex::new(CommandCtx::default()));
     // Bind first: a temporary guard would be held across the await.
     let initial = st.floor.lock().state();
     let _ = session.text(floor_json(&initial)).await;
@@ -390,7 +384,7 @@ async fn voice_loop(
                         // "this" is what the page has selected, however it was selected.
                         let focus = view.get().0.focus;
                         ctx.lock().focus = focus;
-                        repo.record_presence(PresenceEvent { actor, actor_label: label.clone(), actor_kind: "human".into(), kind: PresenceKind::Say, node_ids: focus.into_iter().collect(), paths: vec![], text: Some(text.clone()), ts_ms: now_ms(), agent: None });
+                        repo.record_presence(PresenceEvent { kind: PresenceKind::Say, text: Some(text.clone()), ..focus_event(&person.who(), focus, now_ms()) });
                         let mut press2 = press.subscribe();
                         let (st2, repo2, ctx2, view2, mut sess2) = (st.clone(), repo.clone(), ctx.clone(), view.clone(), session.clone());
                         tokio::spawn(async move {

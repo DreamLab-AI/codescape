@@ -12,7 +12,7 @@
 import { useMemo, useState } from 'react';
 import { short } from '../colours';
 import { mapOf } from '../map/estate';
-import { whoIsHere } from '../presence';
+import { inWords, whoIsHere } from '../presence';
 import { dispatch, useCs } from '../store';
 import { LangBar } from './LangBar';
 
@@ -42,7 +42,7 @@ export function Repos() {
   const place = useCs((s) => s.place);
   const actors = useCs((s) => s.actors);
   const presence = useCs((s) => s.presence);
-  const self = useCs((s) => s.self);
+  const me = useCs((s) => s.me);
   const map = mapOf({ model, estate });
   const rows = useMemo(() => {
     if (!model || !map) return [];
@@ -64,10 +64,10 @@ export function Repos() {
   const shown = model.roots.length - hidden.filter((r) => model.roots.includes(r)).length;
   const most = Math.max(1, ...rows.map((r) => r.place?.lines ?? 0));
   const busy = new Map<string, string[]>();
-  for (const w of whoIsHere({ actors, presence, self }, null, Date.now())) {
+  for (const w of whoIsHere({ actors, presence, me }, null, Date.now())) {
     const i = model.index.get(w.focus);
     const root = i !== undefined && !w.self ? model.roots[model.root[i]] : undefined;
-    if (root !== undefined) busy.set(root, [...(busy.get(root) ?? []), w.actor.label]);
+    if (root !== undefined) busy.set(root, [...(busy.get(root) ?? []), inWords(w.actor)]);
   }
   // One repository's top-level directories are not repositories.
   const title = estate && !estate.repositories.length ? 'Folders' : 'Repositories';
@@ -101,7 +101,7 @@ export function Repos() {
               const on = !hidden.includes(name);
               const who = busy.get(name) ?? [];
               return (
-                <li key={name} className={on ? '' : 'cs-off'}>
+                <li key={name}>
                   <input type="checkbox" checked={on} aria-label={`show ${name}`} onChange={() => toggle(name)} />
                   <button className={place === name ? 'cs-on' : ''} disabled={!on} title={`Go to ${name}`} onClick={() => go(name)}>
                     <span className="cs-repo-name">{name === '.' ? 'files at the root' : name}</span>

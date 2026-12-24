@@ -597,7 +597,6 @@ mod tests {
         use codescape_server::auth::build_verifier;
         use codescape_server::egress::EgressAllowlist;
         use codescape_server::origin::OriginPolicy;
-        use codescape_server::persist::ActorIds;
         use codescape_server::proxy::PublicOrigin;
 
         std::fs::create_dir_all(dir.join("repo/src")).unwrap();
@@ -629,7 +628,6 @@ mod tests {
             egress,
             build_verifier(false).unwrap(),
             codescape_collab::PathMap::new(),
-            ActorIds::new(0),
             OriginPolicy::new(&[]).unwrap(),
             public,
             Arc::new(std::sync::atomic::AtomicBool::new(false)),

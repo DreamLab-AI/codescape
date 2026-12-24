@@ -57,6 +57,13 @@ tree-sitter = "=0.25.10"
 # GDScript, which graphicle has no extractor for (ADR-0003).
 tree-sitter-gdscript = "=6.1.0"
 
+# With unicode-normalization below (held at Unicode 15 by graphicle's exact pin),
+# what a person's name may hold and what reads like it (ADR-0004), of Unicode 18.
+# Exact, so that new tables are a change somebody makes.
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
+unicode-script = "=0.5.9"
+unicode-security = "=0.1.3"
+
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"

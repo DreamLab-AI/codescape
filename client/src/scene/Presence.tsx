@@ -5,26 +5,21 @@
  */
 import { Html } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
-import { doingOf, familyId, placeTags, shortName, TAG_LIFT, type PanelRect } from '../agents';
+import { doingOf, familyId, shortName, TAG_LIFT } from '../agents';
+import { actorCss, actorHue } from '../colours';
 import { hslToRgb } from '../graph';
 import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
+import { Who } from '../ui/Who';
 import { useScene } from './context';
 import { BG } from './Nodes';
-import { springFactor } from './lod';
-
-export function actorHue(id: number): number {
-  return (id * 137) % 360;
-}
-export function actorCss(id: number): string {
-  return `hsl(${actorHue(id)} 85% 62%)`;
-}
+import { springFactor, still } from './lod';
 
 function haloTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -73,7 +68,7 @@ function ActorHalo({ who, texture, colour, rank }: { who: Present; texture: THRE
     }
     const target = new THREE.Vector3(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]);
     if (!pos.current) pos.current = target.clone();
-    pos.current.lerp(target, springFactor(dt, 0.25));
+    pos.current.lerp(target, still() ? 1 : springFactor(dt, 0.25));
     if (pos.current.distanceTo(target) > frame.sceneRadius * 2e-4) state.invalidate();
     else pos.current.copy(target);
     sprite.current.visible = true;
@@ -95,27 +90,44 @@ function TagLine({ who, colour, now }: { who: Present; colour: number; now: numb
   const fresh = actor.agent && now - actor.lastSeenMs < FRESH_MS;
   const { doing, file } = doingOf(actor);
   return (
-    <div className="cs-actor-tag" style={{ borderColor: actorCss(colour), opacity }}>
-      <span className="cs-actor-dot" style={{ background: actorCss(colour) }} />
-      {actor.agent?.parent ? shortName(actor.label) : actor.label}
-      {fresh && (
-        <span className="cs-actor-doing">
-          {doing}
-          {file ? ` ${file}` : ''}
-        </span>
-      )}
+    <>
       {recent && <div className={`cs-bubble${recent.partial ? ' partial' : ''}`}>{recent.text}</div>}
-    </div>
+      <div className={`cs-actor-tag ${actor.kind === 'agent' ? 'cs-is-agent' : 'cs-is-person'}`} style={{ borderColor: actorCss(colour), opacity }}>
+        <Who actor={actor} name={actor.agent?.parent ? shortName(actor.label) : undefined} colour={colour} />
+        {fresh && (
+          <span className="cs-actor-doing">
+            {doing}
+            {file ? ` ${file}` : ''}
+          </span>
+        )}
+      </div>
+    </>
   );
 }
 
 /** One stack of names per node, so actors in the same place do not print over each other. */
-function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]; now: number; elements: Map<number, HTMLDivElement> }) {
+function NodeTags({ focus, who, now }: { focus: number; who: Present[]; now: number }) {
   const actors = useCs((s) => s.actors);
   const follow = useCs((s) => s.follow);
-  const { frame } = useScene();
+  const { frame, tags } = useScene();
+  const { invalidate } = useThree();
   const known = useCs((s) => s.model?.index.has(focus) ?? false);
   const group = useRef<THREE.Group>(null);
+  const box = useCallback(
+    (el: HTMLDivElement | null) => {
+      if (el) tags.set(focus, el);
+      else tags.delete(focus);
+    },
+    [tags, focus],
+  );
+  // A tag that grew, shrank or came needs its place found, and labels may have to move for it.
+  const drawnAs = useRef('');
+  useEffect(() => {
+    const el = tags.get(focus);
+    const size = el ? `${el.offsetWidth}x${el.offsetHeight}` : '';
+    if (size !== drawnAs.current) invalidate();
+    drawnAs.current = size;
+  });
   useFrame(() => {
     const i = frame.model?.index.get(focus);
     if (i !== undefined) group.current?.position.set(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]);
@@ -126,13 +138,8 @@ function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]
     <group ref={group} userData={{ tag: focus }}>
       {known && (
         <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: `translate(-50%, calc(-100% - ${TAG_LIFT}px))` }}>
-          <div
-            className="cs-tags"
-            ref={(el) => {
-              if (el) elements.set(focus, el);
-              else elements.delete(focus);
-            }}
-          >
+          {/* Labels.tsx shows it once it has found it a place. */}
+          <div className="cs-tags" ref={box} style={{ visibility: 'hidden' }}>
             {listed.slice(0, TAG_LINES).map((w) => (
               <TagLine key={w.actor.id} who={w} colour={familyId(w.actor, actors)} now={now} />
             ))}
@@ -142,48 +149,6 @@ function NodeTags({ focus, who, now, elements }: { focus: number; who: Present[]
       )}
     </group>
   );
-}
-
-/** Where the panels are, relative to the canvas. */
-export function panelRects(canvas: Element): PanelRect[] {
-  const o = canvas.getBoundingClientRect();
-  return Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
-    const r = el.getBoundingClientRect();
-    return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
-  });
-}
-
-/** Keep tag stacks clear of one another and of the panels. */
-function Declutter({ elements }: { elements: Map<number, HTMLDivElement> }) {
-  const { frame } = useScene();
-  const measured = useRef(-Infinity);
-  const panels = useRef<PanelRect[]>([]);
-  // Every frame: when drawing stops, the last one has to be right.
-  useFrame(({ camera, size, gl }) => {
-    const m = frame.model;
-    if (!m || !elements.size) return;
-    // Panels open, fold and grow now and then; asking where they are costs a layout.
-    const now = performance.now();
-    if (now - measured.current > 500) {
-      measured.current = now;
-      panels.current = panelRects(gl.domElement);
-    }
-    const at = new THREE.Vector3();
-    const boxes: { el: HTMLDivElement; x: number; y: number; w: number; h: number }[] = [];
-    elements.forEach((el, focus) => {
-      const i = m.index.get(focus);
-      if (i === undefined) return;
-      at.set(frame.display[i * 3], frame.display[i * 3 + 1], frame.display[i * 3 + 2]).project(camera);
-      if (at.z > 1) return; // behind the camera, where it is not drawn
-      boxes.push({ el, x: ((at.x + 1) / 2) * size.width, y: ((1 - at.y) / 2) * size.height, w: el.offsetWidth, h: el.offsetHeight });
-    });
-    placeTags(boxes, panels.current, { w: size.width, h: size.height }).forEach((p, k) => {
-      const { style } = boxes[k].el;
-      style.visibility = p ? '' : 'hidden';
-      if (p) style.transform = `translate(${Math.round(p.dx)}px, ${Math.round(p.dy)}px)`;
-    });
-  });
-  return null;
 }
 
 /** Wide lines from node to node, fading into the background with age. */
@@ -269,16 +234,15 @@ export function Presence() {
   const texture = useMemo(() => haloTexture(), []);
   useEffect(() => () => texture.dispose(), [texture]);
   const t = timeline.mode === 'live' ? null : timeline.t;
-  const self = useCs((s) => s.self);
+  const me = useCs((s) => s.me);
   // Nobody announces that they have gone, so look again now and then.
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setTick((k) => k + 1), 5000);
     return () => clearInterval(timer);
   }, []);
-  const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, self }, t, Date.now()), [actorsMap, presence, self, t, tick]);
+  const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, me }, t, Date.now()), [actorsMap, presence, me, t, tick]);
   const actors = useMemo(() => here.map((w) => w.actor), [here]);
-  const elements = useMemo(() => new Map<number, HTMLDivElement>(), []);
   // Fading writes to materials and buffers directly, which asks for no frame by
   // itself. Whoever is past fading in full, or has a trail, is drawn again as it ages.
   const { invalidate } = useThree();
@@ -300,9 +264,8 @@ export function Presence() {
         return <ActorHalo key={w.actor.id} who={w} texture={texture} colour={familyId(w.actor, actorsMap)} rank={k} />;
       })}
       {[...places].map(([focus, who]) => (
-        <NodeTags key={focus} focus={focus} who={who} now={now} elements={elements} />
+        <NodeTags key={focus} focus={focus} who={who} now={now} />
       ))}
-      <Declutter elements={elements} />
       <Trails actors={actors} t={t} />
     </>
   );

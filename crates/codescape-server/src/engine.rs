@@ -7,7 +7,7 @@
 //! that request handlers and per-client frame tasks read without waiting on
 //! the work itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,13 +17,14 @@ use codescape_collab::{ActorKind, ActorRegistry, TimelineLog};
 use codescape_ingest::annotations::AnnotationTable;
 use codescape_ingest::{Coverage, IngestConfig, Ingestor};
 use codescape_layout::{select_engine, LayoutEngine, LayoutParams, PositionSet};
-use codescape_model::events::{PresenceEvent, ServerEvent};
+use codescape_model::events::{PresenceEvent, PresenceKind, ServerEvent};
 use codescape_model::wire::{actor_record, record_for};
 use codescape_model::{GraphDelta, GraphSnapshot, IdInterner, NodeKind, NodeRecord};
 use codescape_server::cache::{ids_key, BoundedCache};
 use codescape_server::config::{Config, DataLayout, RepoSpec};
 use codescape_server::ingest_api::{truncate_chars, SHARED_TEXT_CHARS};
 use codescape_server::now_ms;
+use codescape_server::people::{Member, Who};
 use codescape_server::persist::{atomic_write, RotatingLog, WarmPositions};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::{Mutex, RwLock};
@@ -240,6 +241,10 @@ pub struct RepoEngine {
     pub layout: RwLock<LayoutStatus>,
     /// Actors, heat and timeline.
     pub collab: Mutex<Collab>,
+    /// Connected people, with how many connections each has, by actor id.
+    people: Mutex<BTreeMap<u32, (Who, usize)>>,
+    /// Somebody came or went ([`RepoEngine::tell_people`]).
+    people_changed: tokio::sync::Notify,
     /// JSON events for `/ws/events`.
     pub events: broadcast::Sender<Arc<ServerEvent>>,
     /// `0x23` frames for `/wss`.
@@ -263,6 +268,38 @@ pub struct RepoEngine {
     /// Ids handed out by the interner (updated with every `ids.bin` write), so
     /// actor allocation never waits on the ingest lock from an async worker.
     interner_high: AtomicU32,
+}
+
+/// Shortest time between two lists of who is connected.
+pub const PEOPLE_EVERY: Duration = Duration::from_millis(300);
+
+/// One connection of a person; dropping it says that they have gone, unless they
+/// have another.
+pub struct Here {
+    repo: Arc<RepoEngine>,
+    id: u32,
+}
+
+impl Drop for Here {
+    fn drop(&mut self) {
+        self.repo.leave(self.id);
+    }
+}
+
+/// A person's `focus` event.
+pub fn focus_event(who: &Who, node: Option<u32>, ts_ms: u64) -> PresenceEvent {
+    PresenceEvent {
+        actor: who.id,
+        actor_label: who.name.clone(),
+        actor_number: who.number,
+        actor_kind: ActorKind::Human.as_str().into(),
+        kind: PresenceKind::Focus,
+        node_ids: node.into_iter().collect(),
+        paths: vec![],
+        text: None,
+        ts_ms,
+        agent: None,
+    }
 }
 
 /// Receivers handed to the worker threads at spawn.
@@ -380,6 +417,8 @@ impl RepoEngine {
                 registry: ActorRegistry::new(),
                 timeline: TimelineLog::new(100_000),
             }),
+            people: Mutex::new(BTreeMap::new()),
+            people_changed: tokio::sync::Notify::new(),
             events,
             actions,
             changes,
@@ -464,7 +503,7 @@ impl RepoEngine {
         self.emit(ServerEvent::Presence(ev));
     }
 
-    /// Take an agent out of the registry and tell everyone. A repository that
+    /// Take an actor out of the registry and tell everyone. A repository that
     /// never had it says nothing.
     pub fn record_departure(&self, ev: PresenceEvent) {
         {
@@ -480,6 +519,90 @@ impl RepoEngine {
     /// Drop an actor and its history without a word.
     pub fn forget_actor(&self, id: u32) {
         self.collab.lock().registry.remove(id);
+    }
+
+    /// Count a person's connection until the returned guard is dropped.
+    pub fn enter(self: &Arc<Self>, member: &Member) -> Here {
+        let mut people = self.people.lock();
+        // Asked under the lock, here and in `renamed`, so that the last name wins.
+        let who = member.who();
+        self.admit_actor(who.id, &who.name, ActorKind::Human, now_ms());
+        people.entry(who.id).or_insert((who, 0)).1 += 1;
+        drop(people);
+        self.people_changed.notify_one();
+        Here {
+            repo: self.clone(),
+            id: member.id(),
+        }
+    }
+
+    /// Show somebody who is here under their new name.
+    pub fn renamed(&self, member: &Member) {
+        if let Some(entry) = self.people.lock().get_mut(&member.id()) {
+            entry.0 = member.who();
+            self.admit_actor(entry.0.id, &entry.0.name, ActorKind::Human, now_ms());
+            self.people_changed.notify_one();
+        }
+    }
+
+    /// The people here, by actor id.
+    pub fn people_here(&self) -> BTreeMap<u32, Who> {
+        let people = self.people.lock();
+        people.iter().map(|(&id, p)| (id, p.0.clone())).collect()
+    }
+
+    /// Whoever closes their last connection is gone: nothing of them stays in the
+    /// registry, so it holds no more people than there are connections.
+    fn leave(&self, id: u32) {
+        let mut people = self.people.lock();
+        let Some(entry) = people.get_mut(&id) else {
+            return;
+        };
+        entry.1 -= 1;
+        if entry.1 > 0 {
+            return;
+        }
+        let who = people.remove(&id).map(|p| p.0);
+        let placed = self.collab.lock().registry.focus_of(id).is_some();
+        match who {
+            Some(who) if placed => self.record_departure(focus_event(&who, None, now_ms())),
+            _ => self.forget_actor(id),
+        }
+        drop(people);
+        self.people_changed.notify_one();
+    }
+
+    /// Tell everybody who is connected whenever that changes: at once, and then at most
+    /// every [`PEOPLE_EVERY`]. The list goes to everyone in it, so a hundred browsers
+    /// that reconnect together would otherwise cost a hundred times a hundred lists.
+    pub async fn tell_people(&self) {
+        loop {
+            self.people_changed.notified().await;
+            self.emit(self.people_event());
+            tokio::time::sleep(PEOPLE_EVERY).await;
+        }
+    }
+
+    /// Who is connected, and where they are.
+    pub fn people_event(&self) -> ServerEvent {
+        self.people_list(&self.people.lock())
+    }
+
+    fn people_list(&self, people: &BTreeMap<u32, (Who, usize)>) -> ServerEvent {
+        let c = self.collab.lock();
+        ServerEvent::People {
+            people: people
+                .iter()
+                .map(|(&id, (who, _))| {
+                    let a = c.registry.get(id);
+                    focus_event(
+                        who,
+                        a.and_then(|a| a.focus),
+                        a.map_or(0, |a| a.last_seen_ms),
+                    )
+                })
+                .collect(),
+        }
     }
 
     /// The recent events of every agent `present` allows, oldest first, so a
@@ -1115,8 +1238,6 @@ fn evict_stale(registry: &mut ActorRegistry, now: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use codescape_model::events::PresenceKind;
-
     use super::*;
 
     /// An engine over one file.
@@ -1151,17 +1272,12 @@ mod tests {
             vel: vec![[0.0; 3]],
         });
         let then = now_ms();
-        engine.record_presence(PresenceEvent {
-            actor: 9_000,
-            actor_label: "ann".into(),
-            actor_kind: "human".into(),
-            kind: PresenceKind::Focus,
-            node_ids: vec![node],
-            paths: vec![],
-            text: None,
-            ts_ms: then,
-            agent: None,
-        });
+        let ann = Who {
+            id: 9_000,
+            name: "ann".into(),
+            number: None,
+        };
+        engine.record_presence(focus_event(&ann, Some(node), then));
         let shown = |at: u64| engine.base_records(at).actors.len();
         assert_eq!(shown(then + STALE_ACTOR_MS - 1), 1);
         assert_eq!(shown(then + STALE_ACTOR_MS), 0);
@@ -1258,6 +1374,7 @@ mod tests {
         let ev = |actor: u32, node: u32, ts: u64| PresenceEvent {
             actor,
             actor_label: format!("a{actor}"),
+            actor_number: None,
             actor_kind: "agent".into(),
             kind: PresenceKind::Update,
             node_ids: vec![node],

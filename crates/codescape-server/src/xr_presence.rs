@@ -73,8 +73,6 @@ pub const MAX_POSES_PER_SEC: u32 = 20;
 pub const MEMBER_QUEUE: usize = 64;
 /// Longest accepted `room_id`.
 pub const MAX_ROOM_ID_LEN: usize = 256;
-/// Longest display name kept (characters).
-pub const MAX_DISPLAY_NAME: usize = 64;
 /// Room used when the client names none.
 pub const DEFAULT_ROOM: &str = "urn:visionclaw:room:sha256-12-000000000000";
 /// One transform on the wire: position `[f32; 3]` + rotation `[f32; 4]`.
@@ -213,22 +211,6 @@ pub fn room_of(requested: Option<&str>) -> Option<String> {
             Some(r.to_string())
         }
         Some(_) => None,
-    }
-}
-
-/// A display name cut to [`MAX_DISPLAY_NAME`] characters, control characters removed.
-pub fn display_name_of(raw: Option<&str>, fallback: &str) -> String {
-    let n: String = raw
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_DISPLAY_NAME)
-        .collect();
-    let n = n.trim();
-    if n.is_empty() {
-        fallback.to_string()
-    } else {
-        n.to_string()
     }
 }
 
@@ -857,7 +839,7 @@ mod tests {
         let who = Identity::resolve(d.as_deref(), "conn-1");
         assert_eq!(who.pubkey_hex.as_deref(), Some("a".repeat(64).as_str()));
         let room = room_of(room_id.as_deref()).unwrap();
-        let name = display_name_of(metadata.unwrap().display_name.as_deref(), "xr");
+        let name = metadata.unwrap().display_name.unwrap();
         // 3. joined: exact JSON, and parseable by the client with valid URNs.
         let hub = PresenceHub::new();
         let m = hub.join(&room, &who, &name, None).unwrap();
@@ -907,11 +889,6 @@ mod tests {
         assert_eq!(room_of(None).unwrap(), DEFAULT_ROOM);
         assert!(room_of(Some(&"r".repeat(MAX_ROOM_ID_LEN + 1))).is_none());
         assert!(room_of(Some("a\nb")).is_none());
-        assert_eq!(display_name_of(Some("  "), "xr-1"), "xr-1");
-        assert_eq!(
-            display_name_of(Some(&"n".repeat(200)), "x").chars().count(),
-            MAX_DISPLAY_NAME
-        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { agentNodes, browserName, cleanName, keepName } from './presence';
+import { agentNodes, browserName, browserToken, cleanName, inWords, keepName, NAMELESS } from './presence';
 import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
@@ -14,12 +14,9 @@ import { PositionsSocket } from './net/PositionsSocket';
 import type { ClientEvent, QueryResult, ServerEvent, Tier } from './protocol';
 import { createStore, initialState, installStore, type Store } from './store';
 
-export interface LiveStats {
-  framesApplied: number;
-  framesReceived: number;
+interface LiveStats {
   lastSeq: number;
   unknown: number;
-  lastFrameAt: number;
 }
 
 /** Deltas held while a snapshot loads; past this the oldest go, and the gap they leave reloads again. */
@@ -35,7 +32,7 @@ export class Session {
   readonly api: Api;
   readonly pipeline: FramePipeline;
   readonly demo: boolean;
-  readonly live: LiveStats = { framesApplied: 0, framesReceived: 0, lastSeq: 0, unknown: 0, lastFrameAt: 0 };
+  private readonly live: LiveStats = { lastSeq: 0, unknown: 0 };
   /** Called when a position frame has been applied; the scene sets it. */
   onFrame: (() => void) | null = null;
   /** Scene radius estimate, refreshed by the scene from the live positions. */
@@ -67,12 +64,16 @@ export class Session {
   /** Links this page's sockets server-side (`?session=`). */
   readonly sessionKey = newSessionKey();
   private readonly repo: string | null;
+  /** This browser's name is its own, not one a link gave it. */
+  private chosen: boolean;
 
   constructor(loc: Location = window.location) {
     this.endpoints = resolveEndpoints(loc);
     this.demo = isDemo(loc.search);
     const params = new URLSearchParams(loc.search);
-    const self = this.demo ? '' : (cleanName(params.get('name')) ?? browserName());
+    const linked = cleanName(params.get('name'));
+    this.chosen = !linked;
+    const self = this.demo ? '' : (linked ?? browserName());
     const view = params.get('view') === 'graph' ? 'graph' : 'map';
     this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label, self, view }));
     installStore(this.store);
@@ -94,11 +95,22 @@ export class Session {
     const name = cleanName(raw);
     if (!name || name === this.name || this.demo) return;
     keepName(name);
-    // The old name leaves the scene; the new one arrives where we are.
-    this.send({ type: 'focus', node_id: 0 });
+    this.chosen = true;
     this.store.dispatch({ type: 'self', name });
     this.send({ type: 'hello', name, kind: 'human' });
-    this.send({ type: 'focus', node_id: this.store.getState().selection ?? 0 });
+  }
+
+  /** The first word on an events or voice socket. Not in the address: proxies write those down. */
+  introduction(): ClientEvent {
+    return { type: 'hello', name: this.name, kind: 'human', browser: browserToken() };
+  }
+
+  /** The server's word on our name: it may have cleaned it, or refused it and kept the last. */
+  private onNamed(e: Extract<ServerEvent, { type: 'you' }>): void {
+    const changed = e.name !== this.name;
+    this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+    // A name from a link is for this visit; the server's name for the nameless is no choice.
+    if (changed && this.chosen && e.name !== NAMELESS) keepName(e.name);
   }
 
   start(): void {
@@ -161,12 +173,12 @@ export class Session {
 
   // ------------------------------------------------------------ wiring
 
-  /** Socket URL with the session, repo, name and (for positions) initial tier. */
+  /** Socket URL with the session, repo and (for positions) initial tier; on the others we introduce ourselves first. */
   socketUrl(kind: 'events' | 'positions' | 'voice'): string {
     return withQuery(this.endpoints[kind], {
       session: this.sessionKey,
       repo: this.repo,
-      name: kind === 'positions' ? null : this.name,
+      hello: kind === 'positions' ? null : '1',
       tier: kind === 'positions' ? this.currentView().tier : null,
     });
   }
@@ -180,26 +192,22 @@ export class Session {
     this.feed = new DemoFeed(
       world,
       () => this.store.getState().model,
-      (frame) => {
-        this.live.framesReceived++;
-        this.pipeline.push(frame);
-      },
+      (frame) => this.pipeline.push(frame),
       (e) => this.onServerEvent(e),
     );
     this.feed.start();
   }
 
   private startLive(): void {
-    const evUrl = this.socketUrl('events');
     this.events = new EventsSocket(
-      evUrl,
+      () => this.socketUrl('events'),
       (status, attempts, detail) => {
         if (status === 'closed') this.feedLost = true;
-        this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } });
+        this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: this.endpoints.events } });
       },
       () => this.onEventsOpen(),
+      (e) => this.onEventsEvent(e),
     );
-    this.events.onAny((e) => this.onEventsEvent(e));
     this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status: 'idle', url: this.endpoints.positions, detail: 'waiting for snapshot' } });
     this.loadSnapshot();
     this.events.start();
@@ -211,7 +219,7 @@ export class Session {
     this.unanswered = []; // answers to the old connection's commands will not come
     const view = this.currentView();
     this.lastView = `${view.tier}:${view.focus_files.join(',')}`;
-    return [{ type: 'hello', name: this.name, kind: 'human' }, view, { type: 'focus', node_id: s.selection ?? 0 }];
+    return [this.introduction(), view, { type: 'focus', node_id: s.selection ?? 0 }];
   }
 
   /**
@@ -222,10 +230,9 @@ export class Session {
   private startPositions(): void {
     this.positions?.stop();
     const url = this.socketUrl('positions');
-    this.positions = new PositionsSocket(url, this.pipeline, {
-      onStatus: (status, attempts, detail) => this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status, attempts, detail, url } }),
-      onApplied: () => undefined,
-    });
+    this.positions = new PositionsSocket(() => url, this.pipeline, (status, attempts, detail) =>
+      this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status, attempts, detail, url } }),
+    );
     this.positions.start();
   }
 
@@ -382,6 +389,7 @@ export class Session {
     }
     if (e.type === 'delta') this.onDelta(e);
     else if (e.type === 'hello') this.onHello(e);
+    else if (e.type === 'you') this.onNamed(e);
     else this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
   }
 
@@ -394,7 +402,10 @@ export class Session {
     const before = this.store.getState();
     if (view?.kind !== 'back') {
       this.store.dispatch({ type: 'server', event: e, nowMs: Date.now(), asked });
-      if (view) this.applyLocal(view);
+      if (view?.kind === 'follow') {
+        // The server knows whom a name means; when it is not one, its answer says so.
+        if (e.actors?.length === 1) this.store.dispatch({ type: 'follow', actor: e.actors[0] });
+      } else if (view) this.applyLocal(view);
       return;
     }
     // This page's history also has clicks and followed actors the server's does not:
@@ -411,10 +422,8 @@ export class Session {
 
   private onApplied(r: Applied): void {
     if (this.store.getState().fault) return; // a frame still in the worker when the feed was refused
-    this.live.framesApplied++;
     this.live.lastSeq = r.seq;
     this.live.unknown = r.unknown;
-    this.live.lastFrameAt = performance.now();
     this.positions?.ack(r);
     this.onFrame?.();
     // Records for ids we do not know mean our snapshot is behind (missed delta): resync, at most every 5 s.
@@ -430,7 +439,6 @@ export class Session {
     this.store.dispatch({
       type: 'hud',
       patch: {
-        framesApplied: this.live.framesApplied,
         lastSeq: this.live.lastSeq,
         unknownRecords: this.live.unknown,
         lag: Math.max(this.pipeline.inFlight, serverLag),
@@ -488,7 +496,8 @@ export class Session {
       return;
     }
     if (!this.demo && this.events && this.store.getState().events.status === 'open') {
-      if (local && this.unanswered.some((u) => !u.view)) {
+      // Whom a name means is for the server to say.
+      if (local && local.kind !== 'follow' && this.unanswered.some((u) => !u.view)) {
         this.applyLocal(local);
         return;
       }
@@ -564,8 +573,15 @@ export class Session {
         d({ type: 'timeline', patch: { mode: 'live' } });
         return;
       case 'follow': {
+        // Without a server: an exact name, then agents, then anybody it is part of.
         const want = c.actor.toLowerCase();
-        const a = Object.values(s.actors).find((x) => x.label.toLowerCase().includes(want));
+        const fit = Object.values(s.actors).filter((x) => x.label.toLowerCase().includes(want));
+        const best = [fit.filter((x) => x.label.toLowerCase() === want), fit.filter((x) => x.kind === 'agent'), fit].find((l) => l.length) ?? [];
+        if (best.length > 1) {
+          d({ type: 'error', message: `“${c.actor}” may be any of: ${best.slice(0, 5).map(inWords).join('; ')}`, nowMs: Date.now() });
+          return;
+        }
+        const a = best[0];
         if (a) d({ type: 'follow', actor: a.id });
         else d({ type: 'error', message: `no actor matching “${c.actor}”`, nowMs: Date.now() });
         return;

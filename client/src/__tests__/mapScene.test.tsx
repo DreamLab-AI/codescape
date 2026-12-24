@@ -18,6 +18,7 @@ import { fitBox, freeArea, groundPoint, pxPerUnit } from '../scene/mapView';
 import { FrameRate, heatChanged, sceneChanged } from '../scene/redraw';
 import { initialState, reduce, type Action, type CsState } from '../store';
 import { Hud } from '../ui/Hud';
+import { Nothing } from '../ui/Nothing';
 import { Inspector } from '../ui/Inspector';
 import { Legend } from '../ui/Legend';
 import { PlacePanel } from '../ui/PlacePanel';
@@ -204,10 +205,11 @@ describe('names on the map', () => {
   });
   it('place a name once, with its second line where it went', () => {
     const at = (index: number, y: number, extra: object) => ({ index, x: 100, y, w: 60, h: 20, score: 1, ...extra });
-    const opt = { max: 9, width: 500, height: 500, cell: 5 };
+    const opt = { max: 9, width: 500, height: 500 };
     const both = [at(1, 100, { group: 'a', h: 36 }), at(2, 100, { after: 'a', h: 14 }), at(3, 300, { group: 'a', h: 36 }), at(4, 300, { after: 'a', h: 14 })];
-    expect(selectLabels(both, opt)).toEqual([1, 2]);
-    expect(selectLabels([at(0, 100, { score: 9 }), ...both], opt)).toEqual([0, 3, 4]);
+    const placed = (c: Parameters<typeof selectLabels>[0]) => selectLabels(c, opt).map((p) => p.index);
+    expect(placed(both)).toEqual([1, 2]);
+    expect(placed([at(0, 100, { score: 9 }), ...both])).toEqual([0, 3, 4]);
   });
 });
 
@@ -292,7 +294,7 @@ describe('panels', () => {
       l.events().open();
       l.events().message({ type: 'presence', actor: 9, actor_label: 'claude-aaaa', actor_kind: 'agent', kind: 'query', node_ids: [100], paths: [], text: null, ts_ms: Date.now(), agent: { action: 'edit' } });
     });
-    expect(host.querySelector('.cs-here')?.getAttribute('title')).toBe('claude-aaaa');
+    expect(host.querySelector('.cs-here')?.getAttribute('title')).toBe('agent “\u2068claude-aaaa\u2069”');
   });
 
   it('say what a folder is, needs and holds', async () => {
@@ -329,10 +331,10 @@ describe('panels', () => {
   it('say so when there is nothing to map, rather than showing a blank screen', async () => {
     l = live();
     await l.landSnapshot(estate([], []));
-    await show(<Hud session={l.session} />);
-    expect(host.textContent).toContain('No source files to map');
+    await show(<Nothing />);
+    expect(host.textContent).toContain('Nothing to map');
     await act(async () => l.session.store.dispatch({ type: 'snapshot', snapshot: snapshot() }));
-    expect(host.textContent).not.toContain('No source files to map');
+    expect(host.textContent).not.toContain('Nothing to map');
   });
 
   it('work with a server that does not know of estates', async () => {

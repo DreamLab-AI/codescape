@@ -33,7 +33,12 @@ pub struct PresenceEvent {
     pub actor: u32,
     /// Display name (`claude:tab0`, `john`…).
     pub actor_label: String,
-    /// `agent` or `human`.
+    /// The server's number for one of several people whose names read alike; no part
+    /// of the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_number: Option<u32>,
+    /// `agent` for what the ingest listener reported, `human` for a connection. The
+    /// server decides it from where the actor came, never from a name.
     pub actor_kind: String,
     /// What happened.
     pub kind: PresenceKind,
@@ -106,6 +111,10 @@ pub struct QueryResult {
     pub candidates: Vec<(String, u32)>,
     /// Spoken/printed answer.
     pub answer: String,
+    /// The actors that a name in the command means: one to follow, or several when
+    /// the name does not tell them apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actors: Vec<u32>,
 }
 
 /// Every message the server sends on `/ws/events`.
@@ -130,6 +139,10 @@ pub enum ServerEvent {
         /// configuration order (the first is the default scene).
         #[serde(default)]
         repos: Vec<String>,
+        /// This run of the server, at random. Actor ids are never given to a second
+        /// actor within a run and mean nothing in another.
+        #[serde(default)]
+        boot: String,
         /// Server version.
         version: String,
     },
@@ -172,6 +185,23 @@ pub enum ServerEvent {
         /// When the last activity arrived; `None` when none has since boot.
         last_activity_ms: Option<u64>,
     },
+    /// What this client is called, on connect and after every `hello`: the name
+    /// it asked for as others see it, or the one it keeps if that was refused.
+    You {
+        /// Its actor id.
+        actor: u32,
+        /// Its name.
+        name: String,
+        /// As in [`PresenceEvent::actor_number`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u32>,
+    },
+    /// The people connected now, whenever that changes: a `focus` event each,
+    /// with no node for someone looking at nothing.
+    People {
+        /// In id order.
+        people: Vec<PresenceEvent>,
+    },
     /// Something went wrong with the client's last request.
     Error {
         /// Human-readable message.
@@ -189,6 +219,10 @@ pub enum ClientEvent {
         name: String,
         /// Actor kind.
         kind: String,
+        /// The browser's random token (32 hex digits), which makes its pages, reloads
+        /// and voice one person. It is told to nobody.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser: Option<String>,
     },
     /// Typed command in the same grammar as voice.
     Command {

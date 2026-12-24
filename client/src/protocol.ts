@@ -46,7 +46,6 @@ export type Lang =
   | 'other';
 
 export type Tier = 'l0' | 'l1' | 'l2';
-export const TIERS: readonly Tier[] = ['l0', 'l1', 'l2'];
 export function tierIndex(t: Tier): 0 | 1 | 2 {
   return t === 'l0' ? 0 : t === 'l1' ? 1 : 2;
 }
@@ -124,9 +123,6 @@ export function kindName(k: NodeKind): string {
 export function relationName(r: Relation): string {
   return typeof r === 'string' ? r : r.other;
 }
-export function isStructural(r: Relation): boolean {
-  return r === 'contains' || r === 'method' || r === 'case_of' || r === 'defines';
-}
 
 // ---------------------------------------------------------------- events
 
@@ -135,6 +131,9 @@ export type PresenceKind = 'query' | 'update' | 'create' | 'delete' | 'say' | 'f
 export interface PresenceEvent {
   actor: number;
   actor_label: string;
+  /** The server's number for one of several people whose names read alike; no part of the name. */
+  actor_number?: number;
+  /** `agent` or `human`, by where the actor came from. The server decides it; a name cannot. */
   actor_kind: string;
   kind: PresenceKind;
   node_ids: number[];
@@ -170,10 +169,14 @@ export interface QueryResult {
   path: number[];
   candidates: [string, number][];
   answer: string;
+  /** Whom a name in the command means: one, or several when it does not tell them apart. */
+  actors?: number[];
 }
 
 export interface HelloEvent {
   type: 'hello';
+  /** The server's run, at random: actor ids of another run are other actors. */
+  boot?: string;
   repo: string;
   epoch: number;
   revision: number;
@@ -197,12 +200,15 @@ export type ServerEvent =
   | { type: 'progress'; phase: string; done: number; total: number | null }
   | { type: 'error'; message: string }
   /** On connect: the agents here now, as their recent events. */
-  | { type: 'roster'; agents: PresenceEvent[]; feed: boolean; last_activity_ms: number | null };
-
-export type ServerEventType = ServerEvent['type'];
+  | { type: 'roster'; agents: PresenceEvent[]; feed: boolean; last_activity_ms: number | null }
+  /** What the server calls this browser, on connect and after every `hello`. */
+  | { type: 'you'; actor: number; name: string; number?: number }
+  /** Everyone connected, whenever that changes: a `focus` event each. */
+  | { type: 'people'; people: PresenceEvent[] };
 
 export type ClientEvent =
-  | { type: 'hello'; name: string; kind: 'human' | 'agent' }
+  /** `browser` is this browser's random token: it makes its pages, reloads and voice one person. */
+  | { type: 'hello'; name: string; kind: 'human' | 'agent'; browser?: string }
   | { type: 'command'; text: string }
   | { type: 'focus'; node_id: number }
   | { type: 'floor'; request: boolean }
@@ -220,6 +226,8 @@ const SERVER_TYPES: ReadonlySet<string> = new Set([
   'progress',
   'error',
   'roster',
+  'you',
+  'people',
 ]);
 
 /** Parse one `/ws/events` text frame; `null` for anything that is not a known event. */

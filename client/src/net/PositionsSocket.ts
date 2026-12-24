@@ -7,18 +7,12 @@ import { encodeAck, PROTOCOL_V3, PROTOCOL_V5 } from '../protocol';
 import type { Applied, FramePipeline } from './FramePipeline';
 import { ReconnectingSocket, type SocketStatus } from './ReconnectingSocket';
 
-export interface PositionsHooks {
-  onStatus(status: SocketStatus, attempts: number, detail?: string): void;
-  onApplied(r: Applied): void;
-}
-
 export class PositionsSocket {
   private readonly sock: ReconnectingSocket;
-  private received = 0;
 
-  constructor(url: string, private readonly pipeline: FramePipeline, private readonly hooks: PositionsHooks) {
+  constructor(url: () => string, private readonly pipeline: FramePipeline, onStatus: (status: SocketStatus, attempts: number, detail?: string) => void) {
     this.sock = new ReconnectingSocket(url, {
-      onStatus: hooks.onStatus,
+      onStatus,
       onMessage: (data) => this.onMessage(data),
     });
   }
@@ -31,22 +25,14 @@ export class PositionsSocket {
     this.sock.stop();
   }
 
-  get framesReceived(): number {
-    return this.received;
-  }
-
   /** Called by the owner when the pipeline applied a frame. */
   ack(r: Applied): void {
     if (r.seq > 0) this.sock.send(encodeAck(r.seq, r.count, Date.now()));
-    this.hooks.onApplied(r);
   }
 
   private onMessage(data: ArrayBuffer | string): void {
     if (typeof data === 'string' || data.byteLength === 0) return;
     const op = new Uint8Array(data, 0, 1)[0];
-    if (op === PROTOCOL_V5 || op === PROTOCOL_V3) {
-      this.received++;
-      this.pipeline.push(data);
-    }
+    if (op === PROTOCOL_V5 || op === PROTOCOL_V3) this.pipeline.push(data);
   }
 }

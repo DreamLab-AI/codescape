@@ -95,6 +95,9 @@ export function contextStyle(hasFocus: boolean, hop: number | undefined, k: numb
   return { alpha: CONTEXT_ALPHA, desaturate: true };
 }
 
+/** Whether the viewer has asked for less motion: then things go to their places at once. */
+export const still = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
 /** Exponential spring toward a target, frame-rate independent. */
 export function springFactor(dtSeconds: number, halfLifeSeconds: number): number {
   if (halfLifeSeconds <= 0) return 1;

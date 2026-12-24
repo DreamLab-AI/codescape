@@ -5,10 +5,10 @@ import { FOREIGN_HEX, LANG_LABEL, langCss, short } from '../colours';
 import { crumbs, mapLinks, mapOf, placeIndex, type MapLink } from '../map/estate';
 import { ancestry, type EstateMap } from '../map/estateMap';
 import { placeStats } from '../scene/mapLabels';
-import { actorCss } from '../scene/Presence';
 import { whoIsHere } from '../presence';
 import { dispatch, useCs } from '../store';
 import { LangBar } from './LangBar';
+import { Who } from './Who';
 
 const PARTS = 8;
 const LINKS = 6;
@@ -80,7 +80,7 @@ export function PlacePanel() {
   const view = useCs((s) => s.view);
   const actors = useCs((s) => s.actors);
   const presence = useCs((s) => s.presence);
-  const self = useCs((s) => s.self);
+  const me = useCs((s) => s.me);
   const map = view === 'map' ? mapOf({ model, estate }) : null;
   const at = map ? placeIndex({ model, estate, place, selection }, map) : -1;
   const links = useMemo(() => (map && model && at >= 0 ? mapLinks(map, model, estate, at) : []), [map, model, estate, at]);
@@ -93,7 +93,7 @@ export function PlacePanel() {
       return { key: n.path!, name: n.label, lines: n.size, colour: estate?.origins[n.id] ? FOREIGN_HEX : langCss(n.lang), go: () => dispatch({ type: 'select', id: n.id, fly: true }) };
     }),
   ].sort((a, b) => b.lines - a.lines);
-  const here = whoIsHere({ actors, presence, self }, null, Date.now()).filter((w) => {
+  const here = whoIsHere({ actors, presence, me }, null, Date.now()).filter((w) => {
     const i = model.index.get(w.focus);
     return !w.self && i !== undefined && ancestry(map, map.placeOf[i]).includes(at);
   });
@@ -124,8 +124,7 @@ export function PlacePanel() {
             {here.map((w) => (
               <li key={w.actor.id}>
                 <button onClick={() => dispatch({ type: 'select', id: w.focus, fly: true })}>
-                  <span className="cs-actor-dot" style={{ background: actorCss(familyId(w.actor, actors)) }} />
-                  <span>{w.actor.label}</span>
+                  <Who actor={w.actor} colour={familyId(w.actor, actors)} />
                   <span className="cs-dim">
                     <bdi>{model.snapshot.nodes[model.index.get(w.focus)!].label}</bdi>
                   </span>

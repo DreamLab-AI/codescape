@@ -33,7 +33,6 @@ use codescape_server::http::{
 };
 use codescape_server::ingest_api::{self, IngestState};
 use codescape_server::origin::OriginPolicy;
-use codescape_server::persist::ActorIds;
 use codescape_server::proxy::PublicOrigin;
 use codescape_server::{now_ms, VERSION};
 
@@ -64,17 +63,6 @@ fn main() -> ExitCode {
             tracing::error!(error = %format!("{e:#}"), "codescape-server failed");
             ExitCode::FAILURE
         }
-    }
-}
-
-fn load_actor_ids(cfg: &Config) -> ActorIds {
-    let path = cfg.data_dir.join("actors.bin");
-    match std::fs::read(&path) {
-        Ok(b) => ActorIds::from_bytes(&b, 0).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "actors.bin unreadable; starting a new table");
-            ActorIds::new(0)
-        }),
-        Err(_) => ActorIds::new(0),
     }
 }
 
@@ -130,7 +118,6 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         egress,
         verifier,
         path_map,
-        load_actor_ids(&cfg),
         origins,
         public,
         shutdown.clone(),
@@ -248,6 +235,11 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             }
         }
     });
+
+    for repo in &st.repos {
+        let repo = repo.clone();
+        actix_web::rt::spawn(async move { repo.tell_people().await });
+    }
 
     // Graceful shutdown on SIGTERM / Ctrl-C.
     let sd = shutdown.clone();

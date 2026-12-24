@@ -9,10 +9,12 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use codescape_collab::{fuzzy_rank, Command, Entry, Target};
+use codescape_collab::{fuzzy_rank, ActorKind, ActorRegistry, Command, Entry, Target};
 use codescape_ingest::{IngestError, Ingestor};
-use codescape_model::events::{PresenceKind, QueryResult};
+use codescape_model::events::{PresenceEvent, PresenceKind, QueryResult};
 use codescape_model::{CodeNode, GraphSnapshot, NodeKind, Relation};
+
+use codescape_server::meant::{meant, Known};
 
 use crate::engine::RepoEngine;
 
@@ -24,8 +26,6 @@ pub const CANDIDATES: usize = 3;
 /// Per-client command context.
 #[derive(Debug, Clone, Default)]
 pub struct CommandCtx {
-    /// The issuing actor.
-    pub actor: u32,
     /// Its current focus.
     pub focus: Option<u32>,
     /// Candidates from the last name lookup (for "number two").
@@ -314,6 +314,103 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// Most actors named in one answer.
+const LISTED: usize = 5;
+
+/// An actor in an answer: the kind first, which nobody can choose, then the name in
+/// quotes and isolates, which no person's name can hold.
+fn called(a: &Known) -> String {
+    let kind = match a.number {
+        Some(n) => format!("{} person called", ordinal(n)),
+        None if a.agent => "agent".into(),
+        None => "person".into(),
+    };
+    format!("{kind} \u{201c}\u{2068}{}\u{2069}\u{201d}", a.label)
+}
+
+/// Everybody a name may mean: the people connected, and the agents heard lately.
+fn everybody(repo: &RepoEngine, now_ms: u64) -> Vec<Known> {
+    let mut people = repo.people_here();
+    let c = repo.collab.lock();
+    let mut all: Vec<Known> = c
+        .registry
+        .actors()
+        .filter(|a| {
+            a.kind == ActorKind::Human
+                || now_ms.saturating_sub(a.last_seen_ms) < crate::engine::STALE_ACTOR_MS
+        })
+        .map(|a| Known {
+            id: a.id,
+            label: a.label.clone(),
+            number: people.remove(&a.id).and_then(|w| w.number),
+            agent: a.kind == ActorKind::Agent,
+        })
+        .collect();
+    // The registry forgets the idle, who are still here.
+    all.extend(people.into_values().map(|w| Known {
+        id: w.id,
+        label: w.name,
+        number: w.number,
+        agent: false,
+    }));
+    all
+}
+
+/// The one whom `asked` means, or an answer that says why there is none.
+fn the_one(asked: &str, all: &[Known], out: &mut QueryResult) -> Option<Known> {
+    let fit = meant(asked, all);
+    out.actors = fit.iter().map(|k| k.id).collect();
+    match fit[..] {
+        [one] => return Some(one.clone()),
+        [] => {
+            let near = fuzzy_rank(asked, all.iter().map(|k| (k.id, k.label.as_str())), 1);
+            let near = near.first().filter(|n| n.1 >= MIN_MATCH_SCORE);
+            let near = near.and_then(|n| all.iter().find(|k| k.id == n.0));
+            out.answer = near.map_or_else(
+                || format!("Nobody here is called {asked}."),
+                |k| format!("Nobody here is called {asked}; nearest is {}.", called(k)),
+            );
+        }
+        _ => {
+            let mut who: Vec<String> = fit.iter().take(LISTED).map(|k| called(k)).collect();
+            if let more @ 1.. = fit.len().saturating_sub(LISTED) {
+                who.push(format!("and {more} more"));
+            }
+            let how = if fit.iter().any(|k| k.number.is_some()) {
+                "Add the number, 1 for whoever has none."
+            } else {
+                "Say more of the name."
+            };
+            let n = fit.len();
+            out.answer = format!("{asked} may be any of {n}: {}. {how}", who.join("; "));
+        }
+    }
+    None
+}
+
+/// The last thing `actor` did. Coming in, or looking at nothing, is no activity.
+fn last_deed(registry: &ActorRegistry, actor: u32) -> Option<&PresenceEvent> {
+    let events = registry.recent(actor, usize::MAX).into_iter();
+    events
+        .filter(|e| {
+            e.kind != PresenceKind::Focus
+                || !e.paths.is_empty()
+                || e.node_ids.iter().any(|&n| n != 0)
+        })
+        .max_by_key(|e| e.ts_ms)
+}
+
+fn ordinal(n: u32) -> String {
+    let end = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{end}")
+}
+
 fn verb(kind: PresenceKind) -> &'static str {
     match kind {
         PresenceKind::Query => "read",
@@ -519,57 +616,54 @@ pub fn execute(
             out.node_ids = nodes;
         }
         Command::WhatIsDoing { actor } => {
-            let c = repo.collab.lock();
-            let all: Vec<_> = c.registry.actors().cloned().collect();
-            let chosen: Vec<_> = match actor {
-                None => all,
-                Some(name) => {
-                    let ranked = fuzzy_rank(name, all.iter().map(|a| (a.id, a.label.as_str())), 1);
-                    all.into_iter()
-                        .filter(|a| ranked.first().is_some_and(|r| r.0 == a.id))
-                        .collect()
-                }
-            };
-            if chosen.is_empty() {
-                out.answer = match actor {
-                    Some(n) => format!("I have not seen {n}."),
-                    None => "Nobody has been active.".into(),
+            let mut all = everybody(repo, now_ms);
+            if let Some(name) = actor {
+                let Some(one) = the_one(name, &all, &mut out) else {
+                    return (out, effect);
                 };
-            } else {
-                let mut parts = vec![];
-                for a in chosen.iter().take(5) {
-                    let recent = c.registry.recent(a.id, 1);
-                    match recent.first() {
-                        Some(ev) => {
-                            let ago = now_ms.saturating_sub(ev.ts_ms) / 1000;
-                            let what = ev
-                                .paths
-                                .first()
-                                .cloned()
-                                .or_else(|| ev.node_ids.first().map(|&n| describe(s, idx, n)))
-                                .or_else(|| ev.text.clone())
-                                .unwrap_or_default();
-                            // Prompt text is withheld unless --share-agent-text, so a
-                            // `Say` may carry nothing to quote.
-                            parts.push(if what.is_empty() {
-                                let did = if ev.kind == PresenceKind::Say {
-                                    "sent a message"
-                                } else {
-                                    verb(ev.kind)
-                                };
-                                format!("{} {did} {ago} seconds ago", a.label)
-                            } else {
-                                format!("{} {} {what} {ago} seconds ago", a.label, verb(ev.kind))
-                            });
-                        }
-                        None => parts.push(format!("{} has been quiet", a.label)),
-                    }
-                    if let Some(f) = a.focus {
-                        out.node_ids.push(f);
-                    }
-                }
-                out.answer = format!("{}.", parts.join("; "));
+                all = vec![one];
             }
+            let c = repo.collab.lock();
+            let mut all: Vec<_> = all
+                .iter()
+                .map(|a| (last_deed(&c.registry, a.id), a))
+                .collect();
+            all.sort_by_key(|(deed, _)| std::cmp::Reverse(deed.map(|e| e.ts_ms)));
+            let mut parts = vec![];
+            for (deed, a) in all.iter().take(LISTED) {
+                let who = called(a);
+                parts.push(match deed {
+                    Some(ev) => {
+                        let ago = now_ms.saturating_sub(ev.ts_ms) / 1000;
+                        let what = ev
+                            .paths
+                            .first()
+                            .cloned()
+                            .or_else(|| ev.node_ids.first().map(|&n| describe(s, idx, n)))
+                            .or_else(|| ev.text.clone())
+                            .unwrap_or_default();
+                        // Prompt text is withheld unless --share-agent-text, so a
+                        // `Say` may carry nothing to quote.
+                        if !what.is_empty() {
+                            format!("{who} {} {what} {ago} seconds ago", verb(ev.kind))
+                        } else if ev.kind == PresenceKind::Say {
+                            format!("{who} sent a message {ago} seconds ago")
+                        } else {
+                            format!("{who} {} {ago} seconds ago", verb(ev.kind))
+                        }
+                    }
+                    None => format!("{who} has been quiet"),
+                });
+                out.node_ids.extend(c.registry.focus_of(a.id));
+            }
+            if let more @ 1.. = all.len().saturating_sub(LISTED) {
+                parts.push(format!("and {more} more"));
+            }
+            out.answer = if parts.is_empty() {
+                "Nobody has been active.".into()
+            } else {
+                format!("{}.", parts.join("; "))
+            };
         }
         Command::Ask { actor, .. } => {
             out.answer = format!("Asking {actor} needs a signed intent from your browser, which is not enabled yet. Nothing was sent.");
@@ -611,7 +705,11 @@ pub fn execute(
         Command::Overview => out.answer = "Overview.".into(),
         Command::Replay => out.answer = "Replaying the timeline.".into(),
         Command::Live => out.answer = "Back to live.".into(),
-        Command::Follow { actor } => out.answer = format!("Following {actor}."),
+        Command::Follow { actor } => {
+            if let Some(one) = the_one(actor, &everybody(repo, now_ms), &mut out) {
+                out.answer = format!("Following {}.", called(&one));
+            }
+        }
         Command::StopFollowing => out.answer = "Stopped following.".into(),
     }
     if let Effect::Focus(id) = effect {
@@ -855,7 +953,6 @@ mod tests {
             .map(|text| {
                 let cmd = parse_command(text).unwrap();
                 let mut ctx = CommandCtx {
-                    actor: 9,
                     focus: Some(second),
                     candidates: vec![second, first],
                     history: vec![first, second],

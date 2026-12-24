@@ -7,8 +7,8 @@
 //! [`codescape_server::xr_presence`]. Unknown text messages are ignored.
 //!
 //! Each XR member is also a human actor in the repo's registry, so desktops list
-//! it with the other collaborators. Its label is the claimed pubkey hex (a
-//! persisted id), or a per-boot `guest-N` without one. Joining records one
+//! it with the other collaborators. Its label is the claimed pubkey hex, or
+//! `guest` without one. Joining records one
 //! `focus` presence event on no node. Poses heat no node: they touch the actor's
 //! `last_seen` at most once a second ([`TOUCH_EVERY`]) and re-announce it to
 //! desktops at most every [`ANNOUNCE_EVERY`], so 64 headsets cannot flood `/ws/events`.
@@ -18,16 +18,17 @@ use std::time::{Duration, Instant};
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, CloseCode, CloseReason, Session};
 use codescape_collab::ActorKind;
-use codescape_model::events::{PresenceEvent, PresenceKind};
+use codescape_server::names::NAMELESS;
 use codescape_server::now_ms;
+use codescape_server::people::{Browser, Who};
 use codescape_server::xr_presence::{
-    decode_pose, display_name_of, room_of, ClientMessage, ClientMetadata, Identity, Outbound,
-    PoseRate, ServerMessage,
+    decode_pose, room_of, ClientMessage, ClientMetadata, Identity, Outbound, PoseRate,
+    ServerMessage,
 };
 use futures_util::StreamExt;
 
-use super::ws::{open, register_actor, source_ip, Heartbeat, Opened, WsQuery};
-use crate::engine::RepoEngine;
+use super::ws::{open, Heartbeat, Opened, WsQuery};
+use crate::engine::{focus_event, RepoEngine};
 use crate::state::AppState;
 
 /// Time a client has to answer the challenge.
@@ -38,18 +39,8 @@ pub const TOUCH_EVERY: Duration = Duration::from_secs(1);
 pub const ANNOUNCE_EVERY: Duration = Duration::from_secs(30);
 
 /// A `focus` presence on no node: "this actor is here", nothing to heat.
-fn announce(repo: &RepoEngine, actor: u32, label: &str) {
-    repo.record_presence(PresenceEvent {
-        actor,
-        actor_label: label.to_string(),
-        actor_kind: ActorKind::Human.as_str().into(),
-        kind: PresenceKind::Focus,
-        node_ids: vec![],
-        paths: vec![],
-        text: None,
-        ts_ms: now_ms(),
-        agent: None,
-    });
+fn announce(repo: &RepoEngine, who: &Who) {
+    repo.record_presence(focus_event(who, None, now_ms()));
 }
 
 /// `GET /ws/presence`.
@@ -66,12 +57,11 @@ pub async fn presence(
         repo,
         slot,
     } = open(&req, body, &st, &q)?;
-    let source = source_ip(&st, &req);
     let conn = st.conn_id();
     let st = st.into_inner();
     actix_web::rt::spawn(async move {
         let _slot = slot;
-        presence_session(session, stream, st, repo, source, conn).await;
+        presence_session(session, stream, st, repo, conn).await;
     });
     Ok(res)
 }
@@ -115,7 +105,6 @@ async fn presence_session(
     mut inbound: actix_ws::AggregatedMessageStream,
     st: std::sync::Arc<AppState>,
     repo: std::sync::Arc<RepoEngine>,
-    source: Option<std::net::IpAddr>,
     conn: u64,
 ) {
     let challenge = match ServerMessage::challenge() {
@@ -135,33 +124,29 @@ async fn presence_session(
         return close(session, CloseCode::Policy, "bad room_id").await;
     };
     let who = Identity::resolve(did.as_deref(), &format!("{}:{conn}", now_ms()));
-    let label = who
-        .pubkey_hex
-        .clone()
-        .unwrap_or_else(|| st.anon_label("guest"));
-    let shown = metadata
-        .display_name
-        .as_deref()
-        .filter(|n| !st.agents.is_agent_name(n));
-    let name = display_name_of(shown, &label);
-    // Desktop halo; XR presence still works when the registry refuses (rate, capacity).
-    let actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
-        Ok(a) => Some(a),
-        Err(e) => {
-            tracing::warn!(error = %e, "presence: XR member not shown on the desktop");
-            None
-        }
-    };
+    // XR has a key of its own to say who is who, and no message to refuse a name with.
+    // The desktop shows the key, the room the name.
+    let key = who.pubkey_hex.clone();
+    let browser = key.as_deref().map(Browser::from_xr_key);
+    let label = key.unwrap_or_else(|| NAMELESS.into());
+    let shown = metadata.display_name.as_deref();
+    let name = shown
+        .and_then(|raw| st.name(raw).ok())
+        .unwrap_or_else(|| label.clone());
+    // Kept to the end: the person is on the desktop's map for as long.
+    let person = st.join(browser, label);
+    let who_on_map = person.as_ref().map(|p| p.who());
+    let _here = person.as_ref().map(|p| repo.enter(p));
     let mut member = match st.presence.join(&room, &who, &name, metadata.model_uri) {
         Ok(m) => m,
         Err(e) => return close(session, CloseCode::Policy, &e.to_string()).await,
     };
-    tracing::info!(room = %room, local_id = member.local_id, actor = ?actor, "presence joined");
+    tracing::info!(room = %room, local_id = member.local_id, actor = ?who_on_map.as_ref().map(|w| w.id), "presence joined");
     if session.text(member.joined.to_json()).await.is_err() {
         return;
     }
-    if let Some(a) = actor {
-        announce(&repo, a, &label);
+    if let Some(w) = &who_on_map {
+        announce(&repo, w);
     }
 
     let mut rate = PoseRate::new(Instant::now());
@@ -184,14 +169,14 @@ async fn presence_session(
                             continue;
                         }
                         member.relay(&pose);
-                        if let Some(a) = actor {
+                        if let Some(w) = &who_on_map {
                             if now.duration_since(last_announce) >= ANNOUNCE_EVERY {
                                 last_announce = now;
                                 last_touch = now;
-                                announce(&repo, a, &label);
+                                announce(&repo, w);
                             } else if now.duration_since(last_touch) >= TOUCH_EVERY {
                                 last_touch = now;
-                                repo.admit_actor(a, &label, ActorKind::Human, now_ms());
+                                repo.admit_actor(w.id, &w.name, ActorKind::Human, now_ms());
                             }
                         }
                     }
