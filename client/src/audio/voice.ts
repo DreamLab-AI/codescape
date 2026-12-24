@@ -59,14 +59,19 @@ export class VoiceClient {
   /** JSON frames from the server other than TTS framing (floor, listening, query, error). */
   onMessage?: (msg: { type: string } & Record<string, unknown>) => void;
 
-  constructor(private readonly url: () => string) {}
+  constructor(
+    private readonly url: () => string,
+    /** Who is speaking: the first message on every connection. */
+    private readonly introduction: () => string,
+  ) {}
 
   private ensureSocket(): ReconnectingSocket {
     if (!this.socket) {
       this.socket = new ReconnectingSocket(this.url, {
         onStatus: (s) => this.onStatus?.(s),
-        // Pressed before the socket was up (or it reconnected mid-press): take the floor now.
         onOpen: (ws) => {
+          ws.send(this.introduction());
+          // Pressed before the socket was up (or it reconnected mid-press): take the floor now.
           if (this.capturing) ws.send(JSON.stringify({ type: 'start' }));
         },
         onMessage: (data) => {

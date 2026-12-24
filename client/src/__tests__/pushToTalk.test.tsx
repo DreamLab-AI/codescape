@@ -1,9 +1,9 @@
-/** The button behind push-to-talk: whose name the voice carries. */
+/** The button behind push-to-talk: who it says is speaking. */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PttButton } from '../ui/PttButton';
-import { flush, live, type FakeSocket, type Live } from './live';
+import { flush, live, type Live } from './live';
 
 let l: Live;
 let root: Root;
@@ -41,27 +41,26 @@ const key = (type: string) => act(async () => {
   window.dispatchEvent(new KeyboardEvent(type, { key: '`' }));
   await flush();
 });
-const nameOf = (s: FakeSocket) => new URL(s.url).searchParams.get('name');
 const voice = () => l.sockets('voice');
 
-it('a new name is what the next press speaks under', async () => {
+it('introduces this browser before it asks for the floor, and not in the address', async () => {
   await key('keydown');
   voice()[0].open();
+  const [first, second] = voice()[0].json();
+  expect(first).toEqual({ type: 'hello', name: 'ann', kind: 'human', browser: localStorage.getItem('codescape.browser') });
+  expect(second.type).toBe('start');
+  expect(voice()[0].url).not.toMatch(new RegExp(`ann|${first.browser as string}`));
   await key('keyup');
-  expect(nameOf(voice()[0])).toBe('ann');
-  act(() => l.session.rename('bea'));
-  expect(voice()[0].readyState).toBe(3);
-  await key('keydown');
-  expect(voice().map(nameOf)).toEqual(['ann', 'bea']);
 });
 
-it('a name that changes while speaking ends that press', async () => {
+it('a new name leaves voice open: it is the same person', async () => {
   await key('keydown');
   voice()[0].open();
-  act(() => l.events().message({ type: 'you', actor: 7, name: 'annb' }));
-  expect(voice()[0].json().map((m) => m.type)).toEqual(['start', 'stop']);
-  expect(box.querySelector('.cs-ptt.on')).toBeNull();
+  act(() => l.session.rename('bea'));
+  act(() => l.events().message({ type: 'you', actor: 7, name: 'bea' }));
+  expect(box.querySelector('.cs-ptt.on')).not.toBeNull();
   await key('keyup');
   await key('keydown');
-  expect(voice().map(nameOf)).toEqual(['ann', 'annb']);
+  expect(voice()).toHaveLength(1);
+  expect(voice()[0].json().map((m) => m.type)).toEqual(['hello', 'start', 'stop', 'start']);
 });

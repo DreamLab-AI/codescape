@@ -1,7 +1,7 @@
 /** Scrubber over the presence log: rewind, replay, pause, live. */
 import { useEffect, useMemo, useRef } from 'react';
 import { familyId } from '../agents';
-import { actorCss } from '../scene/Presence';
+import { actorCss } from '../colours';
 import { dispatch, getStore, useCs } from '../store';
 import { logRange } from '../timeline';
 import { Icon } from './icons';
@@ -42,8 +42,8 @@ export function Timeline() {
   const end = Date.now();
   const marks = useMemo(() => {
     const step = Math.max(1, Math.floor(presence.length / 300));
-    const out: { x: number; actor: number; key: number }[] = [];
-    for (let k = 0; k < presence.length; k += step) out.push({ x: presence[k].ts_ms, actor: presence[k].actor, key: k });
+    const out: { x: number; actor: number; agent: boolean; key: number }[] = [];
+    for (let k = 0; k < presence.length; k += step) out.push({ x: presence[k].ts_ms, actor: presence[k].actor, agent: presence[k].actor_kind === 'agent', key: k });
     return out;
   }, [presence]);
   const head = tl.t ?? end;
@@ -65,7 +65,7 @@ export function Timeline() {
       )}
       <div className="cs-track">
         {marks.map((m) => (
-          <span key={m.key} className="cs-mark" style={{ left: `${frac(m.x) * 100}%`, background: actorCss(actors[m.actor] ? familyId(actors[m.actor], actors) : m.actor) }} />
+          <span key={m.key} className={`cs-mark ${m.agent ? 'cs-is-agent' : 'cs-is-person'}`} style={{ left: `${frac(m.x) * 100}%`, background: actorCss(actors[m.actor] ? familyId(actors[m.actor], actors) : m.actor) }} />
         ))}
         <input
           type="range"

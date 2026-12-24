@@ -1,8 +1,9 @@
 /** Who is working: each session and its subagents, what each is doing, and follow. */
 import { useEffect, useState } from 'react';
 import { agentRows, ago, familyId, feedNotice } from '../agents';
-import { actorCss } from '../scene/Presence';
+import { inWords } from '../presence';
 import { dispatch, useCs } from '../store';
+import { Who } from './Who';
 
 export function Agents() {
   const actors = useCs((s) => s.actors);
@@ -39,11 +40,10 @@ export function Agents() {
             <button
               className={`cs-agent${r.depth ? ' cs-sub' : ''}${r.quiet ? ' cs-quiet' : ''}${follow === r.actor.id ? ' cs-on' : ''}`}
               aria-pressed={follow === r.actor.id}
-              title={`${r.actor.label}: press to follow`}
+              title={`${inWords(r.actor)}: press to follow`}
               onClick={() => dispatch({ type: 'follow', actor: follow === r.actor.id ? null : r.actor.id })}
             >
-              <span className="cs-actor-dot" style={{ background: actorCss(familyId(r.actor, actors)) }} />
-              <span className="cs-agent-name">{r.name}</span>
+              <Who actor={r.actor} name={r.name} colour={familyId(r.actor, actors)} />
               <span className="cs-agent-age cs-dim">{ago(r.age)}</span>
               <span className="cs-agent-doing">
                 {r.doing}

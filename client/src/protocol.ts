@@ -131,6 +131,9 @@ export type PresenceKind = 'query' | 'update' | 'create' | 'delete' | 'say' | 'f
 export interface PresenceEvent {
   actor: number;
   actor_label: string;
+  /** The server's number for one of several people whose names read alike; no part of the name. */
+  actor_number?: number;
+  /** `agent` or `human`, by where the actor came from. The server decides it; a name cannot. */
   actor_kind: string;
   kind: PresenceKind;
   node_ids: number[];
@@ -195,12 +198,13 @@ export type ServerEvent =
   /** On connect: the agents here now, as their recent events. */
   | { type: 'roster'; agents: PresenceEvent[]; feed: boolean; last_activity_ms: number | null }
   /** What the server calls this browser, on connect and after every `hello`. */
-  | { type: 'you'; actor: number; name: string }
+  | { type: 'you'; actor: number; name: string; number?: number }
   /** Everyone connected, whenever that changes: a `focus` event each. */
   | { type: 'people'; people: PresenceEvent[] };
 
 export type ClientEvent =
-  | { type: 'hello'; name: string; kind: 'human' | 'agent' }
+  /** `browser` is this browser's random token: it makes its pages, reloads and voice one person. */
+  | { type: 'hello'; name: string; kind: 'human' | 'agent'; browser?: string }
   | { type: 'command'; text: string }
   | { type: 'focus'; node_id: number }
   | { type: 'floor'; request: boolean }

@@ -11,20 +11,15 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { doingOf, familyId, shortName, TAG_LIFT } from '../agents';
+import { actorCss, actorHue } from '../colours';
 import { hslToRgb } from '../graph';
-import { shownName, TRAIL_LEN, whoIsHere, type Present } from '../presence';
+import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
+import { Who } from '../ui/Who';
 import { useScene } from './context';
 import { BG } from './Nodes';
 import { springFactor, still } from './lod';
-
-export function actorHue(id: number): number {
-  return (id * 137) % 360;
-}
-export function actorCss(id: number): string {
-  return `hsl(${actorHue(id)} 85% 62%)`;
-}
 
 function haloTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -97,9 +92,8 @@ function TagLine({ who, colour, now }: { who: Present; colour: number; now: numb
   return (
     <>
       {recent && <div className={`cs-bubble${recent.partial ? ' partial' : ''}`}>{recent.text}</div>}
-      <div className="cs-actor-tag" style={{ borderColor: actorCss(colour), opacity }}>
-        <span className="cs-actor-dot" style={{ background: actorCss(colour) }} />
-        <bdi className="cs-actor-name">{actor.agent?.parent ? shortName(actor.label) : shownName(actor.label)}</bdi>
+      <div className={`cs-actor-tag ${actor.kind === 'agent' ? 'cs-is-agent' : 'cs-is-person'}`} style={{ borderColor: actorCss(colour), opacity }}>
+        <Who actor={actor} name={actor.agent?.parent ? shortName(actor.label) : undefined} colour={colour} />
         {fresh && (
           <span className="cs-actor-doing">
             {doing}
@@ -240,14 +234,14 @@ export function Presence() {
   const texture = useMemo(() => haloTexture(), []);
   useEffect(() => () => texture.dispose(), [texture]);
   const t = timeline.mode === 'live' ? null : timeline.t;
-  const self = useCs((s) => s.self);
+  const me = useCs((s) => s.me);
   // Nobody announces that they have gone, so look again now and then.
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setTick((k) => k + 1), 5000);
     return () => clearInterval(timer);
   }, []);
-  const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, self }, t, Date.now()), [actorsMap, presence, self, t, tick]);
+  const here = useMemo(() => whoIsHere({ actors: actorsMap, presence, me }, t, Date.now()), [actorsMap, presence, me, t, tick]);
   const actors = useMemo(() => here.map((w) => w.actor), [here]);
   // Fading writes to materials and buffers directly, which asks for no frame by
   // itself. Whoever is past fading in full, or has a trail, is drawn again as it ages.

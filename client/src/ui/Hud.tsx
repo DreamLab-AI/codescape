@@ -3,12 +3,19 @@ import { useState } from 'react';
 import { short } from '../colours';
 import { mapOf } from '../map/estate';
 import type { Session } from '../session';
-import { useCs } from '../store';
+import { useCs, type Actor } from '../store';
+import { Who } from './Who';
 
-function floorText(f: ReturnType<typeof useFloor>, labelOf: (id: number) => string): string {
-  if (f.state === 'free') return 'free';
-  if (f.state === 'busy') return 'busy (shared ASR)';
-  return `${labelOf(f.holder)}${f.queue.length ? ` +${f.queue.length} waiting` : ''}`;
+function FloorHolder({ floor, actors }: { floor: ReturnType<typeof useFloor>; actors: Record<number, Actor> }) {
+  if (floor.state === 'free') return 'free';
+  if (floor.state === 'busy') return 'busy (shared ASR)';
+  const holder = actors[floor.holder];
+  return (
+    <>
+      {holder ? <Who actor={holder} /> : `#${floor.holder}`}
+      {floor.queue.length ? ` +${floor.queue.length} waiting` : ''}
+    </>
+  );
 }
 const useFloor = () => useCs((s) => s.floor);
 
@@ -24,7 +31,6 @@ export function Hud({ session }: { session: Session }) {
   const tierMode = useCs((s) => s.tierMode);
   const ev = useCs((s) => s.events.status);
   const pos = useCs((s) => s.positions.status);
-  const labelOf = (id: number) => actors[id]?.label ?? `#${id}`;
   const estate = useCs((s) => s.estate);
   const [open, setOpen] = useState(false);
   const tops = mapOf({ model, estate })?.places.filter((p) => p.depth === 0) ?? [];
@@ -87,7 +93,9 @@ export function Hud({ session }: { session: Session }) {
           {tierMode !== 'auto' ? ` (pinned ${tierMode.toUpperCase()})` : ''}
         </dd>
         <dt>floor</dt>
-        <dd>{floorText(floor, labelOf)}</dd>
+        <dd>
+          <FloorHolder floor={floor} actors={actors} />
+        </dd>
         <dt>links</dt>
         <dd>
           <span className={`cs-led ${ev}`} title={`events: ${ev}`} />

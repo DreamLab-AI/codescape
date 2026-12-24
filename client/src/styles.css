@@ -60,7 +60,7 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-links { list-style: none; margin: 0; padding: 0; }
 .cs-links button { width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: left; padding: 1px 6px; background: transparent; border-color: transparent; font-size: 13px; }
 .cs-links button > span:first-child { flex: 0 0 auto; max-width: 74%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cs-links button > .cs-actor-dot:first-child, .cs-links button > .cs-part-bar:first-child { max-width: none; flex: none; }
+.cs-links button > .cs-part-bar:first-child { max-width: none; flex: none; }
 .cs-links button:hover { border-color: var(--panel-border); }
 .cs-links .cs-dim { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; direction: rtl; }
 .cs-unmapped { margin-top: 6px; overflow-wrap: anywhere; }
@@ -138,7 +138,10 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-timeline { position: relative; flex: 1; display: flex; gap: 8px; align-items: center; padding: 8px 10px; }
 .cs-track { position: relative; flex: 1; height: 26px; }
 .cs-track input { position: absolute; inset: 0; width: 100%; margin: 0; background: transparent; accent-color: var(--accent); }
-.cs-mark { position: absolute; top: 2px; width: 2px; height: 7px; border-radius: 1px; opacity: 0.8; }
+.cs-mark { position: absolute; top: 2px; opacity: 0.8; }
+/* An agent's mark is a bar, a person's a dot. */
+.cs-mark.cs-is-agent { width: 2px; height: 7px; border-radius: 1px; }
+.cs-mark.cs-is-person { width: 5px; height: 5px; top: 3px; margin-left: -1.5px; border-radius: 50%; }
 
 .cs-captions { display: flex; flex-direction: column; gap: 4px; align-items: center; }
 .cs-caption { background: rgba(0,0,0,0.72); padding: 6px 14px; border-radius: 8px; font-size: 17px; max-width: 900px; }
@@ -150,7 +153,9 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-ptt.on { background: rgba(255, 110, 70, 0.35); border-color: var(--warn); }
 
 .cs-actor-tag { position: relative; white-space: nowrap; font: 600 12px Inter, system-ui, sans-serif; background: rgba(10,12,18,0.82); border: 1px solid; border-radius: 999px; padding: 2px 9px 2px 6px; }
-.cs-actor-name { display: inline-block; vertical-align: bottom; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+/* What an actor is shows without colour or text: a person's tag is a pill, an agent's a box. */
+.cs-actor-tag.cs-is-agent { border-radius: 2px; border-width: 1px 1px 1px 4px; }
+.cs-actor-tag .cs-who { max-width: 220px; }
 .cs-tags { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .cs-actor-doing { margin-left: 6px; font-weight: 500; color: var(--dim); }
 .cs-nowrap { white-space: nowrap; }
@@ -159,16 +164,20 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-actor-more { font: 500 11px Inter, system-ui, sans-serif; color: var(--dim); white-space: nowrap; background: rgba(10,12,18,0.82); border-radius: 999px; padding: 0 8px; }
 .cs-agents { flex: 0 1 auto; min-height: 60px; max-height: 45%; overflow: auto; }
 .cs-agents ul { list-style: none; margin: 0; padding: 0; }
-.cs-agent { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 4px; width: 100%; text-align: left; padding: 2px 6px; background: transparent; border-color: transparent; font-size: 13px; }
+.cs-agent { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 4px; width: 100%; text-align: left; padding: 2px 6px; background: transparent; border-color: transparent; font-size: 13px; }
 .cs-agent:hover { border-color: var(--panel-border); }
 .cs-agent.cs-sub { padding-left: 20px; }
 /* Quiet, but still read: --dim on a panel is 5.9:1, and no opacity on top of it. */
-.cs-agent.cs-quiet .cs-agent-name { color: var(--dim); }
-.cs-agent.cs-quiet .cs-actor-dot { opacity: 0.45; }
-.cs-agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.cs-agent.cs-quiet .cs-who-name { color: var(--dim); }
+.cs-agent.cs-quiet .cs-kind { opacity: 0.6; }
 .cs-agent-age { font-size: 11px; font-family: var(--mono); }
-.cs-agent-doing { grid-column: 2 / -1; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cs-actor-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.cs-agent-doing { grid-column: 1 / -1; padding-left: 16px; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs-who { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; vertical-align: bottom; font-weight: 600; }
+.cs-kind { flex: none; display: inline-flex; }
+.cs-who-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The server's, so nothing like it can be typed: a plate cut out of the line, not text on it. */
+.cs-who-number { flex: none; min-width: 15px; padding: 0 3px; border-radius: 3px; background: var(--fg); color: #10131a; font: 700 10.5px/14px var(--mono); text-align: center; }
+.cs-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .cs-bubble { position: relative; margin-bottom: 5px; max-width: 280px; width: max-content; white-space: normal; background: #f4f1e8; color: #14161c; font-weight: 500; font-size: 13px; padding: 6px 10px; border-radius: 10px; }
 .cs-bubble::after { content: ''; position: absolute; left: 50%; bottom: -6px; border: 6px solid transparent; border-top-color: #f4f1e8; border-bottom: 0; transform: translateX(-50%); }
 .cs-bubble.partial { opacity: 0.85; font-style: italic; }

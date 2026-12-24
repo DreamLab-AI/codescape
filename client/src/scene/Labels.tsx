@@ -316,7 +316,7 @@ export function Labels() {
     if (frame.hoverIndex >= 0) pinned.add(frame.hoverIndex);
     /** Where somebody is: named before all others, but not on top of them. */
     const visited = new Set<number>();
-    for (const w of whoIsHere({ actors, presence: [], self: '' }, null, Date.now())) {
+    for (const w of whoIsHere({ actors, presence: [], me: null }, null, Date.now())) {
       const i = m.index.get(w.focus);
       if (i !== undefined && !pinned.has(i) && frame.weight[i] >= 0.6) visited.add(i);
     }

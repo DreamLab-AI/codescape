@@ -20,7 +20,7 @@ export function PttButton({ session }: { session: Session }) {
   const begin = () => {
     if (disabled || talking) return;
     if (!client.current) {
-      client.current = new VoiceClient(() => session.socketUrl('voice'));
+      client.current = new VoiceClient(() => session.socketUrl('voice'), () => JSON.stringify(session.introduction()));
       client.current.onLevel = setLevel;
       // floor / caption / query / error frames share the ServerEvent shapes; the session
       // applies them exactly as it does the events socket's.
@@ -58,17 +58,12 @@ export function PttButton({ session }: { session: Session }) {
     };
   });
 
-  // The voice socket carries the name, so a new name needs a new one, and a press
-  // that is under way ends with the old.
-  const name = useCs((s) => s.self);
   useEffect(
     () => () => {
       client.current?.dispose();
       client.current = null;
-      setTalking(false);
-      setLevel(0);
     },
-    [name],
+    [],
   );
 
   return (

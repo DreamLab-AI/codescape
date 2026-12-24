@@ -3,7 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { agentNodes, browserName, cleanName, isGuest, keepName } from './presence';
+import { agentNodes, browserName, browserToken, cleanName, keepName, NAMELESS } from './presence';
 import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
@@ -96,19 +96,21 @@ export class Session {
     if (!name || name === this.name || this.demo) return;
     keepName(name);
     this.chosen = true;
-    // The old name leaves the scene; the new one arrives where we are.
-    this.send({ type: 'focus', node_id: 0 });
     this.store.dispatch({ type: 'self', name });
     this.send({ type: 'hello', name, kind: 'human' });
-    this.send({ type: 'focus', node_id: this.store.getState().selection ?? 0 });
+  }
+
+  /** The first word on an events or voice socket. Not in the address: proxies write those down. */
+  introduction(): ClientEvent {
+    return { type: 'hello', name: this.name, kind: 'human', browser: browserToken() };
   }
 
   /** The server's word on our name: it may have cleaned it, or refused it and kept the last. */
   private onNamed(e: Extract<ServerEvent, { type: 'you' }>): void {
-    if (e.name === this.name) return;
+    const changed = e.name !== this.name;
     this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
-    // A name from a link is for this visit, and a guest's number for this connection.
-    if (this.chosen && !isGuest(e.name)) keepName(e.name);
+    // A name from a link is for this visit; the server's name for the nameless is no choice.
+    if (changed && this.chosen && e.name !== NAMELESS) keepName(e.name);
   }
 
   start(): void {
@@ -171,13 +173,12 @@ export class Session {
 
   // ------------------------------------------------------------ wiring
 
-  /** Socket URL with the session, repo, name and (for positions) initial tier. */
+  /** Socket URL with the session, repo and (for positions) initial tier; on the others we introduce ourselves first. */
   socketUrl(kind: 'events' | 'positions' | 'voice'): string {
     return withQuery(this.endpoints[kind], {
       session: this.sessionKey,
       repo: this.repo,
-      // A guest that reconnects is given a new number; its voice goes by the one it has.
-      name: kind === 'positions' || (kind === 'events' && isGuest(this.name)) ? null : this.name,
+      hello: kind === 'positions' ? null : '1',
       tier: kind === 'positions' ? this.currentView().tier : null,
     });
   }
@@ -218,8 +219,7 @@ export class Session {
     this.unanswered = []; // answers to the old connection's commands will not come
     const view = this.currentView();
     this.lastView = `${view.tier}:${view.focus_files.join(',')}`;
-    const hello: ClientEvent[] = isGuest(this.name) ? [] : [{ type: 'hello', name: this.name, kind: 'human' }];
-    return [...hello, view, { type: 'focus', node_id: s.selection ?? 0 }];
+    return [this.introduction(), view, { type: 'focus', node_id: s.selection ?? 0 }];
   }
 
   /**

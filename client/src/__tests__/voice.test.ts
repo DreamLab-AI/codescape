@@ -59,14 +59,19 @@ beforeEach(() => {
   vi.stubGlobal('AudioWorkletNode', FakeWorkletNode);
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(() => new Promise((res) => grant.push(() => res({ getTracks: () => [track] })))) } });
-  client = new VoiceClient(() => 'ws://cs.test/ws/voice');
+  client = new VoiceClient(() => 'ws://cs.test/ws/voice', () => '{"type":"hello"}');
 });
 afterEach(() => {
   client.dispose();
   vi.unstubAllGlobals();
 });
 
-const types = () => FakeSocket.all[0].json().map((m) => m.type);
+/** What was sent after the introduction, which always comes first. */
+const types = () => {
+  const [first, ...rest] = FakeSocket.all[0].json().map((m) => m.type);
+  expect(first).toBe('hello');
+  return rest;
+};
 const pcm = () => FakeSocket.all[0].onmessage?.({ data: new ArrayBuffer(960) });
 const sock = () => FakeSocket.all[0];
 

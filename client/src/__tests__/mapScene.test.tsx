@@ -294,7 +294,7 @@ describe('panels', () => {
       l.events().open();
       l.events().message({ type: 'presence', actor: 9, actor_label: 'claude-aaaa', actor_kind: 'agent', kind: 'query', node_ids: [100], paths: [], text: null, ts_ms: Date.now(), agent: { action: 'edit' } });
     });
-    expect(host.querySelector('.cs-here')?.getAttribute('title')).toBe('claude-aaaa');
+    expect(host.querySelector('.cs-here')?.getAttribute('title')).toBe('agent “\u2068claude-aaaa\u2069”');
   });
 
   it('say what a folder is, needs and holds', async () => {

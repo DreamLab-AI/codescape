@@ -1,14 +1,16 @@
 /** Who is here: you, under the name you choose, and everyone else with the place they are at. */
 import { useEffect, useRef, useState } from 'react';
 import { ago } from '../agents';
-import { IDLE_FADE_MS, NAME_MAX, shownName } from '../presence';
-import { actorCss } from '../scene/Presence';
+import { IDLE_FADE_MS, inWords, NAME_MAX } from '../presence';
 import type { Session } from '../session';
 import { dispatch, useCs } from '../store';
+import { Who } from './Who';
 
 /** This browser's name, and the way to change it. */
 function You({ session }: { session: Session }) {
   const name = useCs((s) => s.self);
+  // Known once the server has listed us, with a number if somebody else reads the same.
+  const own = useCs((s) => (s.me === null || s.events.status !== 'open' ? undefined : s.actors[s.me]));
   const [draft, setDraft] = useState<string | null>(null);
   const change = useRef<HTMLButtonElement>(null);
   const edited = useRef(false);
@@ -24,7 +26,7 @@ function You({ session }: { session: Session }) {
     return (
       <div className="cs-you">
         <span>
-          You are <bdi className="cs-you-name">{name}</bdi>
+          You are {own ? <Who actor={own} name={name} /> : <bdi className="cs-you-name">{name}</bdi>}
         </span>
         <button ref={change} className="cs-link" aria-label="Change your name" title="The name others see" onClick={() => setDraft(name)}>
           change
@@ -66,7 +68,7 @@ function You({ session }: { session: Session }) {
 export function People({ session }: { session: Session }) {
   const people = useCs((s) => s.people);
   const actors = useCs((s) => s.actors);
-  const self = useCs((s) => s.self);
+  const me = useCs((s) => s.me);
   const follow = useCs((s) => s.follow);
   const model = useCs((s) => s.model);
   const online = useCs((s) => s.events.status === 'open');
@@ -80,8 +82,8 @@ export function People({ session }: { session: Session }) {
   // Without the server nobody can say who is here.
   const others = (online ? people : [])
     .map((id) => actors[id])
-    .filter((a) => a && a.label !== self)
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .filter((a) => a && a.id !== me)
+    .sort((a, b) => a.label.localeCompare(b.label) || (a.number ?? 1) - (b.number ?? 1));
   return (
     <div className="cs-panel cs-agents cs-people" aria-label="People">
       <div className="cs-section">People{online ? ` (${others.length + 1})` : ''}</div>
@@ -98,11 +100,10 @@ export function People({ session }: { session: Session }) {
               <button
                 className={`cs-agent${age > IDLE_FADE_MS ? ' cs-quiet' : ''}${on ? ' cs-on' : ''}`}
                 aria-pressed={on}
-                title={`${shownName(a.label)}: press to follow`}
+                title={`${inWords(a)}: press to follow`}
                 onClick={() => dispatch({ type: 'follow', actor: on ? null : a.id })}
               >
-                <span className="cs-actor-dot" style={{ background: actorCss(a.id) }} />
-                <bdi className="cs-agent-name">{shownName(a.label)}</bdi>
+                <Who actor={a} />
                 <span className="cs-agent-age cs-dim">{ago(age)}</span>
                 <span className="cs-agent-doing">{at ? `at ${at}` : 'nothing selected'}</span>
               </button>
