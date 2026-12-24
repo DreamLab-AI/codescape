@@ -249,6 +249,11 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     });
 
+    for repo in &st.repos {
+        let repo = repo.clone();
+        actix_web::rt::spawn(async move { repo.tell_people().await });
+    }
+
     // Graceful shutdown on SIGTERM / Ctrl-C.
     let sd = shutdown.clone();
     actix_web::rt::spawn(async move {

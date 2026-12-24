@@ -20,8 +20,8 @@ use actix_ws::{AggregatedMessage, CloseCode, CloseReason, Session};
 use codescape_collab::ActorKind;
 use codescape_server::now_ms;
 use codescape_server::xr_presence::{
-    decode_pose, display_name_of, room_of, ClientMessage, ClientMetadata, Identity, Outbound,
-    PoseRate, ServerMessage,
+    decode_pose, room_of, ClientMessage, ClientMetadata, Identity, Outbound, PoseRate,
+    ServerMessage,
 };
 use futures_util::StreamExt;
 
@@ -124,24 +124,33 @@ async fn presence_session(
         return close(session, CloseCode::Policy, "bad room_id").await;
     };
     let who = Identity::resolve(did.as_deref(), &format!("{}:{conn}", now_ms()));
+    // The desktop shows the key; the name is for the room. Whoever is refused one is
+    // called by the key, which this protocol has no message to explain.
+    let page = format!("xr-{conn}");
     let label = who
         .pubkey_hex
         .clone()
-        .unwrap_or_else(|| st.anon_label("guest"));
-    let shown = metadata
-        .display_name
-        .as_deref()
-        .filter(|n| !st.agents.is_agent_name(n));
-    let name = display_name_of(shown, &label);
+        .and_then(|key| st.people.give(key, &page).ok())
+        .unwrap_or_else(|| st.give_name("guest", &page));
+    let shown = metadata.display_name.as_deref();
+    let chosen = match shown.map(|raw| st.take_name(raw, &page)) {
+        Some(Ok(name)) => Some(name),
+        Some(Err(why)) => {
+            tracing::info!(%why, "presence: display name refused");
+            None
+        }
+        None => None,
+    };
+    let name = chosen.as_ref().unwrap_or(&label).as_str().to_owned();
     // Desktop halo; XR presence still works when the registry refuses (rate, capacity).
-    let actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
+    let actor = match register_actor(&st, &repo, &label, source) {
         Ok(a) => Some(a),
         Err(e) => {
             tracing::warn!(error = %e, "presence: XR member not shown on the desktop");
             None
         }
     };
-    let _here = actor.map(|a| repo.enter(a, &label));
+    let _here = actor.map(|a| repo.enter(a, label.as_str()));
     let mut member = match st.presence.join(&room, &who, &name, metadata.model_uri) {
         Ok(m) => m,
         Err(e) => return close(session, CloseCode::Policy, &e.to_string()).await,
@@ -151,7 +160,7 @@ async fn presence_session(
         return;
     }
     if let Some(a) = actor {
-        announce(&repo, a, &label);
+        announce(&repo, a, label.as_str());
     }
 
     let mut rate = PoseRate::new(Instant::now());
@@ -178,10 +187,10 @@ async fn presence_session(
                             if now.duration_since(last_announce) >= ANNOUNCE_EVERY {
                                 last_announce = now;
                                 last_touch = now;
-                                announce(&repo, a, &label);
+                                announce(&repo, a, label.as_str());
                             } else if now.duration_since(last_touch) >= TOUCH_EVERY {
                                 last_touch = now;
-                                repo.admit_actor(a, &label, ActorKind::Human, now_ms());
+                                repo.admit_actor(a, label.as_str(), ActorKind::Human, now_ms());
                             }
                         }
                     }

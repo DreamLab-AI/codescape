@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, Session};
-use codescape_collab::ActorKind;
 use codescape_model::events::{CaptionEvent, FloorState, PresenceEvent, PresenceKind, ServerEvent};
 use codescape_model::Tier;
+use codescape_server::names::{Named, Refusal};
 use codescape_server::now_ms;
 use codescape_server::voice::asr::{f32le_samples, AsrSession, AsrUpdate};
 use codescape_server::voice::tts::SAMPLE_RATE;
@@ -31,7 +31,8 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::run_command;
 use super::ws::{
-    check_origin, register_actor, source_ip, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND,
+    check_origin, page_of, register_actor, source_ip, take_slot, Heartbeat, InFlight, WsQuery,
+    MAX_INBOUND,
 };
 use crate::engine::RepoEngine;
 use crate::queries::{CommandCtx, Effect};
@@ -66,17 +67,17 @@ pub async fn voice(
     let repo = st
         .repo(q.repo.as_deref())
         .ok_or_else(|| actix_web::error::ErrorNotFound("unknown repo"))?;
-    let label = q
-        .name
-        .as_deref()
-        .and_then(codescape_server::names::clean)
-        .unwrap_or_else(|| st.anon_label("voice"));
-    if st.agents.is_agent_name(&label) {
-        return Err(actix_web::error::ErrorForbidden(super::ws::AGENT_REFUSAL));
-    }
+    let conn = st.conn_id();
+    let page = page_of(&q, conn);
+    let label = match q.name.as_deref().map(|raw| st.take_name(raw, &page)) {
+        Some(Ok(name)) => name,
+        None | Some(Err(Refusal::Empty)) => st.give_name("voice", &page),
+        Some(Err(why @ Refusal::Taken(_))) => return Err(actix_web::error::ErrorConflict(why)),
+        Some(Err(why)) => return Err(actix_web::error::ErrorForbidden(why)),
+    };
     // One voice connection per actor: refuse a second one before upgrading
     // (looked up, never allocated, so a refused handshake costs nothing).
-    if let Some(id) = st.lookup_actor(&label) {
+    if let Some(id) = st.lookup_actor(label.as_str()) {
         if st.floor.lock().is_claimed(id) {
             return Err(actix_web::error::ErrorConflict(
                 "this name already has an open voice connection",
@@ -85,7 +86,7 @@ pub async fn voice(
     }
     let source = source_ip(&st, &req);
     let session_key = q.session.clone();
-    let slot = take_slot(&st)?;
+    let slot = take_slot(&st, &req)?;
     let (res, session, stream) = actix_ws::handle(&req, body)?;
     let stream = stream
         .max_frame_size(MAX_INBOUND)
@@ -95,7 +96,18 @@ pub async fn voice(
     let st2 = st.clone();
     actix_web::rt::spawn(async move {
         let _slot = slot;
-        voice_session(session, stream, st2, repo, label, view, source, session_key).await;
+        voice_session(
+            session,
+            stream,
+            st2,
+            repo,
+            label,
+            conn,
+            view,
+            source,
+            session_key,
+        )
+        .await;
     });
     Ok(res)
 }
@@ -186,13 +198,14 @@ async fn voice_session(
     inbound: actix_ws::AggregatedMessageStream,
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
-    label: String,
+    label: Named,
+    conn: u64,
     view: Arc<crate::state::SharedView>,
     source: Option<std::net::IpAddr>,
     session_key: Option<String>,
 ) {
     let refuse = |message: String| json!({"type": "error", "message": message}).to_string();
-    let actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
+    let actor = match register_actor(&st, &repo, &label, source) {
         Ok(a) => a,
         Err(message) => {
             let _ = session.text(refuse(message)).await;
@@ -200,7 +213,6 @@ async fn voice_session(
             return;
         }
     };
-    let conn = st.conn_id();
     if !st.floor.lock().claim(actor, conn, session_key.as_deref()) {
         let _ = session
             .text(refuse(
@@ -210,7 +222,20 @@ async fn voice_session(
         let _ = session.close(None).await;
         return;
     }
-    voice_loop(session, inbound, st.clone(), repo, actor, conn, label, view).await;
+    // Listed like everybody else, and off the map when the last of their sockets closes.
+    let _here = repo.enter(actor, label.as_str());
+    let said_by = label.as_str().to_owned();
+    voice_loop(
+        session,
+        inbound,
+        st.clone(),
+        repo,
+        actor,
+        conn,
+        said_by,
+        view,
+    )
+    .await;
     let changed = st.floor.lock().unclaim(actor, conn, now_ms());
     if let Some(state) = changed {
         st.broadcast_floor(state);

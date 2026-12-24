@@ -125,10 +125,10 @@ impl WarmPositions {
 /// Size of each actor id range.
 pub const ACTOR_RANGE: u32 = 1 << 16;
 
-/// Labels the server mints for anonymous connections (`guest-N`, `voice-N`), and any
-/// client-chosen label with the same prefix: never persisted.
+/// Labels the server mints for anonymous connections (`guest-N`, `voice-N`), which no
+/// client can choose: never persisted.
 pub fn is_ephemeral_label(label: &str) -> bool {
-    label.starts_with("guest-") || label.starts_with("voice-")
+    crate::names::is_given(label)
 }
 
 /// Actor label → id, allocated downward inside a fixed range at the top of the
@@ -415,6 +415,7 @@ mod tests {
             is_ephemeral_label("guest-1")
                 && is_ephemeral_label("voice-9")
                 && !is_ephemeral_label("john")
+                && !is_ephemeral_label("guest-of-honour")
         );
         // The persisted range is bounded: it cannot spill into the ephemeral one.
         let mut small = ActorIds::new(1);

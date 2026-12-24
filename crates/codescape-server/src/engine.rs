@@ -242,6 +242,8 @@ pub struct RepoEngine {
     pub collab: Mutex<Collab>,
     /// Connected people: name and number of connections by actor id.
     people: Mutex<BTreeMap<u32, (String, usize)>>,
+    /// Somebody came or went ([`RepoEngine::tell_people`]).
+    people_changed: tokio::sync::Notify,
     /// JSON events for `/ws/events`.
     pub events: broadcast::Sender<Arc<ServerEvent>>,
     /// `0x23` frames for `/wss`.
@@ -266,6 +268,9 @@ pub struct RepoEngine {
     /// actor allocation never waits on the ingest lock from an async worker.
     interner_high: AtomicU32,
 }
+
+/// Shortest time between two lists of who is connected.
+pub const PEOPLE_EVERY: Duration = Duration::from_millis(300);
 
 /// One connection of a person; dropping it says that they have gone, unless they
 /// have another.
@@ -411,6 +416,7 @@ impl RepoEngine {
                 timeline: TimelineLog::new(100_000),
             }),
             people: Mutex::new(BTreeMap::new()),
+            people_changed: tokio::sync::Notify::new(),
             events,
             actions,
             changes,
@@ -519,8 +525,7 @@ impl RepoEngine {
         let connections = &mut people.entry(id).or_insert_with(|| (label.to_owned(), 0)).1;
         *connections += 1;
         if *connections == 1 {
-            // Under the lock, so that two changes are told in the order they happened.
-            self.emit(self.people_list(&people));
+            self.people_changed.notify_one();
         }
         Here {
             repo: self.clone(),
@@ -540,12 +545,23 @@ impl RepoEngine {
             }
             let label = std::mem::take(&mut entry.0);
             people.remove(&id);
-            self.emit(self.people_list(&people));
             label
         };
         let placed = self.collab.lock().registry.focus_of(id).is_some();
         if placed {
             self.record_presence(focus_event(id, &label, None, now_ms()));
+        }
+        self.people_changed.notify_one();
+    }
+
+    /// Tell everybody who is connected whenever that changes: at once, and then at most
+    /// every [`PEOPLE_EVERY`]. The list goes to everyone in it, so a hundred browsers
+    /// that reconnect together would otherwise cost a hundred times a hundred lists.
+    pub async fn tell_people(&self) {
+        loop {
+            self.people_changed.notified().await;
+            self.emit(self.people_event());
+            tokio::time::sleep(PEOPLE_EVERY).await;
         }
     }
 

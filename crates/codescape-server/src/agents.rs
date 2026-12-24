@@ -302,6 +302,21 @@ mod tests {
         assert!(s.families.is_empty());
     }
 
+    #[test]
+    fn a_forgotten_agents_family_is_forgotten_with_it() {
+        let a = Agents::default();
+        id(&a, "robot-ffff", None, 1);
+        a.depart("robot-ffff", 2);
+        assert!(a.is_agent_name("robot-1234"));
+        for i in 0..MAX_AGENTS as u64 {
+            let label = format!("a{i}");
+            id(&a, &label, None, 10 + i);
+            a.depart(&label, 10 + i);
+        }
+        assert!(!a.is_agent_name("robot-1234"));
+        assert!(a.0.lock().families.is_empty());
+    }
+
     /// People need room in the registry, whatever ingest reports.
     #[test]
     fn only_so_many_agents_are_present_at_once() {

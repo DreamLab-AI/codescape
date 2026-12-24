@@ -18,7 +18,7 @@ use actix_ws::{AggregatedMessage, Session};
 use codescape_collab::ActorKind;
 use codescape_model::events::{ClientEvent, ServerEvent};
 use codescape_model::{NodeKind, Tier};
-use codescape_server::names;
+use codescape_server::names::{self, Named, Refusal};
 use codescape_server::xr::{classify_text, pong, InboundText};
 use codescape_server::{now_ms, VERSION};
 use futures_util::StreamExt;
@@ -177,8 +177,17 @@ pub struct Opened {
     pub slot: ConnGuard,
 }
 
-/// Take a connection slot or answer 503.
-pub fn take_slot(st: &AppState) -> Result<ConnGuard, actix_web::Error> {
+/// Take a connection slot or answer 503; 429 to an address that opens too many too fast.
+pub fn take_slot(st: &AppState, req: &HttpRequest) -> Result<ConnGuard, actix_web::Error> {
+    if !st.may_connect(source_ip(st, req)) {
+        return Err(actix_web::error::InternalError::from_response(
+            "connecting too often",
+            HttpResponse::TooManyRequests()
+                .insert_header(("Retry-After", "1"))
+                .json(serde_json::json!({"error": "connecting too often"})),
+        )
+        .into());
+    }
     st.try_connect().ok_or_else(|| {
         actix_web::error::InternalError::from_response(
             "too many connections",
@@ -203,7 +212,7 @@ pub(crate) fn open(
     let repo = st
         .repo(q.repo.as_deref())
         .ok_or_else(|| actix_web::error::ErrorNotFound("unknown repo"))?;
-    let slot = take_slot(st)?;
+    let slot = take_slot(st, req)?;
     let (res, session, stream) = actix_ws::handle(req, body)?;
     let stream = stream
         .max_frame_size(MAX_INBOUND)
@@ -454,17 +463,25 @@ pub async fn events(
         slot,
     } = open(&req, body, &st, &q)?;
     let view = st.view_for(q.session.as_deref(), Tier::L2);
-    let name = q
-        .name
-        .as_deref()
-        .and_then(names::clean)
-        .unwrap_or_else(|| st.anon_label("guest"));
+    let page = page_of(&q, st.conn_id());
+    let name = q.name.clone();
     let st2 = st.clone();
     let source = source_ip(&st, &req);
     let session_key = q.session.clone();
     actix_web::rt::spawn(async move {
         let _slot = slot;
-        events_loop(session, stream, st2, repo, view, name, source, session_key).await;
+        events_loop(
+            session,
+            stream,
+            st2,
+            repo,
+            view,
+            name,
+            page,
+            source,
+            session_key,
+        )
+        .await;
     });
     Ok(res)
 }
@@ -507,24 +524,25 @@ fn roster(st: &AppState, repo: &RepoEngine) -> ServerEvent {
     }
 }
 
-/// What a client is told when it asks to be an agent.
-pub const AGENT_REFUSAL: &str =
-    "that name or kind belongs to an agent; agents join only through the activity feed";
+/// What a page's sockets have in common: its session, or this connection alone.
+pub fn page_of(q: &WsQuery, conn: u64) -> String {
+    match q.session.as_deref() {
+        Some(s) if !s.is_empty() && s.len() <= 128 => format!("page-{s}"),
+        _ => format!("conn-{conn}"),
+    }
+}
 
-/// Allocate (rate-limited per `source`) and register an actor in this repo's registry.
+/// Allocate (rate-limited per `source`) and register a person in this repo's registry.
 /// Call only after the WebSocket upgrade, so a refused handshake allocates nothing.
 pub fn register_actor(
     st: &AppState,
     repo: &RepoEngine,
-    label: &str,
-    kind: ActorKind,
+    name: &Named,
     source: Option<std::net::IpAddr>,
 ) -> Result<u32, String> {
-    if kind == ActorKind::Agent || st.agents.is_agent_name(label) {
-        return Err(AGENT_REFUSAL.into());
-    }
+    let label = name.as_str();
     let id = st.actor_id(label, source).map_err(|e| e.to_string())?;
-    if !repo.admit_actor(id, label, kind, now_ms()) {
+    if !repo.admit_actor(id, label, ActorKind::Human, now_ms()) {
         return Err("too many active collaborators; try again later".into());
     }
     Ok(id)
@@ -537,7 +555,8 @@ async fn events_loop(
     st: web::Data<AppState>,
     repo: Arc<RepoEngine>,
     view: Arc<SharedView>,
-    name: String,
+    name: Option<String>,
+    page: String,
     source: Option<std::net::IpAddr>,
     session_key: Option<String>,
 ) {
@@ -549,18 +568,19 @@ async fn events_loop(
     let floor = st.floor.lock().state();
     let _ = send_event(&mut session, &ServerEvent::Floor(floor)).await;
     let _ = send_event(&mut session, &roster(&st, &repo)).await;
-    let mut label = name;
-    if st.agents.is_agent_name(&label) {
-        let _ = send_event(
-            &mut session,
-            &ServerEvent::Error {
-                message: AGENT_REFUSAL.into(),
-            },
-        )
-        .await;
-        label = st.anon_label("guest");
-    }
-    let mut actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
+    let mut label = match name.as_deref().map(|raw| (raw, st.take_name(raw, &page))) {
+        Some((_, Ok(name))) => name,
+        Some((raw, Err(why))) => {
+            // A guest who lost the connection comes back as a new one, without a word.
+            if !names::is_given(raw) {
+                let message = why.to_string();
+                let _ = send_event(&mut session, &ServerEvent::Error { message }).await;
+            }
+            st.give_name("guest", &page)
+        }
+        None => st.give_name("guest", &page),
+    };
+    let mut actor = match register_actor(&st, &repo, &label, source) {
         Ok(a) => Some(a),
         Err(message) => {
             let _ = send_event(&mut session, &ServerEvent::Error { message }).await;
@@ -568,10 +588,10 @@ async fn events_loop(
         }
     };
     // The new one is taken before the old one goes: `=` drops what it replaces last.
-    let mut here: Option<Here> = actor.map(|a| repo.enter(a, &label));
+    let mut here: Option<Here> = actor.map(|a| repo.enter(a, label.as_str()));
     let _ = send_event(&mut session, &repo.people_event()).await;
     if let Some(actor) = actor {
-        let name = label.clone();
+        let name = label.as_str().to_owned();
         let _ = send_event(&mut session, &ServerEvent::You { actor, name }).await;
     }
     let mut renames = 0u32;
@@ -582,7 +602,7 @@ async fn events_loop(
         actor: actor.unwrap_or(0),
         ..Default::default()
     }));
-    let (res_tx, mut res_rx) = mpsc::channel::<ServerEvent>(16);
+    let (res_tx, mut res_rx) = mpsc::channel::<(ServerEvent, Option<u32>)>(16);
     let mut lag_tick = tokio::time::interval(Duration::from_secs(1));
     let mut last_lag = 0u32;
     loop {
@@ -608,20 +628,20 @@ async fn events_loop(
                 };
                 match ev {
                     ClientEvent::Hello { name, kind: k } => {
-                        let wanted = names::clean(&name);
-                        if wanted.as_deref() != Some(label.as_str()) || actor.is_none() {
+                        if names::clean(&name).as_deref() != Some(label.as_str()) || actor.is_none() {
                             let taken = if renames >= MAX_RENAMES {
                                 Err(format!("at most {MAX_RENAMES} renames per connection"))
+                            } else if ActorKind::from_wire(&k) == ActorKind::Agent {
+                                Err(Refusal::Agent.to_string())
                             } else {
-                                match wanted {
-                                    None => Err("a name needs a letter or a digit".into()),
-                                    Some(name) => register_actor(&st, &repo, &name, ActorKind::from_wire(&k), source).map(|a| (a, name)),
-                                }
+                                st.take_name(&name, &page)
+                                    .map_err(|why| why.to_string())
+                                    .and_then(|name| register_actor(&st, &repo, &name, source).map(|a| (a, name)))
                             };
                             match taken {
                                 Ok((a, name)) => {
                                     renames += 1;
-                                    here = Some(repo.enter(a, &name));
+                                    here = Some(repo.enter(a, name.as_str()));
                                     label = name;
                                     actor = Some(a);
                                     ctx.lock().actor = a;
@@ -633,7 +653,7 @@ async fn events_loop(
                         }
                         // Whatever was asked for, this is what the others see.
                         if let Some(actor) = actor {
-                            let name = label.clone();
+                            let name = label.as_str().to_owned();
                             if !send_event(&mut session, &ServerEvent::You { actor, name }).await { break }
                         }
                     }
@@ -644,23 +664,23 @@ async fn events_loop(
                         }
                         let done = InFlight(in_flight.clone());
                         let (st, repo, ctx, tx, view) = (st.clone(), repo.clone(), ctx.clone(), res_tx.clone(), view.clone());
-                        let (label, actor) = (label.clone(), actor);
                         tokio::spawn(async move {
                             let _done = done;
-                            let ev = match run_command(&st, &repo, &text, ctx).await {
+                            let answer = match run_command(&st, &repo, &text, ctx).await {
                                 Ok((r, eff)) => {
-                                    if let Effect::Focus(id) = eff {
+                                    let went = match eff {
+                                        Effect::Focus(id) => Some(id),
+                                        _ => None,
+                                    };
+                                    if let Some(id) = went {
                                         view.set_focus(Some(id), file_of(&repo, id));
                                         repo.focus_layout(vec![id]);
-                                        if let Some(a) = actor {
-                                            repo.record_presence(focus_event(a, &label, Some(id), now_ms()));
-                                        }
                                     }
-                                    ServerEvent::Query(r)
+                                    (ServerEvent::Query(r), went)
                                 }
-                                Err(message) => ServerEvent::Error { message },
+                                Err(message) => (ServerEvent::Error { message }, None),
                             };
-                            let _ = tx.send(ev).await;
+                            let _ = tx.send(answer).await;
                         });
                     }
                     ev @ (ClientEvent::Focus { .. } | ClientEvent::View { .. }) => {
@@ -668,7 +688,7 @@ async fn events_loop(
                         if let ClientEvent::Focus { node_id } = ev {
                             ctx.lock().focus = (node_id != 0).then_some(node_id);
                             if let Some(a) = actor {
-                                repo.record_presence(focus_event(a, &label, (node_id != 0).then_some(node_id), now_ms()));
+                                repo.record_presence(focus_event(a, label.as_str(), (node_id != 0).then_some(node_id), now_ms()));
                             }
                         }
                     }
@@ -702,7 +722,12 @@ async fn events_loop(
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             r = res_rx.recv() => {
-                if let Some(ev) = r {
+                if let Some((ev, went)) = r {
+                    // Here and not where it was worked out: an answer that comes after the
+                    // connection has closed must not put its owner back on the map.
+                    if let (Some(a), Some(id)) = (actor, went) {
+                        repo.record_presence(focus_event(a, label.as_str(), Some(id), now_ms()));
+                    }
                     if !send_event(&mut session, &ev).await { break }
                 }
             }

@@ -61,8 +61,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
-use crate::names;
-
 /// Avatar pose opcode (shared with VisionClaw's binary protocol).
 pub const OPCODE_AVATAR_POSE: u8 = 0x43;
 /// Most members one room holds.
@@ -214,12 +212,6 @@ pub fn room_of(requested: Option<&str>) -> Option<String> {
         }
         Some(_) => None,
     }
-}
-
-/// A display name under the same rules as a desktop's ([`names::clean`]).
-pub fn display_name_of(raw: Option<&str>, fallback: &str) -> String {
-    raw.and_then(names::clean)
-        .unwrap_or_else(|| fallback.to_string())
 }
 
 /// Who a member claims to be, in the shapes the client requires.
@@ -847,7 +839,7 @@ mod tests {
         let who = Identity::resolve(d.as_deref(), "conn-1");
         assert_eq!(who.pubkey_hex.as_deref(), Some("a".repeat(64).as_str()));
         let room = room_of(room_id.as_deref()).unwrap();
-        let name = display_name_of(metadata.unwrap().display_name.as_deref(), "xr");
+        let name = metadata.unwrap().display_name.unwrap();
         // 3. joined: exact JSON, and parseable by the client with valid URNs.
         let hub = PresenceHub::new();
         let m = hub.join(&room, &who, &name, None).unwrap();
@@ -897,11 +889,6 @@ mod tests {
         assert_eq!(room_of(None).unwrap(), DEFAULT_ROOM);
         assert!(room_of(Some(&"r".repeat(MAX_ROOM_ID_LEN + 1))).is_none());
         assert!(room_of(Some("a\nb")).is_none());
-        assert_eq!(display_name_of(Some("  "), "xr-1"), "xr-1");
-        assert_eq!(
-            display_name_of(Some(&"n".repeat(200)), "x").chars().count(),
-            names::MAX_NAME_CHARS
-        );
     }
 
     #[test]

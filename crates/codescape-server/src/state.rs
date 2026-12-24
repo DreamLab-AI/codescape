@@ -8,9 +8,10 @@ use codescape_collab::{FloorArbiter, PathMap};
 use codescape_model::events::{FloorState, ServerEvent};
 use codescape_model::Tier;
 use codescape_server::agents::Agents;
-use codescape_server::auth::{AllocLimiter, Verifier};
+use codescape_server::auth::{AllocLimiter, IpBuckets, Verifier};
 use codescape_server::config::Config;
 use codescape_server::egress::EgressAllowlist;
+use codescape_server::names::{Named, People, Refusal};
 use codescape_server::origin::OriginPolicy;
 use codescape_server::persist::{atomic_write, is_ephemeral_label, ActorIds};
 use codescape_server::proxy::{ProxyTrust, PublicOrigin};
@@ -228,6 +229,11 @@ impl FloorGate {
 
 /// Most open WebSocket connections across the server; beyond, handshakes get 503.
 pub const MAX_CONNECTIONS: usize = 256;
+/// WebSocket handshakes a second for one address, and [`CONNECT_BURST`] at once. A page
+/// opens two or three, and whoever is refused tries again, so an office still gets in.
+pub const CONNECT_RATE: u32 = 10;
+/// See [`CONNECT_RATE`].
+pub const CONNECT_BURST: u32 = 60;
 
 /// One counted WebSocket connection; dropping it frees the slot.
 #[derive(Debug)]
@@ -319,6 +325,10 @@ pub struct AppState {
     /// Set on SIGTERM.
     pub shutdown: Arc<AtomicBool>,
     anon: AtomicU64,
+    /// The names people have now.
+    pub people: Arc<People>,
+    /// WebSocket handshakes per source address.
+    connects: IpBuckets,
 }
 
 impl AppState {
@@ -362,6 +372,8 @@ impl AppState {
             sessions: Mutex::new(HashMap::new()),
             shutdown,
             anon: AtomicU64::new(1),
+            people: Arc::new(People::default()),
+            connects: IpBuckets::new(CONNECT_RATE, CONNECT_BURST),
         }
     }
 
@@ -391,6 +403,11 @@ impl AppState {
     /// A slot for a new WebSocket connection, or `None` at [`MAX_CONNECTIONS`].
     pub fn try_connect(&self) -> Option<ConnGuard> {
         try_take_slot(&self.open_connections, MAX_CONNECTIONS)
+    }
+
+    /// Whether `source` may open another WebSocket now ([`CONNECT_RATE`]).
+    pub fn may_connect(&self, source: Option<std::net::IpAddr>) -> bool {
+        source.is_none_or(|ip| self.connects.try_take(ip))
     }
 
     /// Open WebSocket connections.
@@ -474,9 +491,20 @@ impl AppState {
         Ok(id)
     }
 
-    /// A fresh anonymous label (`guest-N`).
-    pub fn anon_label(&self, prefix: &str) -> String {
-        format!("{prefix}-{}", self.anon.fetch_add(1, Ordering::Relaxed))
+    /// The name `raw` gives `page`, if it may have it: the one door for every socket.
+    pub fn take_name(&self, raw: &str, page: &str) -> Result<Named, Refusal> {
+        self.people
+            .take(raw, page, |name| self.agents.is_agent_name(name))
+    }
+
+    /// A name for somebody who brings none: `guest-N` or `voice-N`.
+    pub fn give_name(&self, prefix: &str, page: &str) -> Named {
+        loop {
+            let n = self.anon.fetch_add(1, Ordering::Relaxed);
+            if let Ok(name) = self.people.give(format!("{prefix}-{n}"), page) {
+                return name;
+            }
+        }
     }
 
     /// Broadcast a floor change to every repo.
