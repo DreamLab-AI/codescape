@@ -111,6 +111,10 @@ pub struct QueryResult {
     pub candidates: Vec<(String, u32)>,
     /// Spoken/printed answer.
     pub answer: String,
+    /// The actors that a name in the command means: one to follow, or several when
+    /// the name does not tell them apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actors: Vec<u32>,
 }
 
 /// Every message the server sends on `/ws/events`.
@@ -135,6 +139,10 @@ pub enum ServerEvent {
         /// configuration order (the first is the default scene).
         #[serde(default)]
         repos: Vec<String>,
+        /// This run of the server, at random. Actor ids are never given to a second
+        /// actor within a run and mean nothing in another.
+        #[serde(default)]
+        boot: String,
         /// Server version.
         version: String,
     },

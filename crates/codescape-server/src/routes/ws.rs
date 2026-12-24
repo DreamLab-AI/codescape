@@ -31,7 +31,7 @@ use super::{run_command, verify};
 use crate::engine::{focus_event, Here, RepoEngine};
 use crate::frames::PositionStream;
 use crate::queries::{CommandCtx, Effect};
-use crate::state::{parse_tier, AppState, ConnGuard, FloorCaller, SharedView};
+use crate::state::{parse_tier, AppState, ConnGuard, FloorCaller, SharedView, MIN_SESSION_KEY};
 
 /// Largest inbound WebSocket message.
 pub const MAX_INBOUND: usize = 1 << 20;
@@ -486,6 +486,7 @@ fn hello(st: &AppState, repo: &RepoEngine) -> ServerEvent {
         edges: p.snapshot.edges.len(),
         engine: repo.layout.read().engine.clone(),
         repos: st.repos.iter().map(|r| r.label.clone()).collect(),
+        boot: st.boot.clone(),
         version: VERSION.to_string(),
     }
 }
@@ -522,15 +523,69 @@ pub struct Present {
     pub member: Member,
 }
 
-/// Let somebody in under the name `raw`, or under [`names::NAMELESS`] with the reason.
+/// How long a page has to introduce itself.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a connection says of itself before it is let in.
+pub struct FirstWord {
+    name: Option<String>,
+    browser: Option<Browser>,
+    /// It claimed to be an agent, so its name is not looked at.
+    agent: bool,
+}
+
+/// Who `q` announces: from the first message with `?hello=1`, else from the address.
+/// `None` when the socket closed, or said nothing in time or something else.
+pub async fn first_word(
+    session: &mut Session,
+    inbound: &mut actix_ws::AggregatedMessageStream,
+    q: &WsQuery,
+) -> Option<FirstWord> {
+    if q.hello.is_none() {
+        let page = q.session.as_deref();
+        let page = page.filter(|s| (MIN_SESSION_KEY..=128).contains(&s.len()));
+        return Some(FirstWord {
+            name: q.name.clone(),
+            browser: page.map(Browser::from_session),
+            agent: false,
+        });
+    }
+    let first = async {
+        loop {
+            match inbound.next().await?.ok()? {
+                AggregatedMessage::Text(t) => match serde_json::from_str(&t).ok()? {
+                    ClientEvent::Hello {
+                        name,
+                        kind,
+                        browser,
+                    } => {
+                        let agent = ActorKind::from_wire(&kind) == ActorKind::Agent;
+                        return Some(FirstWord {
+                            name: (!agent).then_some(name),
+                            browser: browser.as_deref().and_then(Browser::from_token),
+                            agent,
+                        });
+                    }
+                    _ => return None,
+                },
+                AggregatedMessage::Ping(p) => session.pong(&p).await.ok()?,
+                AggregatedMessage::Pong(_) => {}
+                _ => return None,
+            }
+        }
+    };
+    tokio::time::timeout(HELLO_TIMEOUT, first).await.ok()?
+}
+
+/// Let somebody in under their name, or under [`names::NAMELESS`] with the reason.
 /// A browser that is here already is who it is, whatever its page calls it.
 pub fn introduce(
     st: &AppState,
     repo: &Arc<RepoEngine>,
-    browser: Option<Browser>,
-    raw: Option<&str>,
+    first: FirstWord,
 ) -> Result<(Present, Option<Refusal>), String> {
-    let (name, why) = match raw.map(|raw| st.name(raw)) {
+    let browser = first.browser;
+    let (name, why) = match first.name.map(|raw| st.name(&raw)) {
         Some(Ok(name)) => (name, None),
         Some(Err(why)) => (names::NAMELESS.into(), Some(why)),
         None => (names::NAMELESS.into(), None),
@@ -538,7 +593,7 @@ pub fn introduce(
     let why = why.filter(|_| !st.people.is_here(browser.as_ref()));
     let member = st
         .join(browser, name)
-        .ok_or("no room for more people on this map")?;
+        .ok_or("the server has no ids left for people and needs a restart; you are not listed")?;
     let _here = repo.enter(&member);
     Ok((Present { _here, member }, why))
 }
@@ -559,6 +614,12 @@ async fn events_loop(
     view: Arc<SharedView>,
     q: WsQuery,
 ) {
+    // A page that says so introduces itself in its first message, and gets nothing
+    // before that. An older one is let in under the name in its address.
+    let Some(first) = first_word(&mut session, &mut inbound, &q).await else {
+        let _ = session.close(None).await;
+        return;
+    };
     let mut rx = repo.events.subscribe();
     if !send_event(&mut session, &hello(&st, &repo)).await {
         return;
@@ -567,20 +628,16 @@ async fn events_loop(
     let floor = st.floor.lock().state();
     let _ = send_event(&mut session, &ServerEvent::Floor(floor)).await;
     let _ = send_event(&mut session, &roster(&st, &repo)).await;
-    let mut me: Option<Present> = None;
-    // A page that says so introduces itself in its first message. An older one is let
-    // in now, under the name in its address.
-    if q.hello.is_none() {
-        me = let_in(&mut session, &st, &repo, None, q.name.as_deref()).await;
+    if first.agent {
+        let message = Refusal::Agent.to_string();
+        let _ = send_event(&mut session, &ServerEvent::Error { message }).await;
     }
+    let me = let_in(&mut session, &st, &repo, first).await;
     let mut renames = 0u32;
     let mut hb = Heartbeat::new();
     // One command at a time per connection; cleared by the task when it answers.
     let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ctx = Arc::new(Mutex::new(CommandCtx {
-        actor: me.as_ref().map_or(0, |me| me.member.id()),
-        ..Default::default()
-    }));
+    let ctx = Arc::new(Mutex::new(CommandCtx::default()));
     let (res_tx, mut res_rx) = mpsc::channel::<(ServerEvent, Option<u32>)>(16);
     let mut lag_tick = tokio::time::interval(Duration::from_secs(1));
     let mut last_lag = 0u32;
@@ -606,16 +663,9 @@ async fn events_loop(
                     }
                 };
                 match ev {
-                    ClientEvent::Hello { name, kind, browser } => {
+                    ClientEvent::Hello { name, kind, .. } => {
                         let agent = ActorKind::from_wire(&kind) == ActorKind::Agent;
-                        let Some(me) = &me else {
-                            let browser = browser.as_deref().and_then(Browser::from_token);
-                            if agent && !send_event(&mut session, &ServerEvent::Error { message: Refusal::Agent.to_string() }).await { break }
-                            let name = (!agent).then_some(name.as_str());
-                            me = let_in(&mut session, &st, &repo, browser, name).await;
-                            ctx.lock().actor = me.as_ref().map_or(0, |me| me.member.id());
-                            continue;
-                        };
+                        let Some(me) = &me else { continue };
                         if agent || names::clean(&name).as_deref() != Some(me.member.who().name.as_str()) {
                             let taken = if renames >= MAX_RENAMES {
                                 Err(format!("at most {MAX_RENAMES} renames per connection"))
@@ -732,10 +782,9 @@ async fn let_in(
     session: &mut Session,
     st: &AppState,
     repo: &Arc<RepoEngine>,
-    browser: Option<Browser>,
-    raw: Option<&str>,
+    first: FirstWord,
 ) -> Option<Present> {
-    let (me, said) = match introduce(st, repo, browser, raw) {
+    let (me, said) = match introduce(st, repo, first) {
         Ok((me, why)) => (Some(me), why.map(|why| why.to_string())),
         Err(message) => (None, Some(message)),
     };

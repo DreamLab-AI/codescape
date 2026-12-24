@@ -15,15 +15,18 @@ use sha2::{Digest, Sha256};
 
 use crate::names::as_read;
 
-/// Browsers remembered. The longest gone make way, so ids are reused and nobody can
-/// use them up.
+/// Browsers remembered. The longest gone make way.
 pub const MAX_KNOWN: usize = 4096;
 /// Somebody who left this recently still has their number.
 pub const KEEP_NUMBER_MS: u64 = 10 * 60 * 1000;
 
 /// What a browser is recognised by: a digest, so that the token itself is kept nowhere.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Browser([u8; 32]);
+pub struct Browser {
+    digest: [u8; 32],
+    /// Whether it can come back; if not, it is forgotten when it leaves.
+    returns: bool,
+}
 
 impl fmt::Debug for Browser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,16 +38,25 @@ impl Browser {
     /// From the token a page sends: 32 lower-case hex digits, or it is none.
     pub fn from_token(token: &str) -> Option<Self> {
         let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-        (token.len() == 32 && token.bytes().all(hex)).then(|| Self::digest("token", token))
+        (token.len() == 32 && token.bytes().all(hex)).then(|| Self::digest("token", token, true))
     }
 
     /// The key an XR client claims, which is XR's own way of saying who is who.
     pub fn from_xr_key(key: &str) -> Self {
-        Self::digest("xr", key)
+        Self::digest("xr", key, true)
     }
 
-    fn digest(what: &str, value: &str) -> Self {
-        Self(Sha256::digest(format!("{what}:{value}")).into())
+    /// From the random key that the sockets of one page share: enough for an older
+    /// page, which sends no token, to be one person with its voice.
+    pub fn from_session(key: &str) -> Self {
+        Self::digest("session", key, false)
+    }
+
+    fn digest(what: &str, value: &str, returns: bool) -> Self {
+        Self {
+            digest: Sha256::digest(format!("{what}:{value}")).into(),
+            returns,
+        }
     }
 }
 
@@ -70,8 +82,11 @@ struct Person {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// By slot, from which their ids are made.
+    /// By slot, from which their ids are made: the how-manieth person they are.
     known: BTreeMap<u32, Person>,
+    /// Slots given out. One is never given again: whoever keeps the past keeps it by
+    /// id, and it must not become another's.
+    given: u32,
     browsers: HashMap<Browser, u32>,
 }
 
@@ -160,12 +175,13 @@ impl People {
                         s.forget(gone);
                     }
                 }
-                let slot = (0..).find(|n| !s.known.contains_key(n))?;
+                let slot = s.given;
                 let who = Who {
                     id: id_of(slot)?,
                     name: String::new(),
                     number: None,
                 };
+                s.given += 1;
                 if let Some(b) = browser {
                     s.browsers.insert(b, slot);
                 }
@@ -228,7 +244,7 @@ impl Member {
         p.connections -= 1;
         p.left_ms = now_ms;
         // Without a token nobody can come back as them.
-        if p.connections == 0 && p.browser.is_none() {
+        if p.connections == 0 && !p.browser.is_some_and(|b| b.returns) {
             s.forget(self.slot);
         }
     }
@@ -303,14 +319,17 @@ mod tests {
         let here = people.join(token(0), "Ann".into(), 1, Some).unwrap();
         for n in 1..=MAX_KNOWN as u32 + 50 {
             let m = people.join(token(n), format!("n{n}"), 1, Some).unwrap();
-            assert!(m.id() < MAX_KNOWN as u32);
+            assert_eq!(m.id(), n, "never somebody else's");
             m.leave(u64::from(n));
             std::mem::forget(m);
         }
+        // Forgotten, so somebody new: not whoever has come meanwhile.
+        let back = people.join(token(1), "n1".into(), 1, Some).unwrap();
+        assert_eq!(back.id(), MAX_KNOWN as u32 + 51);
         let s = people.0.lock();
         assert_eq!((s.known.len(), s.browsers.len()), (MAX_KNOWN, MAX_KNOWN));
         assert!(s.known.values().any(|p| p.who.id == here.id()));
-        assert!(!s.browsers.contains_key(&token(1).unwrap()), "longest gone");
+        assert!(!s.browsers.contains_key(&token(2).unwrap()), "longest gone");
     }
 
     #[test]
@@ -322,5 +341,31 @@ mod tests {
             assert_eq!(Browser::from_token(bad), None, "{bad}");
         }
         assert_ne!(Some(Browser::from_xr_key(raw)), Browser::from_token(raw));
+    }
+
+    /// Without a token nothing is kept: nobody can come back as them.
+    #[test]
+    fn nothing_is_kept_of_somebody_without_a_token() {
+        let people = Arc::new(People::default());
+        drop(people.join(None, "Ann".into(), crate::now_ms(), Some));
+        let page = Some(Browser::from_session("0123456789abcdef"));
+        let events = people.join(page, "Ann".into(), 1, Some).unwrap();
+        let voice = people.join(page, "Ann".into(), 1, Some).unwrap();
+        assert_eq!((events.id(), voice.id()), (1, 1), "a page and its voice");
+        drop((events, voice));
+        assert!(people.0.lock().known.is_empty());
+    }
+
+    #[test]
+    fn a_returning_person_keeps_their_number_though_a_lower_one_is_free() {
+        let people = Arc::new(People::default());
+        let now = crate::now_ms();
+        let first = people.join(token(1), "Ann".into(), now, Some).unwrap();
+        let second = people.join(token(2), "Ann".into(), now, Some).unwrap();
+        drop((first, second));
+        // The first has been gone for longer than a number is held.
+        people.0.lock().known.get_mut(&0).unwrap().left_ms = 0;
+        let back = people.join(token(2), "Ann".into(), now, Some).unwrap();
+        assert_eq!(seen(&back).1, Some(2));
     }
 }

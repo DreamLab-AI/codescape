@@ -8,8 +8,7 @@ use parking_lot::Mutex;
 
 use crate::names;
 
-/// Most sessions and subagents remembered. The longest gone make way, and their
-/// ids and names with them, so agents never use up the ids that guests share.
+/// Most sessions and subagents remembered. The longest gone make way.
 pub const MAX_AGENTS: usize = 4096;
 /// Most agents here at once: half of what a repository's registry holds, so
 /// that ingest cannot shut people out.
@@ -39,6 +38,8 @@ impl Entry {
 #[derive(Debug, Default)]
 struct Inner {
     agents: HashMap<String, Entry>,
+    /// Ids given out; one is never given again.
+    given: u32,
     last_activity_ms: Option<u64>,
 }
 
@@ -62,8 +63,8 @@ pub enum Admission {
     Here {
         /// Its actor id.
         id: u32,
-        /// The id belonged to an agent now forgotten.
-        reused: bool,
+        /// The id of an agent forgotten to make room.
+        forgot: Option<u32>,
     },
     /// The event is from before the agent, or its session, left.
     Late,
@@ -105,7 +106,7 @@ impl Agents {
 
     /// Register an event from `label` at `ts`, received at `now_ms`. `starts`
     /// says that the event begins work rather than reporting some. A new agent's
-    /// id is `alloc(n)` for the `n`th agent, or that of a forgotten one.
+    /// id is `alloc(n)`, with an `n` that goes up and never comes again.
     pub fn admit(
         &self,
         label: &str,
@@ -123,22 +124,20 @@ impl Agents {
         {
             return Admission::Late;
         }
-        let mut reused = false;
+        let mut forgot = None;
         if !s.agents.get(label).is_some_and(|a| a.here(now_ms))
             && s.agents.values().filter(|a| a.here(now_ms)).count() >= MAX_PRESENT
         {
             return Admission::Full;
         }
         if !s.agents.contains_key(label) {
-            let id = if s.agents.len() < MAX_AGENTS {
-                alloc(s.agents.len() as u32)
-            } else {
-                reused = true;
-                s.forget_one(now_ms)
-            };
-            let Some(id) = id else {
+            let Some(id) = alloc(s.given) else {
                 return Admission::Full;
             };
+            s.given += 1;
+            if s.agents.len() >= MAX_AGENTS {
+                forgot = s.forget_one(now_ms);
+            }
             s.agents.insert(
                 label.to_owned(),
                 Entry {
@@ -156,7 +155,7 @@ impl Agents {
         a.parent = parent.map(str::to_owned);
         a.last_ms = a.last_ms.max(ts);
         a.departed_ms = None;
-        Admission::Here { id: a.id, reused }
+        Admission::Here { id: a.id, forgot }
     }
 
     /// Mark `label` and its subagents as gone at `ts`; returns those that were
@@ -260,18 +259,18 @@ mod tests {
         assert!(matches!(back, Admission::Here { id, .. } if id == s));
     }
 
-    /// Days of sessions, or a flood from someone with the token, must not use up ids.
+    /// A browser keeps the past by id, so no agent may come by another's.
     #[test]
-    fn ids_are_reused_not_used_up() {
+    fn an_id_is_never_given_twice() {
         let a = Agents::default();
-        let mut most = 0;
-        for i in 0..(3 * MAX_AGENTS as u64) {
+        let mut ids = HashSet::new();
+        for i in 0..(2 * MAX_AGENTS as u64) {
             let label = format!("a{i}");
-            most = most.max(id(&a, &label, None, i));
+            assert!(ids.insert(id(&a, &label, None, i)), "{label}");
             a.depart(&label, i);
         }
-        assert_eq!(most as usize, MAX_AGENTS);
         assert_eq!(a.0.lock().agents.len(), MAX_AGENTS);
+        assert!(ids.insert(id(&a, "a0", None, 1 << 20)), "forgotten since");
     }
 
     /// People need room in the registry, whatever ingest reports.

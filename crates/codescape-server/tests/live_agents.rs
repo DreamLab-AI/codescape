@@ -975,3 +975,208 @@ async fn an_unreadable_file_is_reported_without_its_place_on_the_server() {
     assert!(said.contains("could not read"), "{said}");
     assert!(!said.contains(&place), "{said}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_xr_key_is_one_person() {
+    let s = start(false);
+    let mut desk = s.client("?name=desk").await;
+    desk.next("people", |v| people(v).len() == 1).await;
+    let key = "b".repeat(64);
+    let url = format!("ws://127.0.0.1:{}/ws/presence", s.port);
+    let mut open = Vec::new();
+    // In two rooms, since one room takes one avatar of a key.
+    for room in ["aaaaaaaaaaaa", "bbbbbbbbbbbb"] {
+        let auth = json!({"type": "auth", "did": format!("did:nostr:{key}"),
+            "room_id": format!("urn:visionclaw:room:sha256-12-{room}")});
+        let (mut xr, _) = tokio_tungstenite::connect_async(url.clone()).await.unwrap();
+        xr.send(Message::Text(auth.to_string())).await.unwrap();
+        while let Some(Ok(m)) = xr.next().await {
+            if m.to_text().is_ok_and(|t| t.contains("\"joined\"")) {
+                break;
+            }
+        }
+        open.push(xr);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut late = s.client("?name=late").await;
+    let list = late.next("people", |_| true).await;
+    assert_eq!(people(&list).iter().filter(|p| p.0 == key).count(), 1);
+    assert_eq!(people(&list).len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everyone_starts_with_the_latest_and_leaves_out_who_has_gone() {
+    let s = start(true);
+    let gone = s.page("events", "passerby", &token(2)).await;
+    drop(gone);
+    s.post(event("earlier", "post_tool_use", "Read", Some("src/a.rs")));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut desk = s.page("events", "desk", &token(1)).await;
+    desk.next("you", |_| true).await;
+    desk.send(json!({"type": "focus", "node_id": 1})).await;
+    desk.next("presence", |v| v["actor_label"] == "desk").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    s.post(event("later", "post_tool_use", "Read", Some("src/a.rs")));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    desk.send(json!({"type": "command", "text": "what is everyone doing"}))
+        .await;
+    let said = desk.next("query", |_| true).await["answer"].to_string();
+    assert!(!said.contains("passerby"), "{said}");
+    let at = |n: &str| said.find(n).unwrap_or_else(|| panic!("{n}: {said}"));
+    assert!(
+        at("later") < at("desk") && at("desk") < at("earlier"),
+        "{said}"
+    );
+}
+
+/// Browsers keep the past by actor id, so within a run no id changes hands, and
+/// another run says that it is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_gets_the_id_of_somebody_who_was_here_before() {
+    let s = start(false);
+    let id = |v: Value| v["actor"].as_u64().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for n in 0..6 {
+        // By turns without a token, with one, and as an older page with its key.
+        let mut c = match n % 3 {
+            0 => s.client("?name=Eve").await,
+            1 => s.page("events", "Fred", &token(n)).await,
+            _ => {
+                s.client(&format!("?name=Old&session=0123456789abcdef{n}"))
+                    .await
+            }
+        };
+        assert!(seen.insert(id(c.next("you", |_| true).await)));
+        drop(c);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let boot = |v: Value| v["boot"].as_str().unwrap().to_owned();
+    let first = boot(s.client("").await.next("hello", |_| true).await);
+    assert_eq!(
+        boot(s.client("").await.next("hello", |_| true).await),
+        first
+    );
+    let again = start_in(tempfile::tempdir().unwrap(), false, &[]);
+    let other = boot(again.client("").await.next("hello", |_| true).await);
+    assert!(first.len() == 16 && first != other);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_means_the_agent_before_a_person_and_several_are_listed() {
+    let s = start(true);
+    let mut fake = s.page("events", "my claude", &token(1)).await;
+    fake.next("you", |_| true).await;
+    s.post(event(
+        "claude-3f9a",
+        "post_tool_use",
+        "Read",
+        Some("src/a.rs"),
+    ));
+    let agent = fake
+        .next("presence", |v| v["actor_label"] == "claude-3f9a")
+        .await["actor"]
+        .clone();
+    let mut ids = vec![];
+    let mut anns = vec![];
+    for n in 2..4 {
+        let mut c = s.page("events", "Ann", &token(n)).await;
+        ids.push(c.next("you", |_| true).await["actor"].clone());
+        anns.push(c);
+    }
+    let mut ask = async |text: &str| {
+        fake.send(json!({"type": "command", "text": text})).await;
+        let q = fake.next("query", |_| true).await;
+        let said = q["answer"].as_str().unwrap();
+        (
+            said.replace(['\u{2068}', '\u{2069}'], ""),
+            q["actors"].clone(),
+        )
+    };
+    assert_eq!(
+        ask("follow claude").await,
+        ("Following agent “claude-3f9a”.".into(), json!([agent]))
+    );
+    assert!(ask("what is claude doing").await.0.starts_with("agent “"));
+    for text in ["follow Ann", "what is Ann doing"] {
+        let (said, actors) = ask(text).await;
+        assert!(
+            said.contains("any of 2: person “Ann”; 2nd person called “Ann”."),
+            "{said}"
+        );
+        assert_eq!(actors, json!(ids));
+    }
+    assert_eq!(
+        ask("Follow Ann two").await,
+        ("Following 2nd person called “Ann”.".into(), json!([ids[1]]))
+    );
+    assert_eq!(ask("follow Ann 1").await.1, json!([ids[0]]));
+    assert_eq!(
+        ask("what is Ann 2 doing").await.0,
+        "2nd person called “Ann” has been quiet."
+    );
+    let (said, actors) = ask("follow zebedee").await;
+    assert!(said.starts_with("Nobody here is called zebedee") && actors.is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn coming_in_is_no_activity() {
+    let s = start(true);
+    s.post(event("robo", "post_tool_use", "Read", Some("src/a.rs")));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut idle = vec![];
+    for n in 1..7 {
+        let mut c = s.page("events", &format!("idle {n}x"), &token(n)).await;
+        c.next("you", |_| true).await;
+        // What a page says when it has nothing selected.
+        c.send(json!({"type": "focus", "node_id": 0})).await;
+        idle.push(c);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    idle[0]
+        .send(json!({"type": "command", "text": "what is everyone doing"}))
+        .await;
+    let said = idle[0].next("query", |_| true).await["answer"].to_string();
+    assert!(said.starts_with("\"agent “"), "{said}");
+    assert!(said.contains("has been quiet") && said.contains("and 2 more"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_says_it_will_introduce_itself_gets_nothing_until_it_does() {
+    let s = start(false);
+    let open = async |first: Option<Value>| {
+        let url = format!("ws://127.0.0.1:{}/ws/events?hello=1", s.port);
+        let mut c = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
+        if let Some(m) = first {
+            c.send(m).await;
+        }
+        let since = Instant::now();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), c.0.next())
+                .await
+                .expect("closed in time")
+            {
+                Some(Ok(Message::Text(t))) => panic!("told a stranger {t}"),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return since.elapsed(),
+                Some(Ok(_)) => {}
+            }
+        }
+    };
+    assert!(open(None).await > Duration::from_secs(5));
+    let command = json!({"type": "command", "text": "help"});
+    assert!(open(Some(command)).await < Duration::from_secs(5));
+}
+
+/// An older page sends no token, but its sockets share a random key.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_page_and_its_voice_are_one_person() {
+    let s = start(false);
+    let key = "session=0123456789abcdef0123";
+    let mut page = s.client(&format!("?name=Old&{key}")).await;
+    let url = format!("ws://127.0.0.1:{}/ws/voice?name=Old&{key}", s.port);
+    let mut voice = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
+    voice.next("floor", |_| true).await;
+    let mut late = s.client("?name=late").await;
+    let l = listed(&late.next("people", |_| true).await);
+    assert_eq!(l.len(), 2, "{l:?}");
+    page.send(json!({"type": "focus", "node_id": 0})).await;
+}

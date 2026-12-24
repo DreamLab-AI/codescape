@@ -34,7 +34,7 @@ hook in another product. The map is readable by anyone on the local network.
 - Only ingest registers agent names. Network clients are refused those names and
   the `agent` kind. (Since ADR-0004 only the kind is a guarantee; plain agents'
   names are refused as a courtesy.)
-- Agent ids are per boot and reused; at most 512 agents are present at once. Browsers are told only about files in the graph.
+- Agent ids are per boot (and, since ADR-0004, never reused in one); at most 512 agents are present at once. Browsers are told only about files in the graph.
 - No sign-in is added. Authentication stays as BASELINE P6 describes.
 
 ## Consequences

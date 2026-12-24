@@ -17,6 +17,7 @@ use codescape_model::wire::agent_action_frame;
 use codescape_server::agents::Admission;
 use codescape_server::ingest_api::{presence_text, AcceptReport, ActivityBody, ActivitySink};
 use codescape_server::now_ms;
+use codescape_server::persist::AGENT_IDS;
 use codescape_server::xr::action_for;
 
 use crate::engine::RepoEngine;
@@ -224,14 +225,13 @@ impl ActivitySink for EngineSink {
             self.st
                 .agents
                 .admit(&body.actor, body.parent.as_deref(), ts, now, starts, |n| {
-                    self.st.agent_id(n)
+                    self.st.actor_id(&AGENT_IDS, n)
                 });
         let actor = match admission {
-            Admission::Here { id, reused } => {
-                if reused {
-                    // The forgotten agent's history is not the new one's.
+            Admission::Here { id, forgot } => {
+                if let Some(gone) = forgot {
                     for repo in &self.st.repos {
-                        repo.forget_actor(id);
+                        repo.forget_actor(gone);
                     }
                 }
                 id

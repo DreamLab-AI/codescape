@@ -18,13 +18,11 @@ use std::time::Duration;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, Session};
-use codescape_model::events::{
-    CaptionEvent, ClientEvent, FloorState, PresenceEvent, PresenceKind, ServerEvent,
-};
+use codescape_model::events::{CaptionEvent, FloorState, PresenceEvent, PresenceKind, ServerEvent};
 use codescape_model::Tier;
 use codescape_server::names::Refusal;
 use codescape_server::now_ms;
-use codescape_server::people::{Browser, Member};
+use codescape_server::people::Member;
 use codescape_server::voice::asr::{f32le_samples, AsrSession, AsrUpdate};
 use codescape_server::voice::tts::SAMPLE_RATE;
 use futures_util::StreamExt;
@@ -33,7 +31,9 @@ use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 
 use super::run_command;
-use super::ws::{check_origin, introduce, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND};
+use super::ws::{
+    check_origin, first_word, introduce, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND,
+};
 use crate::engine::{focus_event, RepoEngine};
 use crate::queries::{CommandCtx, Effect};
 use crate::state::{AppState, FloorCaller};
@@ -171,33 +171,6 @@ async fn speak_until_press(
     }
 }
 
-/// How long a page has to introduce itself.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The name and token in a page's first message; `None` when the socket closed, or
-/// said nothing or something else.
-async fn await_hello(
-    session: &mut Session,
-    inbound: &mut actix_ws::AggregatedMessageStream,
-) -> Option<(String, Option<Browser>)> {
-    let first = async {
-        loop {
-            match inbound.next().await?.ok()? {
-                AggregatedMessage::Text(t) => match serde_json::from_str(&t).ok()? {
-                    ClientEvent::Hello { name, browser, .. } => {
-                        return Some((name, browser.as_deref().and_then(Browser::from_token)));
-                    }
-                    _ => return None,
-                },
-                AggregatedMessage::Ping(p) => session.pong(&p).await.ok()?,
-                AggregatedMessage::Pong(_) => {}
-                _ => return None,
-            }
-        }
-    };
-    tokio::time::timeout(HELLO_TIMEOUT, first).await.ok()?
-}
-
 /// After the upgrade: find out who it is, claim their floor for this connection, run
 /// the loop, and drop the claim on close.
 async fn voice_session(
@@ -209,18 +182,11 @@ async fn voice_session(
     q: WsQuery,
 ) {
     let error = |message: String| json!({"type": "error", "message": message}).to_string();
-    let (name, browser) = if q.hello.is_some() {
-        match await_hello(&mut session, &mut inbound).await {
-            Some((name, browser)) => (Some(name), browser),
-            None => {
-                let _ = session.close(None).await;
-                return;
-            }
-        }
-    } else {
-        (q.name, None)
+    let Some(first) = first_word(&mut session, &mut inbound, &q).await else {
+        let _ = session.close(None).await;
+        return;
     };
-    let me = match introduce(&st, &repo, browser, name.as_deref()) {
+    let me = match introduce(&st, &repo, first) {
         Ok((me, why)) => {
             if let Some(why) = why {
                 let _ = session.text(error(why.to_string())).await;
@@ -270,10 +236,7 @@ async fn voice_loop(
     // Audio that arrives between `start` and our own `Held` echo (the ASR is not open yet).
     let mut preroll: Vec<f32> = Vec::new();
     let mut events = repo.events.subscribe();
-    let ctx = Arc::new(Mutex::new(CommandCtx {
-        actor,
-        ..Default::default()
-    }));
+    let ctx = Arc::new(Mutex::new(CommandCtx::default()));
     // Bind first: a temporary guard would be held across the await.
     let initial = st.floor.lock().state();
     let _ = session.text(floor_json(&initial)).await;

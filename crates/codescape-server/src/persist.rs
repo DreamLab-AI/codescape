@@ -120,13 +120,19 @@ impl WarmPositions {
     }
 }
 
-/// The id of the `n`th actor: from the top of the 26-bit id space down, so that
-/// actors never meet the interner, which allocates upward from 1 and has handed out
-/// `interner_len`. Ids are per boot.
-pub fn actor_id(n: u32, interner_len: u32) -> Option<u32> {
-    NODE_ID_MASK
-        .checked_sub(n)
-        .filter(|&id| id > interner_len.saturating_add(1))
+/// Ids for people in one run of the server: the upper half of the 26 bits that the
+/// position record has for an id, some 33 million.
+pub const PEOPLE_IDS: std::ops::RangeInclusive<u32> = (NODE_ID_MASK / 2 + 1)..=NODE_ID_MASK;
+/// Ids for agents in one run of the server: the million below that. Nodes have the
+/// rest, counted up from 1.
+pub const AGENT_IDS: std::ops::RangeInclusive<u32> =
+    (*PEOPLE_IDS.start() - (1 << 20))..=(*PEOPLE_IDS.start() - 1);
+
+/// The `n`th id of `range`. None is given twice in a run, because clients keep the
+/// past by id; `None` when all have been given, or the graph's ids have come this far.
+pub fn actor_id(range: &std::ops::RangeInclusive<u32>, n: u32, interner_len: u32) -> Option<u32> {
+    let id = range.start().checked_add(n)?;
+    (range.contains(&id) && *range.start() > interner_len.saturating_add(1)).then_some(id)
 }
 
 /// An append-only JSON-lines log rotated by size: `log` → `log.1` → … → `log.<keep>`,
@@ -264,11 +270,18 @@ mod tests {
     }
 
     #[test]
-    fn actor_ids_come_from_the_top_and_never_meet_the_interner() {
-        assert_eq!(actor_id(0, 100), Some(NODE_ID_MASK));
-        assert_eq!(actor_id(7, 100), Some(NODE_ID_MASK - 7));
-        assert_eq!(actor_id(1, NODE_ID_MASK - 2), None);
-        assert_eq!(actor_id(u32::MAX, 0), None);
+    fn actor_ids_are_given_once_and_never_meet_the_interner() {
+        assert_eq!(actor_id(&PEOPLE_IDS, 0, 100), Some(1 << 25));
+        assert_eq!(
+            actor_id(&PEOPLE_IDS, (1 << 25) - 1, 100),
+            Some(NODE_ID_MASK)
+        );
+        assert_eq!(actor_id(&PEOPLE_IDS, 1 << 25, 100), None, "the end");
+        assert_eq!(actor_id(&PEOPLE_IDS, u32::MAX, 0), None);
+        let last = actor_id(&AGENT_IDS, (1 << 20) - 1, 100).unwrap();
+        assert!(!PEOPLE_IDS.contains(&last));
+        assert_eq!(actor_id(&AGENT_IDS, 1 << 20, 100), None);
+        assert_eq!(actor_id(&AGENT_IDS, 5, *AGENT_IDS.start()), None);
     }
 
     #[test]

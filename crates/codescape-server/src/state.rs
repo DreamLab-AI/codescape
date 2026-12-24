@@ -1,13 +1,14 @@
 //! Application state shared by every route.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use codescape_collab::{FloorArbiter, PathMap};
 use codescape_model::events::{FloorState, ServerEvent};
 use codescape_model::Tier;
-use codescape_server::agents::{Agents, MAX_AGENTS};
+use codescape_server::agents::Agents;
 use codescape_server::auth::{IpBuckets, Verifier};
 use codescape_server::config::Config;
 use codescape_server::egress::EgressAllowlist;
@@ -15,7 +16,7 @@ use codescape_server::names::{self, Refusal};
 use codescape_server::now_ms;
 use codescape_server::origin::OriginPolicy;
 use codescape_server::people::{Browser, Member, People};
-use codescape_server::persist::actor_id;
+use codescape_server::persist::{actor_id, PEOPLE_IDS};
 use codescape_server::proxy::{ProxyTrust, PublicOrigin};
 use codescape_server::voice::jev::JevClient;
 use codescape_server::voice::loom::LoomClient;
@@ -261,6 +262,15 @@ pub fn try_take_slot(
     }
 }
 
+fn random_id() -> String {
+    let mut b = [0u8; 8];
+    if getrandom::getrandom(&mut b).is_err() {
+        // Only has to differ from the last run's.
+        b = now_ms().to_be_bytes();
+    }
+    format!("{:016x}", u64::from_be_bytes(b))
+}
+
 /// Parse a `ClientEvent::View` tier string.
 pub fn parse_tier(s: &str) -> Option<Tier> {
     match s.to_ascii_lowercase().as_str() {
@@ -304,6 +314,8 @@ pub struct AppState {
     sessions: Mutex<HashMap<String, Weak<SharedView>>>,
     /// Set on SIGTERM.
     pub shutdown: Arc<AtomicBool>,
+    /// This run of the server, at random. Actor ids mean nothing in another.
+    pub boot: String,
     /// Everybody who is or was connected.
     pub people: Arc<People>,
     /// WebSocket handshakes per source address.
@@ -347,6 +359,7 @@ impl AppState {
             sessions: Mutex::new(HashMap::new()),
             shutdown,
             people: Arc::new(People::default()),
+            boot: random_id(),
             connects: IpBuckets::new(CONNECT_RATE, CONNECT_BURST),
         }
     }
@@ -399,15 +412,10 @@ impl AppState {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// The actor id of the `n`th place, over every repository.
-    fn actor_id(&self, n: u32) -> Option<u32> {
+    /// The `n`th actor id of `range`, over every repository.
+    pub fn actor_id(&self, range: &RangeInclusive<u32>, n: u32) -> Option<u32> {
         let len = self.repos.iter().map(|r| r.interner_len()).max();
-        actor_id(n, len.unwrap_or(0))
-    }
-
-    /// The actor id of the `n`th agent.
-    pub fn agent_id(&self, n: u32) -> Option<u32> {
-        self.actor_id(n)
+        actor_id(range, n, len.unwrap_or(0))
     }
 
     /// What `raw` may be called: the one door for every socket. Another person's
@@ -423,8 +431,7 @@ impl AppState {
     /// Add a connection of the person behind `browser`, or of one nobody knows.
     /// `None` when the graph has left no ids for actors.
     pub fn join(&self, browser: Option<Browser>, name: String) -> Option<Member> {
-        // Agents have the first places.
-        let id = |slot: u32| self.actor_id(slot + MAX_AGENTS as u32);
+        let id = |slot: u32| self.actor_id(&PEOPLE_IDS, slot);
         self.people.join(browser, name, now_ms(), id)
     }
 
