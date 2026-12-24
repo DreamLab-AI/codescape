@@ -51,12 +51,12 @@ export function looksLikeTest(n: Pick<CodeNode, 'path' | 'label'>): boolean {
   return /^test_|^tests?$|_tests?$/i.test(n.label);
 }
 
-/** Top-level directory of a node: an L0 node is its own; others take their path's first component. */
+/** Top-level directory of a node: an L0 node is its own; others take their path's first component (`.` for a file at the root). */
 export function topDir(n: Pick<CodeNode, 'tier' | 'path' | 'label'>): string {
   const p = n.path ?? (n.tier === 'l0' ? n.label : null);
   if (p === null) return '';
   const i = p.indexOf('/');
-  return i > 0 ? p.slice(0, i) : p;
+  return i > 0 ? p.slice(0, i) : n.tier === 'l0' ? p : '.';
 }
 
 /** `prev`: an earlier model of the same repository, to reuse what unchanged nodes already worked out. */
@@ -70,15 +70,10 @@ export function buildModel(snapshot: GraphSnapshot, prev?: GraphModel): GraphMod
   const importance = new Float32Array(n);
   const isTest = new Uint8Array(n);
   const root = new Int32Array(n).fill(-1);
+  // Only a directory of the graph is a root: an older server gives packages from
+  // outside (`axios`, `node:fs`) their name as a path.
   const rootIndex = new Map<string, number>();
-  const rootOf = (name: string): number => {
-    let r = rootIndex.get(name);
-    if (r === undefined) {
-      r = rootIndex.size;
-      rootIndex.set(name, r);
-    }
-    return r;
-  };
+  for (const nd of nodes) if (nd.tier === 'l0' && !rootIndex.has(topDir(nd))) rootIndex.set(topDir(nd), rootIndex.size);
   const langSet = new Set<Lang>();
   for (let i = 0; i < n; i++) {
     const nd = nodes[i];
@@ -90,8 +85,7 @@ export function buildModel(snapshot: GraphSnapshot, prev?: GraphModel): GraphMod
     const was = prev?.index.get(nd.id);
     const known = was !== undefined && prev!.snapshot.nodes[was] === nd;
     isTest[i] = known ? prev!.isTest[was] : looksLikeTest(nd) ? 1 : 0;
-    const td = topDir(nd);
-    if (td !== '') root[i] = rootOf(td);
+    root[i] = rootIndex.get(topDir(nd)) ?? -1;
     if (nd.tier !== 'l0') langSet.add(nd.lang);
   }
   // Sort roots by name and remap the per-node indices to the sorted order.

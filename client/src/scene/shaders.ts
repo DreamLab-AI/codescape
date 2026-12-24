@@ -8,25 +8,30 @@ uniform float uScale;
 uniform float uMinPx;
 uniform float uViewportH;
 uniform float uProjScale;
+uniform float uFlat;     // 1 on the map: a disc, not a ball
 varying vec2 vUv;
 varying vec3 vColor;
 varying vec4 vParams;
-varying float vRing;
+varying float vRing;      // outer edge of the ring in radii, 0 for none
 void main() {
   float size = iParams.x * uScale;
   float flags = iParams.w;
   bool selected = mod(flags, 2.0) >= 1.0;
   bool hover = mod(floor(flags / 2.0), 2.0) >= 1.0;
   bool highlight = mod(floor(flags / 8.0), 2.0) >= 1.0;
-  vRing = (selected || hover || highlight) ? 1.0 : 0.0;
+  bool ring = selected || hover || highlight;
   vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
   // Keep tiny nodes visible: at least uMinPx on screen once their weight is non-zero.
   float px = size * uProjScale / max(1e-3, -mv.z);
-  if (iParams.x > 0.0 && px < uMinPx) size *= uMinPx / max(px, 1e-4);
-  float quad = size * (vRing > 0.5 ? 1.35 : 1.0) * (iParams.x > 0.0 ? 1.0 : 0.0);
+  float minPx = ring ? max(uMinPx, 9.0) : uMinPx;
+  if (iParams.x > 0.0 && px < minPx) size *= minPx / max(px, 1e-4);
+  // On the map a dot may fill the screen: there the ring is a line, whatever it goes round.
+  vRing = ring ? mix(1.32, 1.0 + 10.0 / max(px, minPx), uFlat) : 0.0;
+  float reach = ring ? vRing + 0.03 : 1.0;
+  float quad = size * reach * (iParams.x > 0.0 ? 1.0 : 0.0);
   mv.xy += position.xy * quad;
   gl_Position = projectionMatrix * mv;
-  vUv = position.xy * 2.0 * (vRing > 0.5 ? 1.35 : 1.0);
+  vUv = position.xy * 2.0 * reach;
   vColor = iColor;
   vParams = iParams;
 }
@@ -34,7 +39,7 @@ void main() {
 
 export const NODE_FRAGMENT = /* glsl */ `
 uniform vec3 uBg;
-uniform float uTime;
+uniform float uFlat;
 uniform float uEmissive; // 0 = lit only, 1 = fully self-lit community colour
 varying vec2 vUv;
 varying vec3 vColor;
@@ -51,8 +56,9 @@ void main() {
   if (r2 > 1.0) {
     // Selection / hover / highlight ring outside the sphere.
     float r = sqrt(r2);
-    if (vRing < 0.5 || r > 1.32) discard;
-    float band = smoothstep(1.12, 1.18, r) * (1.0 - smoothstep(1.26, 1.32, r));
+    if (vRing < 0.5 || r > vRing) discard;
+    float t = (r - 1.0) / (vRing - 1.0);
+    float band = smoothstep(0.36, 0.55, t) * (1.0 - smoothstep(0.82, 1.0, t));
     if (band < 0.05) discard;
     vec3 ringCol = selected ? vec3(1.0, 0.92, 0.55) : highlight ? vec3(0.55, 0.95, 1.0) : vec3(0.85);
     gl_FragColor = vec4(ringCol, 1.0);
@@ -75,9 +81,9 @@ void main() {
   // sphere shading still gives depth cues.
   vec3 glow = base * (0.85 + 0.55 * (1.0 - r2) + 0.6 * rim);
   col = mix(col, max(col, glow), uEmissive);
-  // Heat: emissive glow pulsing toward warm white.
-  float pulse = 0.75 + 0.25 * sin(uTime * 5.0);
-  col += heat * pulse * vec3(1.0, 0.62, 0.25) * (0.6 + 0.8 * rim + 0.4 * (1.0 - r2));
+  col = mix(col, base * (0.96 - 0.2 * smoothstep(0.7, 1.0, r2)), uFlat);
+  // Heat: a glow toward warm white. Steady, so that a quiet scene needs no frames.
+  col += heat * vec3(1.0, 0.62, 0.25) * (0.6 + 0.8 * rim + 0.4 * (1.0 - r2));
   // Focus+context: composite against the background (opaque, no sorting needed).
   col = mix(uBg, col, alpha);
   gl_FragColor = vec4(col, 1.0);

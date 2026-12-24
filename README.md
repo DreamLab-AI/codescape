@@ -54,8 +54,13 @@ A local 21 October development commit adds a collapsible repository panel, estat
 <details>
 <summary><strong>Captured gallery: tiers, filters, queries and timeline</strong></summary>
 
+### The map
+
+The page opens on a map of everything the server serves: each repository a disc with its size, folders inside it, files as dots by length and language, arrows for what depends on what, and agents where they are working. Click a folder or file for its panel, double-click to go there, drag to pan, scroll to zoom to the pointer. The screenshots below predate the map and show the **Graph** view, which is one press away in the legend.
+
 ### Three levels of detail
-The client shows one tier at a time: leave it on `auto` or pin L0, L1 or L2 from the tier panel. L0 shows directories, L1 files, L2 symbols.
+
+In the Graph view the client shows one tier at a time: leave it on `auto` or pin L0, L1 or L2 from the tier panel. L0 shows directories, L1 files, L2 symbols.
 
 | L0, directories | L1, files |
 |---|---|
@@ -184,7 +189,7 @@ cargo run --release -p codescape-server -- \
   --repo myrepo=/path/to/myrepo
 ```
 
-Open `http://127.0.0.1:4100/`, select a tier, then try `overview` and `focus on <symbol-name>` in the command box. The path in `--repo` must name the source tree you want to inspect. Voice additionally needs speech services; typed navigation does not.
+Open `http://127.0.0.1:4100/`, then try `overview` and `focus on <symbol-name>` in the command box. The path in `--repo` must name the source tree you want to inspect. Voice additionally needs speech services; typed navigation does not.
 
 `--repo` is repeatable (`--repo a=/src/a --repo b=/src/b`). The default data
 directory is `/data/codescape`, which is rarely writable on a workstation;

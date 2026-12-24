@@ -9,6 +9,7 @@ import { Hud } from './ui/Hud';
 import { Inspector } from './ui/Inspector';
 import { Legend } from './ui/Legend';
 import { Repos } from './ui/Repos';
+import { PlacePanel } from './ui/PlacePanel';
 import { PttButton } from './ui/PttButton';
 import { SpacePilotButton } from './ui/SpacePilotButton';
 import { Timeline } from './ui/Timeline';
@@ -59,8 +60,11 @@ function Shell({ session }: { session: Session }) {
             <Agents />
             <Repos />
           </div>
-          <Inspector session={session} />
-          <Legend />
+          <div className="cs-right">
+            <Inspector session={session} />
+            <PlacePanel />
+            <Legend />
+          </div>
           <CommandPalette session={session} />
           <div className="cs-bottom">
             <Captions />

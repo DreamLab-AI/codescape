@@ -10,6 +10,7 @@ See [`PREAMBLE.md`](PREAMBLE.md) for how to work against this pack. The governin
 | What must never change (wire, ids, isolation, PTX checks)? | BASELINE §Invariants |
 | How does VisionClaw deploy it? | [`../../deploy/README.md`](../../deploy/README.md) |
 | How do agents reach the map, and what may they send? | ADR-0002, [`../AGENT-HOOK.md`](../AGENT-HOOK.md) |
+| What does the map show, whose files are grey, and when are two files linked? | ADR-0003 |
 | Why a separate workspace, port and isolation boundary at all? | VisionClaw ADR-2143 (history) |
 
 ## Ledger
@@ -18,3 +19,4 @@ See [`PREAMBLE.md`](PREAMBLE.md) for how to work against this pack. The governin
 |---|---|---|---|---|---|
 | [ADR-0001](ADR-0001-extraction-from-visionclaw.md) | Codescape is extracted from VisionClaw into its own repository with a per-crate licence split | accepted | complete | live | 2026-10-18 |
 | [ADR-0002](ADR-0002-live-agents-from-claude-code-hooks.md) | Claude Code agents appear through an allowlisting hook; access stays open | accepted | complete | inactive | 2026-12-23 |
+| [ADR-0003](ADR-0003-estate-map-and-whose-files.md) | The desktop opens on a map of folders, and files that are not the repository's own are told apart | proposed | complete | inactive | 2026-12-23 |

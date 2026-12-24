@@ -4,7 +4,7 @@
  * rebuilt about once a second. They fade out towards L0, where a community
  * spread over directories would join unrelated points, and as symbols open (L2).
  */
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
@@ -12,6 +12,7 @@ import { useCs } from '../store';
 import { useScene } from './context';
 import { hullMembers, hullOpacity } from './hullPoints';
 import { tierWeights } from './lod';
+import { Throttle } from './redraw';
 
 const MAX_HULLS = 16;
 const MAX_POINTS = 160;
@@ -21,7 +22,12 @@ export function Hulls() {
   const model = useCs((s) => s.model);
   const isolated = useCs((s) => s.filter.community);
   const group = useMemo(() => new THREE.Group(), []);
-  const lastBuild = useRef(-10);
+  const { invalidate } = useThree();
+  // A rebuild too soon after the last one has to ask for its own frame: nothing else may.
+  const throttle = useMemo(() => new Throttle(1000, () => invalidate()), [invalidate]);
+  useEffect(() => () => throttle.stop(), [throttle]);
+  /** The frame version the hulls were built from. */
+  const built = useRef(-1);
   const materials = useRef(new Map<number, THREE.MeshBasicMaterial>());
 
   useEffect(() => () => {
@@ -36,8 +42,8 @@ export function Hulls() {
     const opacity = hullOpacity(w) * (frame.hasFocus ? 0.4 : 1);
     group.visible = opacity > 0.02;
     materials.current.forEach((mat) => (mat.opacity = 0.075 * opacity));
-    if (!group.visible || state.clock.elapsedTime - lastBuild.current < 1.0) return;
-    lastBuild.current = state.clock.elapsedTime;
+    if (!group.visible || frame.version === built.current || !throttle.ready(state.clock.elapsedTime * 1000)) return;
+    built.current = frame.version;
     const community = session.pipeline.buffers.community;
     const members = new Map<number, number[]>();
     for (let i = 0; i < m.n; i++) {

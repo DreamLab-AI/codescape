@@ -1,5 +1,6 @@
 /** What the inspector lists about a node, from the node route or the loaded graph. */
 import type { GraphModel } from './graph';
+import { fileLinks } from './map/fileLinks';
 import type { Neighbour } from './net/api';
 import { relationName } from './protocol';
 
@@ -26,6 +27,26 @@ export function linkGroups(model: GraphModel, id: number, neighbours: readonly N
     if (ids.size) out.push({ title: g.title, ids: [...ids].sort((a, b) => weight(b) - weight(a) || a - b) });
   }
   return out;
+}
+
+/** Path words that a parser took for packages. */
+const NOT_PACKAGES = new Set(['super', 'self', 'crate']);
+
+/** For a file: the files it needs, those that need it, and what it takes from outside. */
+export function fileGroups(model: GraphModel, i: number): LinkGroup[] {
+  const { uses, usedBy } = fileLinks(model, i);
+  const outside = new Set<number>();
+  for (let a = model.adjStart[i]; a < model.adjStart[i + 1]; a++) {
+    const j = model.adjList[a];
+    if (model.tier[j] === 2 && model.snapshot.nodes[j].kind === 'external' && !NOT_PACKAGES.has(model.snapshot.nodes[j].label)) outside.add(j);
+  }
+  const ids = (l: Iterable<number>) => [...l].map((j) => model.ids[j]);
+  const byName = [...outside].sort((a, b) => (model.snapshot.nodes[a].label < model.snapshot.nodes[b].label ? -1 : 1));
+  return [
+    { title: 'Depends on', ids: ids(uses) },
+    { title: 'Used by', ids: ids(usedBy) },
+    { title: 'From outside', ids: ids(byName) },
+  ].filter((g) => g.ids.length);
 }
 
 /** The same links read off the loaded graph: the demo has no server, and an answer may be late or fail. */

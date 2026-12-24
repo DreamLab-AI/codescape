@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use codescape_model::{stable_match, GraphSnapshot, NodeKind, Tier};
+use codescape_model::{stable_match, CodeNode, GraphSnapshot, NodeKind, Tier};
 use rayon::prelude::*;
 
 /// Above this many nodes betweenness is estimated from a sample of sources.
@@ -130,14 +130,19 @@ fn mix(mut x: u64) -> u64 {
 /// Brandes betweenness of every non-directory node, normalised so the
 /// maximum is 1. Returns one value per entry of `snapshot.nodes`
 /// (directories get 0). `sample` is the number of sources used when the
-/// graph has more than [`SAMPLE_THRESHOLD`] nodes.
-pub(crate) fn betweenness(snapshot: &GraphSnapshot, sample: Option<usize>) -> Vec<f32> {
+/// graph has more than [`SAMPLE_THRESHOLD`] nodes. Nodes `own` refuses take no
+/// part: they get 0 and no path runs through them.
+pub(crate) fn betweenness(
+    snapshot: &GraphSnapshot,
+    sample: Option<usize>,
+    own: impl Fn(&CodeNode) -> bool,
+) -> Vec<f32> {
     let total = snapshot.nodes.len();
     // Dense ordinals over the non-directory nodes.
     let mut ord = vec![u32::MAX; total];
     let mut back = Vec::new();
     for (k, n) in snapshot.nodes.iter().enumerate() {
-        if n.kind != NodeKind::Directory {
+        if n.kind != NodeKind::Directory && own(n) {
             ord[k] = back.len() as u32;
             back.push(k);
         }
@@ -296,7 +301,7 @@ mod tests {
             edges: vec![edge(1, 2), edge(2, 3), edge(3, 4), edge(4, 5)],
             ..Default::default()
         };
-        let b = betweenness(&snap, None);
+        let b = betweenness(&snap, None, |_| true);
         assert_eq!(b[2], 1.0);
         assert_eq!(b[0], 0.0);
         assert!(
@@ -318,7 +323,7 @@ mod tests {
             edges: vec![edge(1, 2), edge(1, 3), edge(1, 4), edge(2, 3), edge(3, 4)],
             ..Default::default()
         };
-        let b = betweenness(&snap, None);
+        let b = betweenness(&snap, None, |_| true);
         assert_eq!(b[0], 0.0, "directory gets no betweenness");
         assert_eq!(b[2], 1.0);
         for (n, v) in snap.nodes.iter_mut().zip(&b) {
@@ -357,8 +362,8 @@ mod tests {
             edges: (1..n).map(|i| edge(i, i + 1)).collect(),
             ..Default::default()
         };
-        let a = betweenness(&snap, Some(8));
-        let b = betweenness(&snap, Some(8));
+        let a = betweenness(&snap, Some(8), |_| true);
+        let b = betweenness(&snap, Some(8), |_| true);
         assert_eq!(a, b);
         assert!(a.contains(&1.0));
     }

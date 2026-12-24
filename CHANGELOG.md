@@ -5,6 +5,11 @@ All notable changes to this repository are recorded here. The format follows [Ke
 ## [Unreleased]
 
 ### Added
+- The map (ADR-0003), now the opening view: every repository as a disc with its name, lines and files, its folders inside it, every file a dot sized by length and coloured by language, arrows for dependencies between repositories, and agents where they are. Going in opens files into their symbols. A click chooses a folder or file, a double click goes there, a drag pans, the wheel zooms to the pointer. The force layout is the Graph view (`?view=graph`).
+- A folder panel: path, size, languages, largest parts, what it depends on and what uses it (with the package names), and who is in it. A file's panel lists the files it depends on and those that use it.
+- `GET /api/graph/estate`: repositories, the dependencies between them read from `Cargo.toml` and `package.json`, and which files are vendored, minified or generated.
+- GDScript (functions, inner classes, signals, constants, enums, calls, `extends`, `class_name`, `res://` links) through `tree-sitter-gdscript` 6.1.0. Godot scenes and resources, shaders, CSS, Nix, TOML, Dockerfiles, justfiles, `go.mod` and other listed kinds appear as files.
+- Vendored, minified and generated files are recognised, shown in grey, left out of communities and importance, and can be hidden.
 - Live agents (ADR-0002, `docs/AGENT-HOOK.md`): `codescape-hook`, a Claude Code hook that reports each session and subagent. It sends a label, the kind of action and paths of existing files inside mapped repositories only, never ignored or secret-looking names; it exits 0 within 0.9 s whatever happens.
 - An Agents panel (subagents under their session, action, file, age, follow), per-node stacked name tags that stay clear of the panels, wide fading trails, and agents' files kept open at overview. A `roster` message on connect shows a late browser who is here. `agent_feed` and `last_activity_ms` in `GET /api/health`, and "No agent feed" in the page, so silence is not read as idle agents.
 - Ingest events `pre_tool_use`, `session_start` and `leave`, and the field `parent`.
@@ -19,10 +24,14 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - `client/package.json` and `package-lock.json`: the client stands alone, with direct dependencies pinned to the exact versions VisionClaw's client resolved at import.
 - CI: fmt, clippy, tests and rustdoc with and without the `cuda` feature (the CUDA job compiles and links in a CUDA devel container, no device), the publish dry-run of the permissive crates, and the client typecheck, tests and build.
 - `docs/evidence/import-gate.txt`: raw output of the import gate.
-- `coverage` in `GET /api/health` (`indexed`, `unsupported`, `by_extension`): files the graph leaves out because the engine has no extractor for them, counted when the repository is opened. Ignored files, prose, licences, images and recordings are not counted. The legend shows them, code first. There is still no GDScript extractor.
+- `coverage` in `GET /api/health` (`indexed`, `unsupported`, `by_extension`): files the graph leaves out because the engine has no extractor for them, counted when the repository is opened. Ignored files, prose, licences, images and recordings are not counted. The legend shows them, code first.
 - The inspector lists callers, callees, imports and the containing node from `GET /api/graph/node/{id}`; every row selects and flies to its node, and `copy` takes `path:line`. The route adds `neighbours_total` and, past 200 links, cuts containment first.
 
 ### Changed
+- Nothing is drawn while nothing moves, and only nodes in sight are uploaded. Before, every node was uploaded and the full window redrawn for every screen refresh.
+- The repository list shows size, languages and agents, largest first; its names lead to the repository. The status panel leads with repositories, files and lines, and folds the rest.
+- Halos and heat are steady instead of pulsing.
+- A file git ignores, now including by `info/exclude` and the user's global excludes, or a secret-looking one, is never mapped. An existing data directory is read once more on upgrade; ids, epoch and positions are kept.
 - Agent halos are a fixed size on screen. Activity events name to browsers only files that are in the graph. Agent ids are per boot, reused, and not persisted in `actors.bin`; at most 512 agents are present at once.
 - Fixed: labels could read past the end of a graph that a delta had just shrunk.
 - The client drops code nothing calls: `Api.search`, the `0x23` decoder and its hook (the server sends `0x23` only to XR), and the lower-case label list only the demo searched. The routes and the wire are unchanged.
@@ -36,6 +45,15 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - Communities are named after the directory most of their files share, or their two most central files; the number stays as the handle for commands. Hulls wrap open files at their own positions without the farthest tenth, and are not drawn at L0.
 
 ### Fixed
+- A small or settled repository opens fitted to the window, and the graph view is measured where its layout stops. A scene at rest is redrawn for a lost and restored WebGL context, a change of device pixel ratio, new community colours and the ageing of agents and their trails.
+- Pressing Map (or Graph) again, or Escape with nothing chosen, returns to the whole map. A scene with no source files says so.
+- A failed analytics pass is tried again.
+- A pipe named like a source file, a pathological `.gitattributes` pattern or a badly broken GDScript file no longer hangs ingest.
+- Questions, search and the inspector wait no longer for the analytics that follow every edit (24 s on nine repositories).
+- Links between repositories, and between crates, that no manifest declares are dropped, as are links between languages that cannot name each other. They came from matching bare names across the whole estate.
+- Packages from outside (`axios`, `https:`) are no longer listed as repositories.
+- The links between communities in the graph view are drawn: they faced away from the camera, so none ever showed. They are thin and no longer add up to white.
+- The microphone and timeline buttons draw their own icons; not every machine has a font with those signs. Panels have dark scrollbars.
 - A scene link (`?repo=`) passes its repository to every REST call as well as the sockets, and a page whose snapshot and streams name different repositories says so and applies nothing.
 - The desktop client follows graph revisions: a lost delta reloads the snapshot once, duplicates are ignored, deltas that arrive during a load wait for it, and the snapshot is reloaded after every reconnect, because a restarted server can offer a different graph under the same epoch and revision. An analytics pass that changes nothing is now broadcast as an empty delta, as it takes a revision; `/ws/events` repeats `hello` after dropping events.
 - The lag shown is the server's last report, for at most 3 s, or the frames waiting in the decoder. It used to keep its highest value. The server repeats a report each second while it lasts and sends one zero when it ends.

@@ -16,6 +16,10 @@ export interface LabelCandidate {
   /** importance / distance² (higher wins). */
   score: number;
   pinned?: boolean;
+  /** Only the first of a group to find room is placed. */
+  group?: string;
+  /** Placed only with the label of this group, whose box has the room for it. */
+  after?: string;
 }
 
 export interface SelectOptions {
@@ -44,14 +48,21 @@ export function selectLabels(candidates: readonly LabelCandidate[], opt: SelectO
     .slice()
     .sort((a, b) => (a.pinned === b.pinned ? b.score - a.score : a.pinned ? -1 : 1));
   const out: number[] = [];
+  const placed = new Map<string, LabelCandidate>();
   for (const c of order) {
     if (out.length >= opt.max && !c.pinned) break;
+    if (c.group !== undefined && placed.has(c.group)) continue;
+    if (c.after !== undefined) {
+      // A second line goes with the first, wherever that one went.
+      const lead = placed.get(c.after);
+      if (!lead || Math.abs(lead.y - c.y) > c.h) continue;
+    }
     const x0 = Math.floor((c.x - c.w / 2) / opt.cell);
     const x1 = Math.floor((c.x + c.w / 2) / opt.cell);
     const y0 = Math.floor((c.y - c.h) / opt.cell);
     const y1 = Math.floor(c.y / opt.cell);
     let free = true;
-    if (!c.pinned) {
+    if (!c.pinned && c.after === undefined) {
       for (let gy = Math.max(0, y0); gy <= Math.min(rows - 1, y1) && free; gy++) {
         for (let gx = Math.max(0, x0); gx <= Math.min(cols - 1, x1); gx++) {
           if (grid[gy * cols + gx]) {
@@ -65,6 +76,7 @@ export function selectLabels(candidates: readonly LabelCandidate[], opt: SelectO
     for (let gy = Math.max(0, y0); gy <= Math.min(rows - 1, y1); gy++) {
       for (let gx = Math.max(0, x0); gx <= Math.min(cols - 1, x1); gx++) grid[gy * cols + gx] = 1;
     }
+    if (c.group !== undefined) placed.set(c.group, c);
     out.push(c.index);
   }
   return out;

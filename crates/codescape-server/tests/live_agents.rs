@@ -40,6 +40,7 @@ fn start(with_token: bool) -> Server {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/a.rs"), "pub fn a() {}\n").unwrap();
     std::fs::write(repo.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+    std::fs::write(repo.join("src/c.rs"), "// @generated\npub fn c() {}\n").unwrap();
     // A file, but none that the graph holds.
     std::fs::write(repo.join("src/acme.key"), "x").unwrap();
     std::fs::write(dir.path().join("token"), TOKEN).unwrap();
@@ -93,6 +94,13 @@ impl Server {
             "GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into(),
         )
         .1
+    }
+
+    fn get(&self, path: &str) -> Value {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        let (status, v) = http(self.port, request);
+        assert_eq!(status, 200, "{v}");
+        v
     }
 
     fn post(&self, body: Value) -> Value {
@@ -319,5 +327,27 @@ async fn without_a_token_there_is_no_feed_and_it_says_so() {
     assert_eq!(
         (r["feed"].clone(), r["agents"].clone()),
         (json!(false), json!([]))
+    );
+}
+
+#[test]
+fn the_estate_says_what_is_generated_and_shows_no_text() {
+    let s = start(false);
+    let estate = s.get("/api/graph/estate");
+    let snapshot = s.get("/api/graph/snapshot?tier=l1");
+    let made = snapshot["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["path"] == "src/c.rs" && n["kind"] == "file")
+        .unwrap();
+    assert_eq!(
+        estate,
+        json!({
+            "revision": snapshot["revision"],
+            "repositories": [],
+            "links": [],
+            "origins": { made["id"].to_string(): "generated" },
+        })
     );
 }

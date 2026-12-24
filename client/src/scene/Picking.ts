@@ -15,8 +15,13 @@ export class NodePicker {
   private readonly scene = new THREE.Scene();
   private readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: true });
   private readonly pixel = new Uint8Array(4);
-  private readonly material: THREE.ShaderMaterial;
+  readonly material: THREE.ShaderMaterial;
   private mesh: THREE.InstancedMesh | null = null;
+
+  /** Instances to pick among: as many as are drawn. */
+  set count(n: number) {
+    if (this.mesh) this.mesh.count = n;
+  }
 
   constructor(uniforms: Record<string, THREE.IUniform>) {
     this.material = new THREE.ShaderMaterial({
@@ -34,7 +39,7 @@ export class NodePicker {
   attach(geometry: THREE.BufferGeometry, count: number): void {
     if (this.mesh) this.scene.remove(this.mesh);
     this.mesh = new THREE.InstancedMesh(geometry, this.material, Math.max(1, count));
-    this.mesh.count = count;
+    this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.scene.add(this.mesh);
   }

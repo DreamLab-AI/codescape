@@ -5,13 +5,15 @@
  *  - tier 2: calls inside the focus k-hop neighbourhood (≤ 20k segments) plus query highlights.
  * Tiers 1+2 share ONE LineSegments whose draw range follows the live segment count.
  */
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import type { GraphModel } from '../graph';
 import { useCs } from '../store';
 import { useScene } from './context';
 import { tierWeights } from './lod';
+import { Throttle } from './redraw';
+import { RIBBON_FRAGMENT, RIBBON_VERTEX, ribbonGeometry, setRibbonStep } from './ribbon';
 
 export const MAX_CALL_SEGMENTS = 20_000;
 export const MAX_IMPORT_SEGMENTS = 30_000;
@@ -43,38 +45,6 @@ export function communityPairs(m: GraphModel, community: ArrayLike<number>, max 
   return [...counts.values()].sort((x, y) => y.count - x.count).slice(0, max);
 }
 
-const RIBBON_VERTEX = /* glsl */ `
-attribute vec3 aNext;
-attribute float aSide;
-attribute float aWidth;
-attribute vec4 aColor;
-uniform vec2 uViewport;
-uniform float uOpacity;
-varying vec4 vColor;
-varying float vSide;
-void main() {
-  vec4 a = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  vec4 b = projectionMatrix * modelViewMatrix * vec4(aNext, 1.0);
-  vec2 sa = a.xy / a.w * uViewport * 0.5;
-  vec2 sb = b.xy / b.w * uViewport * 0.5;
-  vec2 dir = normalize(sb - sa + vec2(1e-5, 0.0));
-  vec2 nrm = vec2(-dir.y, dir.x);
-  a.xy += nrm * aSide * aWidth * 0.5 / (uViewport * 0.5) * a.w;
-  gl_Position = a;
-  vColor = vec4(aColor.rgb, aColor.a * uOpacity);
-  vSide = aSide;
-}
-`;
-
-const RIBBON_FRAGMENT = /* glsl */ `
-varying vec4 vColor;
-varying float vSide;
-void main() {
-  float edge = 1.0 - smoothstep(0.55, 1.0, abs(vSide));
-  gl_FragColor = vec4(vColor.rgb, vColor.a * edge);
-}
-`;
-
 const LINE_VERTEX = /* glsl */ `
 attribute vec4 aColor;
 varying vec4 vColor;
@@ -94,42 +64,27 @@ function CommunityRibbons() {
   const pairsRef = useRef<CommunityPair[]>([]);
   const lastBuild = useRef(-1);
   const lastFill = useRef(-1);
+  const { invalidate } = useThree();
+  // Centroids are dear enough to space out, but the last change has to be drawn.
+  const throttle = useMemo(() => new Throttle(60, () => invalidate()), [invalidate]);
+  useEffect(() => () => throttle.stop(), [throttle]);
+  /** The frame version the ribbons were filled from, -1 when they need filling. */
+  const filled = useRef(-1);
   const material = useMemo(
     () =>
       new THREE.ShaderMaterial({
         vertexShader: RIBBON_VERTEX,
         fragmentShader: RIBBON_FRAGMENT,
+        side: THREE.DoubleSide, // a ribbon faces either way, by its direction on screen
         uniforms: { uViewport: { value: new THREE.Vector2(1920, 1080) }, uOpacity: { value: 1 } },
         transparent: true,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        // Not additive: where hundreds cross they would add up to white and hide the nodes.
+        blending: THREE.NormalBlending,
       }),
     [],
   );
-  // Two triangles per curve step: vertices (a,-1)(a,+1)(b,-1)(b,+1), indexed.
-  const geometry = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    const verts = MAX_PAIRS * CURVE_STEPS * 4;
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('aNext', new THREE.BufferAttribute(new Float32Array(verts * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('aSide', new THREE.BufferAttribute(new Float32Array(verts), 1));
-    g.setAttribute('aWidth', new THREE.BufferAttribute(new Float32Array(verts), 1).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(verts * 4), 4).setUsage(THREE.DynamicDrawUsage));
-    const side = g.getAttribute('aSide').array as Float32Array;
-    const idx = new Uint32Array(MAX_PAIRS * CURVE_STEPS * 6);
-    for (let q = 0; q < MAX_PAIRS * CURVE_STEPS; q++) {
-      const v = q * 4;
-      side[v] = -1;
-      side[v + 1] = 1;
-      side[v + 2] = -1;
-      side[v + 3] = 1;
-      idx.set([v, v + 1, v + 2, v + 1, v + 3, v + 2], q * 6);
-    }
-    g.setIndex(new THREE.BufferAttribute(idx, 1));
-    g.setDrawRange(0, 0);
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e9);
-    return g;
-  }, []);
+  const geometry = useMemo(() => ribbonGeometry(MAX_PAIRS * CURVE_STEPS), []);
   useEffect(() => () => {
     geometry.dispose();
     material.dispose();
@@ -144,6 +99,7 @@ function CommunityRibbons() {
     material.uniforms.uOpacity.value = opacity;
     if (opacity < 0.01) {
       geometry.setDrawRange(0, 0);
+      filled.current = -1;
       return;
     }
     const buffers = session.pipeline.buffers;
@@ -153,8 +109,10 @@ function CommunityRibbons() {
       lastBuild.current = frame.modelVersion;
       lastFill.current = now;
       pairsRef.current = communityPairs(m, buffers.community.subarray(0, m.n));
+      filled.current = -1;
     }
-    if (frame.version % 4 !== 0 && geometry.drawRange.count > 0) return;
+    if (frame.version === filled.current || !throttle.ready(now * 1000)) return;
+    filled.current = frame.version;
     // Community centroids from displayed positions (filters respected).
     const cent = new Map<number, [number, number, number, number]>();
     for (let i = 0; i < m.n; i++) {
@@ -167,10 +125,6 @@ function CommunityRibbons() {
       e[2] += frame.display[i * 3 + 2];
       e[3]++;
     }
-    const pos = geometry.getAttribute('position').array as Float32Array;
-    const nxt = geometry.getAttribute('aNext').array as Float32Array;
-    const wid = geometry.getAttribute('aWidth').array as Float32Array;
-    const col = geometry.getAttribute('aColor').array as Float32Array;
     const pairs = pairsRef.current;
     const maxCount = pairs.length ? pairs[0].count : 1;
     const cx = frame.centre.x;
@@ -191,34 +145,17 @@ function CommunityRibbons() {
       B.set(eb[0] / eb[3], eb[1] / eb[3], eb[2] / eb[3]);
       // Control point pulled toward the centre: curves bundle visually through the core, no FDEB.
       C.set((A.x + B.x) * 0.5 * 0.45 + cx * 0.55, (A.y + B.y) * 0.5 * 0.45 + cy * 0.55, (A.z + B.z) * 0.5 * 0.45 + cz * 0.55);
-      const width = 1.2 + 9 * Math.sqrt(pr.count / maxCount);
+      const width = 1 + 3 * Math.sqrt(pr.count / maxCount);
       const ca = frame.colour(pr.a);
       const cb = frame.colour(pr.b);
-      const alpha = 0.18 + 0.5 * Math.sqrt(pr.count / maxCount);
+      const alpha = 0.12 + 0.35 * Math.sqrt(pr.count / maxCount);
       for (let s = 0; s < CURVE_STEPS; s++) {
         const t0 = s / CURVE_STEPS;
         const t1 = (s + 1) / CURVE_STEPS;
         curve.getPoint(t0, p);
         curve.getPoint(t1, q);
-        const v = quads * 4;
-        for (let k = 0; k < 4; k++) {
-          const from = k < 2 ? p : q;
-          // The far end's "next" point mirrors so the perpendicular stays consistent.
-          const to = k < 2 ? q : p;
-          const sign = k < 2 ? 1 : -1;
-          pos[(v + k) * 3] = from.x;
-          pos[(v + k) * 3 + 1] = from.y;
-          pos[(v + k) * 3 + 2] = from.z;
-          nxt[(v + k) * 3] = from.x + (to.x - from.x) * sign;
-          nxt[(v + k) * 3 + 1] = from.y + (to.y - from.y) * sign;
-          nxt[(v + k) * 3 + 2] = from.z + (to.z - from.z) * sign;
-          wid[v + k] = width;
-          const tt = k < 2 ? t0 : t1;
-          col[(v + k) * 4] = ca[0] + (cb[0] - ca[0]) * tt;
-          col[(v + k) * 4 + 1] = ca[1] + (cb[1] - ca[1]) * tt;
-          col[(v + k) * 4 + 2] = ca[2] + (cb[2] - ca[2]) * tt;
-          col[(v + k) * 4 + 3] = alpha * (0.55 + 0.45 * Math.sin(Math.PI * tt));
-        }
+        const shade = (t: number) => [...[0, 1, 2].map((k) => ca[k] + (cb[k] - ca[k]) * t), alpha * (0.55 + 0.45 * Math.sin(Math.PI * t))];
+        setRibbonStep(geometry, quads, p, q, width, width, shade(t0), shade(t1));
         quads++;
       }
     }

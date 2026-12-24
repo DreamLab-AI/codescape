@@ -54,6 +54,8 @@ visionclaw-wire = "0.1.0"
 graphicle = { git = "https://github.com/Graphicle-AI/graphicle", rev = "003f93605d895ed69f0cf06690dd296474385b99", default-features = false }
 # graphicle's manifest warns 0.26 changes error-recovery output; hold the line.
 tree-sitter = "=0.25.10"
+# GDScript, which graphicle has no extractor for (ADR-0003).
+tree-sitter-gdscript = "=6.1.0"
 
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
