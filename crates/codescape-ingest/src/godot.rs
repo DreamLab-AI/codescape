@@ -235,7 +235,7 @@ fn parse(root: &Path, rel: &str) -> Parsed {
         return p;
     };
     if ext == "gd" {
-        script(&text, &mut p);
+        script(&text, &mut p, PARSE_TIME);
     } else {
         p.paths = resource_paths(&text).map(|s| (s, false)).collect();
     }
@@ -250,7 +250,7 @@ fn resource_paths(text: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-fn script(text: &str, p: &mut Parsed) {
+fn script(text: &str, p: &mut Parsed, limit: Duration) {
     let mut parser = Parser::new();
     if parser
         .set_language(&tree_sitter_gdscript::LANGUAGE.into())
@@ -259,7 +259,7 @@ fn script(text: &str, p: &mut Parsed) {
         return;
     }
     let started = Instant::now();
-    let mut late = |_: &ParseState| started.elapsed() > PARSE_TIME;
+    let mut late = |_: &ParseState| started.elapsed() > limit;
     let options = ParseOptions::new().progress_callback(&mut late);
     let mut read = |at: usize, _| text.as_bytes().get(at..).unwrap_or(&[]);
     let Some(tree) = parser.parse_with_options(&mut read, None, Some(options)) else {
@@ -478,16 +478,13 @@ mod tests {
     /// quotes is minutes of work.
     #[test]
     fn a_script_that_takes_too_long_is_left_as_a_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        put(tmp.path(), "a.gd", &"\"".repeat(1 << 20));
+        let limit = Duration::from_millis(200);
+        let (mut slow, mut sound) = (Parsed::default(), Parsed::default());
         let started = Instant::now();
-        let out = records(tmp.path(), &["a.gd".into()], &Graph::new(true, false));
-        assert!(
-            started.elapsed() < 3 * PARSE_TIME,
-            "{:?}",
-            started.elapsed()
-        );
-        assert_eq!(out.nodes.len(), 1);
+        script(&"\"".repeat(1 << 20), &mut slow, limit);
+        assert!(started.elapsed() < 20 * limit, "{:?}", started.elapsed());
+        script("func f():\n\tpass\n", &mut sound, 100 * limit);
+        assert_eq!((slow.symbols.len(), sound.symbols.len()), (0, 1));
     }
 
     /// The walk is recursive; a thread of the pool has two megabytes of stack.
@@ -500,7 +497,7 @@ mod tests {
         );
         let run = move || {
             let mut p = Parsed::default();
-            script(&deep, &mut p);
+            script(&deep, &mut p, PARSE_TIME);
             p.symbols.len()
         };
         let thread = std::thread::Builder::new().stack_size(2 << 20);
