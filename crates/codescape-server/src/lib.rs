@@ -58,6 +58,7 @@ pub mod persist;
 pub mod proxy;
 pub mod voice;
 pub mod wire;
+pub mod work;
 pub mod xr;
 pub mod xr_presence;
 

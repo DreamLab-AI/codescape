@@ -69,7 +69,7 @@ describe('server commands', () => {
     const views = all.filter((c) => viewCommandOf(c.result.command)).map((c) => c.text);
     expect(views.sort()).toEqual(Object.keys(EFFECT).sort());
     const graph = [...new Set(all.filter((c) => !viewCommandOf(c.result.command)).map((c) => c.variant))].sort();
-    expect(graph).toEqual(['affected', 'ask', 'callees', 'callers', 'explain', 'focus', 'help', 'path', 'what_is_doing']);
+    expect(graph).toEqual(['affected', 'ask', 'callees', 'callers', 'explain', 'focus', 'help', 'path', 'what_did', 'what_is_doing']);
   });
 
   for (const [text, effect] of Object.entries(EFFECT)) {

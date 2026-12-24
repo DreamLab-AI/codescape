@@ -351,6 +351,18 @@
     }
   },
   {
+    "variant": "what_did",
+    "text": "what did claude do",
+    "result": {
+      "command": "{\"what_did\":{\"actor\":\"claude\"}}",
+      "node_ids": [],
+      "edge_pairs": [],
+      "path": [],
+      "candidates": [],
+      "answer": "No agent called claude has worked here since the server started."
+    }
+  },
+  {
     "variant": "follow",
     "text": "follow claude",
     "result": {
@@ -395,7 +407,7 @@
       "edge_pairs": [],
       "path": [],
       "candidates": [],
-      "answer": "Try: focus a name, explain this, who calls this, what does this affect, path from a to b, show only rust, hide tests, zoom out, rewind five minutes, what is everyone doing, follow an agent."
+      "answer": "Try: focus a name, explain this, who calls this, what does this affect, path from a to b, show only rust, hide tests, zoom out, rewind five minutes, what is everyone doing, what did claude do, follow an agent."
     }
   }
 ]

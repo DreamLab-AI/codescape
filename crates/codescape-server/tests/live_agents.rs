@@ -877,9 +877,18 @@ async fn everything_served(s: &Server) -> String {
     out.push(s.get("/api/graph/estate").to_string());
     out.push(s.get("/api/graph/search?q=zzq&limit=200").to_string());
     out.push(s.get("/api/graph/ontology-refs").to_string());
+    let agents = s.get("/api/agents");
+    for a in agents["agents"].as_array().unwrap() {
+        out.push(s.get(&format!("/api/agents/{}", a["id"])).to_string());
+    }
+    out.push(agents.to_string());
     let mut c = s.client("?name=ann").await;
     out.push(c.roster().await.to_string());
-    for text in ["what is claude doing", "rewind five minutes"] {
+    for text in [
+        "what is claude doing",
+        "what did claude do",
+        "rewind five minutes",
+    ] {
         c.send(json!({"type": "command", "text": text})).await;
         out.push(c.next("query", |_| true).await.to_string());
     }
@@ -955,6 +964,62 @@ async fn configuration_names_leave_by_no_route_even_from_an_older_data_directory
     named(false);
     let served = everything_served(&s).await;
     assert!(!served.contains("zzq"), "{served}");
+}
+
+/// The list, the path and the answer come from one record, for an agent that is here and
+/// for one that has gone, to a browser that was not there to see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_did_is_there_after_it_has_gone() {
+    let s = start(true);
+    let prompt = json!({"actor": "claude-aaaa", "kind": "agent", "event": "user_prompt",
+                        "text": "a secret plan"});
+    s.post(prompt);
+    for (tool, path) in [
+        ("Read", "src/a.rs"),
+        ("Read", "src/b.rs"),
+        ("Edit", "src/b.rs"),
+        ("Read", "src/acme.key"),
+        ("Read", "src/a.rs"),
+    ] {
+        s.post(event("claude-aaaa", "post_tool_use", tool, Some(path)));
+    }
+    let list = s.get("/api/agents")["agents"].clone();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["here"], true);
+    let one = format!("/api/agents/{}", list[0]["id"]);
+    s.post(event("claude-aaaa", "leave", "", None));
+    let w = s.get(&one);
+    let nodes = s.get("/api/graph/snapshot?tier=l1")["nodes"].clone();
+    let node = |path: &str| {
+        let all = nodes.as_array().unwrap().iter();
+        all.clone().find(|n| n["path"] == path).unwrap()["id"].clone()
+    };
+    assert_eq!(
+        w["files"],
+        json!([{"path": "src/a.rs", "node": node("src/a.rs")},
+               {"path": "src/b.rs", "node": node("src/b.rs")}])
+    );
+    let steps = w["steps"].as_array().unwrap().iter();
+    let steps: Vec<Value> = steps.map(|x| json!([x["file"], x["changed"]])).collect();
+    assert_eq!(
+        json!(steps),
+        json!([[0, false], [1, false], [1, true], [0, false]])
+    );
+    let said = (&w["changed"], &w["read"], &w["unmapped"], &w["here"]);
+    assert_eq!(said, (&json!(1), &json!(1), &json!(1), &json!(false)));
+    assert!(!w.to_string().contains("secret") && !w.to_string().contains("acme"));
+
+    let mut late = s.client("?name=ann").await;
+    assert!(labels(&late.roster().await).is_empty());
+    late.send(json!({"type": "command", "text": "what did claude do"}))
+        .await;
+    let said = late.next("query", |_| true).await;
+    assert_eq!(said["actors"], json!([list[0]["id"]]));
+    let said = said["answer"].as_str().unwrap();
+    assert!(said.contains("changed 1 file and read 1 other"), "{said}");
+    assert!(said.contains("and has gone"), "{said}");
+    let request = "GET /api/agents/4000000 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(http(s.port, request.into()).0, 404);
 }
 
 #[tokio::test(flavor = "multi_thread")]
