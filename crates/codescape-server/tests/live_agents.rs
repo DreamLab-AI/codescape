@@ -16,13 +16,23 @@ struct Server {
     child: Child,
     port: u16,
     ingest: u16,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+impl Server {
+    /// Stop this server and start another over the same repository and data.
+    fn restart(mut self, extra: &[&str]) -> Server {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let dir = std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap());
+        start_in(dir, true, extra)
     }
 }
 
@@ -36,6 +46,11 @@ fn free_port() -> u16 {
 
 fn start(with_token: bool) -> Server {
     let dir = tempfile::tempdir().unwrap();
+    start_in(dir, with_token, &[])
+}
+
+/// Serve `dir/repo` (made here) with `dir/data`, which a second start reuses.
+fn start_in(dir: tempfile::TempDir, with_token: bool, extra: &[&str]) -> Server {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/a.rs"), "pub fn a() {}\n").unwrap();
@@ -55,7 +70,8 @@ fn start(with_token: bool) -> Server {
         .arg("--data-dir")
         .arg(dir.path().join("data"))
         .arg("--repo")
-        .arg(format!("t={}", repo.display()));
+        .arg(format!("t={}", repo.display()))
+        .args(extra);
     if with_token {
         cmd.arg("--ingest-token-file").arg(dir.path().join("token"));
     }
@@ -64,7 +80,7 @@ fn start(with_token: bool) -> Server {
         child,
         port,
         ingest,
-        _dir: dir,
+        dir,
     };
     let end = Instant::now() + Duration::from_secs(60);
     while TcpStream::connect(("127.0.0.1", port)).is_err()
@@ -350,4 +366,72 @@ fn the_estate_says_what_is_generated_and_shows_no_text() {
             "origins": { made["id"].to_string(): "generated" },
         })
     );
+}
+
+/// Every answer a viewer can ask for, as one text.
+async fn everything_served(s: &Server) -> String {
+    let mut out = vec![s.health().to_string()];
+    let snapshot = s.get("/api/graph/snapshot?tier=l2");
+    for n in snapshot["nodes"].as_array().unwrap() {
+        out.push(s.get(&format!("/api/graph/node/{}", n["id"])).to_string());
+    }
+    out.push(snapshot.to_string());
+    out.push(s.get("/api/graph/estate").to_string());
+    out.push(s.get("/api/graph/search?q=zzq&limit=200").to_string());
+    out.push(s.get("/api/graph/ontology-refs").to_string());
+    let mut c = s.client("?name=ann").await;
+    out.push(c.roster().await.to_string());
+    for text in ["what is claude doing", "rewind five minutes"] {
+        c.send(json!({"type": "command", "text": text})).await;
+        out.push(c.next("query", |_| true).await.to_string());
+    }
+    // What the XR client is sent on connecting.
+    let url = format!("ws://127.0.0.1:{}/wss", s.port);
+    let mut xr = Client(tokio_tungstenite::connect_async(url).await.unwrap().0);
+    let load = json!({"type": "subscribe_position_updates"});
+    xr.send(load).await;
+    out.push(xr.next("initialGraphLoad", |_| true).await.to_string());
+    out.join("\n")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn configuration_names_leave_by_no_route_even_from_an_older_data_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("customers-zzq")).unwrap();
+    std::fs::write(repo.join("customers-zzq/netrc-zzq.conf"), "x\n").unwrap();
+    std::fs::write(repo.join("wg-zzq.conf"), "# @ontology urn:ngm:class:zzq\n").unwrap();
+    std::fs::write(repo.join("netrc-zzqhosts"), "x\n").unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(dir.path().join("token"), TOKEN).unwrap();
+    // As the version before left it: the names listed, served and logged.
+    let shown = ["--show-config-files", "true"];
+    let s = start_in(dir, true, &shown);
+    let edit = |path| event("claude-aaaa", "post_tool_use", "Edit", Some(path));
+    assert_eq!(s.post(edit("wg-zzq.conf"))["nodes"], 1);
+    assert!(everything_served(&s).await.contains("wg-zzq.conf"));
+    let log =
+        |s: &Server| std::fs::read_to_string(s.dir.path().join("data/t/timeline.jsonl")).unwrap();
+    assert!(log(&s).contains("wg-zzq.conf"));
+
+    let s = s.restart(&[]);
+    let mut live = s.client("?name=bob").await;
+    live.roster().await;
+    let report = s.post(edit("wg-zzq.conf"));
+    assert_eq!(report["nodes"], 0);
+    let p = live
+        .next("presence", |v| v["actor_label"] == "claude-aaaa")
+        .await;
+    assert_eq!(p["paths"], json!([]));
+    std::fs::write(
+        s.dir.path().join("repo/customers-zzq/new-zzq.service"),
+        "x\n",
+    )
+    .unwrap();
+    s.post(edit("customers-zzq/new-zzq.service"));
+    let served = everything_served(&s).await;
+    assert!(!served.contains("netrc-zzqhosts"), "the unmapped summary");
+    assert!(!served.contains("zzq"), "{served}");
+    assert!(served.contains("Cargo.toml"));
+    assert_eq!(s.health()["coverage"]["configuration"], 2);
 }

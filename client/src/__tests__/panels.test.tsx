@@ -125,10 +125,20 @@ describe('legend', () => {
     expect(host.querySelector('.cs-isolated')?.textContent).toBe('only src #1');
   });
 
+  it('counts the configuration files the server does not list', async () => {
+    const counted = { indexed: 2, unsupported: 0, by_extension: {}, configuration: 3 };
+    l = live('', (url) => (url.startsWith('/api/health') ? { coverage: counted } : undefined));
+    await l.landSnapshot(smallSnapshot());
+    await show(<Legend />);
+    expect(host.textContent).toContain('3 configuration files not listed');
+    expect(host.textContent).not.toContain('not mapped');
+  });
+
   it('says nothing when everything is mapped or the server does not know', async () => {
     l = live('', (url) => (url.startsWith('/api/health') ? {} : undefined));
     await l.landSnapshot(smallSnapshot());
     await show(<Legend />);
     expect(host.textContent).not.toContain('not mapped');
+    expect(host.textContent).not.toContain('not listed');
   });
 });

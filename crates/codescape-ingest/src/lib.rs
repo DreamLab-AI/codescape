@@ -82,6 +82,12 @@ pub struct IngestConfig {
     pub out_dir: PathBuf,
     /// Include prose (Markdown, reStructuredText, PDFs…) as well as code.
     pub include_docs: bool,
+    /// List configuration files (by name, path and line count). Off, they are
+    /// only counted ([`Coverage::configuration`]); build manifests are listed
+    /// either way, and a configuration file whose name looks like it holds keys
+    /// is listed neither way.
+    #[serde(default)]
+    pub show_config_files: bool,
     /// Extra gitignore-style exclude patterns, relative to `root`.
     pub excludes: Vec<String>,
     /// Extraction worker cap (graphicle's default when `None`).
@@ -105,6 +111,7 @@ impl IngestConfig {
             root: root.into(),
             out_dir: out_dir.into(),
             include_docs: false,
+            show_config_files: false,
             excludes: Vec::new(),
             max_workers: None,
             leiden_resolution: 1.0,
@@ -124,7 +131,12 @@ pub struct Coverage {
     /// images, recordings and (unless docs are included) prose are not counted.
     pub unsupported: usize,
     /// `unsupported` by lower-cased extension with its dot, or by name for files without one.
+    /// While configuration files are withheld, only well-known extensions are
+    /// said; the rest are `other` and `no extension`.
     pub by_extension: BTreeMap<String, usize>,
+    /// Configuration files left out because they were not asked for.
+    #[serde(default)]
+    pub configuration: usize,
 }
 
 /// What [`Ingestor::open`] did.
@@ -372,6 +384,7 @@ impl Ingestor {
             &out,
             &graphicle_out,
             cfg.include_docs,
+            cfg.show_config_files,
             &cfg.excludes,
         )?);
         let files = filter.collect()?;
@@ -380,10 +393,20 @@ impl Ingestor {
             .filter_map(|f| engine::rel_of(&root, f))
             .collect();
         let tree = estate::Tree::read(&root, &rels);
-        let mut manifest = engine::Manifest::of(&root, &files, cfg.include_docs, &cfg.excludes)?;
+        let mut manifest = engine::Manifest::of(
+            &root,
+            &files,
+            cfg.include_docs,
+            cfg.show_config_files,
+            &cfg.excludes,
+        )?;
         let (graph, unsupported, from_cache) = match engine::load_cached(&graphicle_out, &manifest)
         {
-            Some((graph, unsupported)) => (graph, unsupported, true),
+            Some((mut graph, unsupported)) => {
+                // A configuration file may have appeared since it was stored.
+                engine::scrub(&mut graph, &filter)?;
+                (graph, unsupported, true)
+            }
             None => {
                 let (graph, unsupported) = engine::extract_full(
                     &root,
@@ -439,7 +462,7 @@ impl Ingestor {
         me.view = view::View::build(&snapshot);
         me.snapshot = snapshot;
 
-        let by_extension = me.filter.unmapped();
+        let (by_extension, configuration) = me.filter.unmapped();
         let report = IngestReport {
             files: rels.len(),
             unsupported,
@@ -447,6 +470,7 @@ impl Ingestor {
                 indexed: rels.len(),
                 unsupported: by_extension.values().sum(),
                 by_extension,
+                configuration,
             },
             nodes: me.snapshot.nodes.len(),
             edges: me.snapshot.edges.len(),
@@ -770,6 +794,7 @@ impl Ingestor {
             &self.root,
             &files,
             self.cfg.include_docs,
+            self.cfg.show_config_files,
             &self.cfg.excludes,
         )?;
         let (graph, unsupported) = engine::extract_full(

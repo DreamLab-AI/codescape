@@ -20,6 +20,8 @@ export interface Coverage {
   unsupported: number;
   /** `unsupported` by extension (`.gd`), or by name for files without one. */
   by_extension: Record<string, number>;
+  /** Configuration files the server was not asked to list; absent from an older server. */
+  configuration?: number;
 }
 
 /** Why a file is not the repository's own work. */

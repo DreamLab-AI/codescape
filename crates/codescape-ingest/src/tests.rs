@@ -885,7 +885,9 @@ fn what_git_excludes_locally_is_not_mapped() {
     write(&root, "b/.git/HEAD", "ref: refs/heads/main\n");
     write(&root, "b/local.toml", "x = 1\n");
 
-    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let mut cfg = config(&root, &out);
+    cfg.show_config_files = true;
+    let (mut ing, _) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
     let paths = |ing: &Ingestor| -> BTreeSet<String> {
         ing.snapshot()
             .nodes
@@ -1821,4 +1823,213 @@ fn analytics_from_before_an_edit_nobody_can_see_are_not_adopted() {
     assert!(ing.adopt(early).is_none(), "an older graph's answer");
     assert_eq!(ing.estate().links.len(), 1, "the edit is kept");
     assert!(ing.links_stale(), "and still due");
+}
+
+// ------------------------------------------------------- configuration files
+
+/// A repository whose configuration files all have `zzq` in their names, and
+/// whose code refers to them in the ways graphicle follows.
+fn configured_repo(root: &Path) {
+    for name in [
+        "netrc-zzq.conf",
+        "wg-zzq.conf",
+        "env.zzq.toml",
+        "services/zzq-acme.service",
+        "services/zzq-acme.timer",
+        "customers-zzq/app.toml",
+        "infra/zzq.tfvars",
+        "infra/zzq.tf",
+        "infra/zzq.hcl",
+        "web/zzq.json",
+        "web/zzq.jsonc",
+        "tsconfig.zzq.json",
+        "Dockerfile.zzq",
+        "zzq.dockerfile",
+        "zzq.gdextension",
+        "zzq.godot",
+        "conf/zzq.yaml",
+        "conf/zzq.conf.j2",
+        "zzq.ini",
+        "zzq-hosts",
+        "netrc.zzqcorp",
+    ] {
+        // Keys a JSON reader turns into symbols.
+        write(
+            root,
+            name,
+            "{\"extends\": \"zzqbase\", \"dependencies\": {\"zzqdep\": \"1\"}}\n",
+        );
+    }
+    write(
+        root,
+        "web/app.ts",
+        "import data from './zzq.json';\nimport './zzq.jsonc';\nimport more from '../tsconfig.zzq';\nexport function boot() { return [data, more]; }\n",
+    );
+    write(root, "web/lib.js", "const c = require('./zzq.json');\n");
+    write(
+        root,
+        "run.sh",
+        "#!/bin/bash\nsource ./netrc-zzq.conf\n./wg-zzq.conf\nbash services/zzq-acme.service\n",
+    );
+    write(
+        root,
+        "tsconfig.json",
+        "{\"extends\": \"./tsconfig.zzq.json\"}\n",
+    );
+    write(
+        root,
+        "package.json",
+        "{\"name\": \"app\", \"dependencies\": {\"shared\": \"1\"}}\n",
+    );
+    write(root, "shared/package.json", "{\"name\": \"shared\"}\n");
+    write(root, "Cargo.toml", "[workspace]\n");
+    write(root, "project.godot", "[application]\n");
+    write(root, "CMakeLists.txt", "project(x)\n");
+    write(root, "Dockerfile", "FROM scratch\n");
+    write(root, "pyproject.toml", "[project]\nname = 'x'\n");
+    write(root, "s/glow.gdshader", "shader_type spatial;\n");
+    write(root, "s/site.css", "a {}\n");
+    write(root, "s/main.tscn", "[gd_scene]\n");
+    write(root, "README.md", "[the settings](netrc-zzq.conf)\n");
+}
+
+/// Everything a client can be told about a graph, as text.
+fn everything_said(ing: &Ingestor, coverage: &Coverage) -> String {
+    let hits: Vec<u32> = ing.search("zzq", 200).into_iter().map(|h| h.0).collect();
+    let about: Vec<String> = ing
+        .snapshot()
+        .nodes
+        .iter()
+        .map(|n| ing.explain(n.id, 0).unwrap().summary)
+        .collect();
+    assert!(hits.len() <= ing.snapshot().nodes.len());
+    format!(
+        "{}{}{}{about:?}",
+        serde_json::to_string(ing.snapshot()).unwrap(),
+        serde_json::to_string(&ing.estate()).unwrap(),
+        serde_json::to_string(coverage).unwrap(),
+    )
+}
+
+/// Where `zzq` shows up, for a readable failure.
+fn leaks(said: &str) -> BTreeSet<String> {
+    let low = said.to_lowercase();
+    low.match_indices("zzq")
+        .map(|(i, _)| low[i.saturating_sub(40)..(i + 20).min(low.len())].to_string())
+        .collect()
+}
+
+#[test]
+fn configuration_files_are_counted_but_not_named() {
+    for include_docs in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+        configured_repo(&root);
+        let mut cfg = config(&root, &out);
+        cfg.include_docs = include_docs;
+        let (mut ing, report) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+        assert_eq!(
+            leaks(&everything_said(&ing, &report.coverage)),
+            BTreeSet::new()
+        );
+        // Live edits say no more.
+        write(&root, "services/zzq-new.service", "x\n");
+        write(
+            &root,
+            "web/app.ts",
+            "import d from './zzq.json';\nexport function boot() {}\n",
+        );
+        let delta = ing
+            .apply_changed(&[
+                root.join("services/zzq-new.service"),
+                root.join("web/zzq.json"),
+                root.join("web/app.ts"),
+            ])
+            .unwrap();
+        ing.recompute_analytics().unwrap();
+        let said = format!(
+            "{}{}",
+            serde_json::to_string(&delta).unwrap(),
+            everything_said(&ing, &report.coverage)
+        );
+        assert_eq!(leaks(&said), BTreeSet::new());
+        for listed in [
+            "package.json",
+            "shared/package.json",
+            "Cargo.toml",
+            "tsconfig.json",
+            "project.godot",
+            "CMakeLists.txt",
+            "Dockerfile",
+            "pyproject.toml",
+            "s/glow.gdshader",
+            "s/site.css",
+            "s/main.tscn",
+            "run.sh",
+        ] {
+            // graphicle collects CMakeLists.txt only as a document.
+            if listed != "CMakeLists.txt" {
+                assert!(ing.file_id(listed).is_some(), "{listed}");
+            }
+        }
+    }
+}
+
+/// Turning the setting on lists them, turning it off stops at once, and no file
+/// ever gets another id for it, so saved positions and timelines stay good.
+#[test]
+fn the_setting_lists_configuration_and_ids_survive_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+    configured_repo(&root);
+    // Not listed either way: it looks like it holds keys.
+    write(&root, "secrets/app.toml", "x = 1\n");
+    write(&root, "listed/app.toml", "x = 1\n");
+    write(&root, "api-token.json", "{}\n");
+    let mut shown = config(&root, &out);
+    shown.show_config_files = true;
+    let hidden = config(&root, &out);
+    let files = |ing: &Ingestor| -> BTreeMap<String, u32> {
+        ing.snapshot()
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::File)
+            .map(|n| (n.path.as_deref().unwrap().to_string(), n.id))
+            .collect()
+    };
+
+    // As an earlier version left the directory: everything listed.
+    let (first, report) = Ingestor::open(shown.clone(), IdInterner::new(1)).unwrap();
+    assert_eq!(report.coverage.configuration, 0);
+    let all = files(&first);
+    for name in [
+        "netrc-zzq.conf",
+        "services/zzq-acme.service",
+        "tsconfig.zzq.json",
+        "web/zzq.json",
+        "Dockerfile.zzq",
+        "listed/app.toml",
+    ] {
+        assert!(all.contains_key(name), "{name}");
+    }
+    for name in ["infra/zzq.tfvars", "secrets/app.toml", "api-token.json"] {
+        assert!(!all.contains_key(name), "{name}");
+    }
+
+    let (second, report) = Ingestor::open(hidden, first.interner().clone()).unwrap();
+    assert!(!report.from_cache, "the cached graph holds the names");
+    assert_eq!(report.coverage.configuration, 22);
+    assert_eq!(
+        leaks(&everything_said(&second, &report.coverage)),
+        BTreeSet::new()
+    );
+    for (path, id) in files(&second) {
+        assert_eq!(all[&path], id, "{path}");
+    }
+    assert!(!std::fs::read_to_string(out.join(".graphicle/graph.json"))
+        .unwrap()
+        .contains("netrc-zzq"));
+
+    let (third, _) = Ingestor::open(shown, second.interner().clone()).unwrap();
+    assert_eq!(files(&third), all);
 }

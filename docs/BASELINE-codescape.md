@@ -75,7 +75,7 @@ Other frames: `0x23` agent action with the existing `AgentActionType` values; `0
 
 ## What is mapped, and the two views
 
-(ADR-0003) A file is mapped when git does not ignore it, its name does not look like a secret, and either graphicle parses it or its kind is listed in `crates/codescape-ingest/src/plain.rs`. GDScript is parsed here (`godot.rs`). What is left out is counted in `/api/health` and shown in the legend.
+(ADR-0003) A file is mapped when git does not ignore it, its name does not look like a secret, and either graphicle parses it or its kind is listed in `crates/codescape-ingest/src/plain.rs`. Configuration files are mapped only with `CODESCAPE_SHOW_CONFIG_FILES` (default off): otherwise no answer names one, nor anything that refers to one, and they are counted in `coverage.configuration`. Build manifests are listed by an exact list of names. GDScript is parsed here (`godot.rs`). What is left out is counted in `/api/health` and shown in the legend.
 
 Vendored, minified and generated files (`origin.rs`) are mapped but belong to community 0 with no importance, so they shape neither groups nor colours. A link between two files is dropped where it cannot be real: no manifest declares the dependency between their repositories or crates, or one language cannot name the other (`packages.rs`). `GET /api/graph/estate` serves repositories, their dependencies and file origins.
 
@@ -105,6 +105,7 @@ Coding agents appear through [`codescape-hook`](AGENT-HOOK.md) and the ingest li
 | I11 | A permissively licensed crate ships with no AGPL or GPL-3.0 crate (normal and build dependencies, transitively) | `isolation.rs` `no_permissive_crate_depends_on_an_agpl_crate` `:324` (both feature sets; at least two permissive members checked) | **enforced** |
 | I12 | A browser cannot pass itself off as an agent: names registered through ingest and the `agent` kind are refused to network clients | `crates/codescape-server/src/agents.rs`; `crates/codescape-server/tests/live_agents.rs` `a_network_client_cannot_pass_itself_off_as_an_agent` | enforced for the 4,096 most recent agents since boot |
 | I13 | The agent hook sends only a label, an action kind and the paths of existing files inside mapped repositories, never ignored or secret-looking ones | `crates/codescape-hook/tests/sender.rs` | enforced |
+| I14 | By default no route or socket names a configuration file that is not on the build-manifest list, including from a data directory that listed it before | `crates/codescape-server/tests/live_agents.rs` `configuration_names_leave_by_no_route_even_from_an_older_data_directory`; `crates/codescape-ingest/src/tests.rs` `configuration_files_are_counted_but_not_named` | enforced for names and paths of files; gap: source text and shared agent text are not filtered |
 
 Not invariants yet (recorded so nobody cites them as enforced):
 

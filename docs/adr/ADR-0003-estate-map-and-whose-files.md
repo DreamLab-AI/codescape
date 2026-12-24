@@ -39,6 +39,16 @@ The canvas was redrawn sixty times a second with nothing moving.
 - **Files graphicle has no parser for** are nodes when their kind is listed
   (`plain.rs`) and their name does not look like a secret. GDScript is parsed with
   `tree-sitter-gdscript` 6.1.0 (MIT). Everything else stays out and is counted.
+- **Configuration files are listed only on request** (amendment, 2026-12-24;
+  `CODESCAPE_SHOW_CONFIG_FILES`, default off). Viewing needs no sign-in and a
+  name alone can disclose something. They are recognised by extension, build
+  manifests excepted by an exact list of names (`plain.rs`), and kept out of the
+  path filter, so no route, socket or watcher batch sees them. Graph nodes that
+  refer to one (an import, a `source`, a tsconfig `extends`) are removed. They
+  are counted (`coverage.configuration`, additive); while they are withheld the
+  unmapped summary names only well-known extensions. Configuration whose name
+  looks like it holds keys, `.tfvars` among them, is never listed. Manifests are
+  still read from disk for dependency links.
 - **A link needs to be possible.** Between repositories, and between Rust crates,
   a manifest must declare the dependency; between languages, one must be able
   to name the other; nothing links into another crate's tests. A shell script
@@ -59,6 +69,14 @@ manifest, so it is not drawn. A dependency used without being declared is not
 drawn either, which includes a relative import or include that reaches into
 another repository. A folder called `vendor` or `generated` that holds the
 repository's own work needs a `-linguist-vendored` line in `.gitattributes`. The map does not show closeness by use; the graph view does.
+
+Configuration: the first start with the setting off re-reads the repositories and
+serves none of the withheld names; `timeline.jsonl` is written but never read
+back, and it, `ids.bin` and the parse cache keep old names on disk. Ids are
+unchanged, so the setting can be turned on again. A reference is matched by
+name, so an outside package called like a withheld file (`serde` beside
+`serde.json`) loses its node. Source text, and agent text where shared, can
+still mention a file.
 
 ## Verification
 `cargo test --workspace --locked` (`codescape-ingest` `tests.rs`, `origin.rs`,
