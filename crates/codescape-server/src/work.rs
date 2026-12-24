@@ -154,8 +154,8 @@ pub struct History {
     agents: BTreeMap<u32, Past>,
     /// Touches of all agents together.
     touches: usize,
-    /// Agents that have been dropped.
-    dropped: HashSet<u32>,
+    /// Agents that have been dropped and not come back, with when they first came.
+    dropped: HashMap<u32, u64>,
 }
 
 impl History {
@@ -164,15 +164,19 @@ impl History {
         let Some(state) = &ev.agent else {
             return;
         };
-        let past = self.agents.entry(ev.actor).or_insert_with(|| Past {
-            label: ev.actor_label.clone(),
-            parent: None,
-            from_ms: ev.ts_ms,
-            to_ms: ev.ts_ms,
-            left: false,
-            touches: VecDeque::new(),
-            cut: false,
-            unmapped: 0,
+        let past = self.agents.entry(ev.actor).or_insert_with(|| {
+            // One that comes back after it was dropped lacks what it did before.
+            let before = self.dropped.remove(&ev.actor);
+            Past {
+                label: ev.actor_label.clone(),
+                parent: None,
+                from_ms: before.unwrap_or(ev.ts_ms),
+                to_ms: ev.ts_ms,
+                left: false,
+                touches: VecDeque::new(),
+                cut: before.is_some(),
+                unmapped: 0,
+            }
         });
         past.from_ms = past.from_ms.min(ev.ts_ms);
         // An event may come after a later one.
@@ -220,19 +224,21 @@ impl History {
             let Some((&id, _)) = others.min_by_key(|(_, p)| p.to_ms) else {
                 break;
             };
-            self.touches -= self.agents.remove(&id).map_or(0, |p| p.touches.len());
-            self.dropped.insert(id);
+            if let Some(gone) = self.agents.remove(&id) {
+                self.touches -= gone.touches.len();
+                self.dropped.insert(id, gone.from_ms);
+            }
         }
     }
 
-    /// How many agents are no longer kept.
+    /// How many agents are not kept any more.
     pub fn dropped(&self) -> usize {
         self.dropped.len()
     }
 
     /// Whether this agent worked here and is no longer kept.
     pub fn has_dropped(&self, id: u32) -> bool {
-        self.dropped.contains(&id)
+        self.dropped.contains_key(&id)
     }
 
     /// Every agent that is kept, whoever did something last first.
@@ -537,6 +543,13 @@ mod tests {
         assert!(log.has_dropped(10) && !log.has_dropped(11) && !log.has_dropped(5));
         assert!(log.work_of(10, 50, &OnMap::new()).is_none());
         assert_eq!(log.touches, MAX_KEPT_IN_ALL - MAX_KEPT + 1);
+        assert_eq!(log.dropped(), 1);
+        // It comes back: no longer one of the dropped, and it says that something is missing.
+        log.record(&read(10, 99));
+        assert_eq!((log.dropped(), log.has_dropped(10)), (0, false));
+        let w = log.work_of(10, 99, &on_map(&["a.rs"])).unwrap();
+        assert_eq!((w.cut, w.agent.from_ms, w.steps.len()), (true, 10, 1));
+        assert!(!log.work_of(11, 99, &OnMap::new()).unwrap().cut);
 
         let mut log = History::default();
         for actor in 0..MAX_AGENTS as u32 + 3 {

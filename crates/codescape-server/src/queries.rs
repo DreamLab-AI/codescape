@@ -481,12 +481,18 @@ fn span(ms: u64) -> String {
     }
 }
 
+/// Said of an agent whose oldest actions are not kept.
+const CUT: &str = "; its oldest actions are not counted";
+
 /// What one agent did, in two sentences from what the page lists.
 fn told(w: &work::Work, now_ms: u64) -> String {
     let mut said = how_much(&w.agent);
     let (Some(first), Some(last)) = (w.steps.first(), w.steps.last()) else {
         if w.unmapped > 0 {
             said.push_str(", only others");
+        }
+        if w.cut {
+            said.push_str(CUT);
         }
         return format!("{said}{}.", helpers(w));
     };
@@ -504,7 +510,7 @@ fn told(w: &work::Work, now_ms: u64) -> String {
         (gone, _) => said.push_str(&format!("; {gone} of them are no longer on the map")),
     }
     if w.cut {
-        said.push_str("; its oldest actions are not counted");
+        said.push_str(CUT);
     }
     let what = if last.changed { "changed" } else { "read" };
     let path = last
