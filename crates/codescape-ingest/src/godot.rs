@@ -128,7 +128,7 @@ pub(crate) fn records(root: &Path, rels: &[String], graph: &Graph) -> Records {
         let project = projects.of(root, &p.rel);
         let class_file = |name: &str| {
             let k = (project.clone()?, name.to_string());
-            classes.get(&k).filter(|f| **f != p.rel)
+            classes.get(&k)
         };
         let mut linked = BTreeSet::new();
         let mut link = |to: String, extends: bool| {
@@ -546,6 +546,10 @@ mod tests {
             .collect();
         assert!(edges.contains(&("file:a.gd#f", "calls", "file:a.gd#g")));
         assert!(edges.contains(&("file:a.gd#Row", "calls", "file:a.gd#g")));
+        assert!(
+            edges.contains(&("file:a.gd#g", "calls", "file:a.gd#f")),
+            "by its own class name"
+        );
         assert!(edges.contains(&("file:b.gd", "inherits", "file:a.gd")));
         assert!(edges.iter().all(|(u, _, v)| u != v), "{edges:?}");
     }
