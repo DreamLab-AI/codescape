@@ -29,6 +29,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 
 ### Changed
 - Configuration files are no longer listed by name, path or line count unless `CODESCAPE_SHOW_CONFIG_FILES=true`; they are counted (`coverage.configuration`, shown in the legend). Build manifests stay listed by an exact list of names, and links are still read from them. Configuration that looks like it holds keys (`.tfvars`, `secrets.json`) is never listed. The unmapped summary names only well-known extensions meanwhile. An existing data directory is read once more; ids, epoch and positions are kept.
+- An error from `explain` no longer says where on the server the repository is.
 - Nothing is drawn while nothing moves, and only nodes in sight are uploaded. Before, every node was uploaded and the full window redrawn for every screen refresh.
 - The repository list shows size, languages and agents, largest first; its names lead to the repository. The status panel leads with repositories, files and lines, and folds the rest.
 - Halos and heat are steady instead of pulsing.

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::packages::Packages;
+use crate::withheld::{scrub, Names};
 use crate::{godot, plain, IngestError};
 
 /// The resident graphicle graph type.
@@ -74,7 +75,7 @@ const CONTEXT_METADATA: [&str; 11] = [
     "arity",
 ];
 
-fn engine_err(e: impl std::fmt::Display) -> IngestError {
+pub(crate) fn engine_err(e: impl std::fmt::Display) -> IngestError {
     IngestError::Engine(e.to_string())
 }
 
@@ -99,7 +100,7 @@ pub(crate) fn attr_str<'a>(attrs: &'a graphicle::record::Attributes, key: &str) 
 }
 
 /// Whether a record came from AST extraction (graphicle's `is_ast_tier`).
-fn ast_tier(attrs: &graphicle::record::Attributes) -> bool {
+pub(crate) fn ast_tier(attrs: &graphicle::record::Attributes) -> bool {
     let mut probe = Map::new();
     for key in ["_origin", "source_location"] {
         if let Some(v) = attrs.get(key) {
@@ -314,6 +315,11 @@ pub(crate) struct PathFilter {
     show_config: bool,
     ignore: Mutex<graphicle::detect::IgnoreState>,
     local: LocalExcludes,
+    /// The withheld files: read by [`Self::collect`], then kept current by
+    /// [`Self::note`], so that an edit need not walk the tree.
+    names: Names,
+    #[cfg(test)]
+    walks: std::sync::atomic::AtomicUsize,
 }
 
 impl PathFilter {
@@ -346,6 +352,9 @@ impl PathFilter {
             show_config,
             ignore: Mutex::new(state),
             local: LocalExcludes::default(),
+            names: Names::default(),
+            #[cfg(test)]
+            walks: Default::default(),
         })
     }
 
@@ -386,23 +395,23 @@ impl PathFilter {
 
     /// Whether `path` is kept out for being a configuration file: every one of
     /// them unless they were asked for, and one that looks like it holds keys
-    /// either way ([`plain::private_name`]).
-    fn withheld(&self, path: &Path) -> bool {
-        path.strip_prefix(&self.root).is_ok_and(|rel| {
-            plain::is_config(rel) && (!self.show_config || plain::has_private_name(rel))
-        })
+    /// either way.
+    pub(crate) fn withheld(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.root)
+            .is_ok_and(|rel| self.withholds(rel))
     }
 
-    /// The configuration files on disk that [`Self::withheld`] keeps out,
-    /// ignored ones included: nothing may name them on their behalf either.
-    fn withheld_files(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        self.walk(&self.root, |path| {
-            if self.withheld(&path) {
-                out.extend(rel_of(&self.root, &path));
-            }
-        });
-        out
+    /// The withheld files on disk, for judging what refers to one.
+    pub(crate) fn withheld_names(&self) -> &Names {
+        &self.names
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn show_config(&self) -> bool {
+        self.show_config
     }
 
     /// Whether an absolute path under the root is part of the code graph.
@@ -468,28 +477,46 @@ impl PathFilter {
         self.collect_under(&self.root)
     }
 
-    /// The code-graph files under `dir` (inside the root).
+    /// The code-graph files under `dir` (inside the root). The names of the
+    /// withheld files there are read in the same pass.
     pub(crate) fn collect_under(&self, dir: &Path) -> Result<Vec<PathBuf>, IngestError> {
         let files =
             graphicle::extract::collect_files(dir, false, Some(&self.root)).map_err(engine_err)?;
         let mut out: Vec<PathBuf> = files.into_iter().filter(|p| self.admits(p)).collect();
-        self.walk(dir, |path| {
+        let mut withheld = Vec::new();
+        if dir == self.root {
+            self.names.begin();
+        }
+        self.walk(dir, |path, link| {
+            if self.withheld(&path) {
+                withheld.extend(rel_of(&self.root, &path));
+                return;
+            }
+            // Links are not followed, but one may be called like configuration.
+            if link {
+                return;
+            }
             // Scripts known only by their `#!` line: the corpus walk goes by extension.
             let script = path.extension().is_none()
                 && !path
                     .strip_prefix(&self.root)
                     .is_ok_and(plain::has_private_name)
                 && self.supported(&path);
-            if (script || self.plain(&path)) && !self.withheld(&path) && !self.ignored(&path) {
+            if (script || self.plain(&path)) && !self.ignored(&path) {
                 out.push(path);
             }
         });
+        let dir = rel_of(&self.root, dir).unwrap_or_default();
+        self.names.replace(&dir, withheld);
         Ok(out)
     }
 
-    /// Call `f` with every visible file below `dir`, ignored files included.
-    /// Links are not followed, as the corpus walk does not.
-    fn walk(&self, dir: &Path, mut f: impl FnMut(PathBuf)) {
+    /// Call `f` with every visible file below `dir`, ignored files included, and
+    /// whether it is a link. Links are not followed, as the corpus walk does not.
+    fn walk(&self, dir: &Path, mut f: impl FnMut(PathBuf, bool)) {
+        #[cfg(test)]
+        self.walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut dirs = vec![dir.to_path_buf()];
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -504,11 +531,19 @@ impl PathFilter {
                     if self.admits_dir(&path) {
                         dirs.push(path);
                     }
-                } else if kind.is_file() && path.strip_prefix(&self.root).is_ok_and(visible) {
-                    f(path);
+                } else if (kind.is_file() || kind.is_symlink())
+                    && path.strip_prefix(&self.root).is_ok_and(visible)
+                {
+                    f(path, kind.is_symlink());
                 }
             }
         }
+    }
+
+    /// How often the tree, or a part of it, was read.
+    #[cfg(test)]
+    pub(crate) fn walks(&self) -> usize {
+        self.walks.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Count the visible, non-ignored files the graph leaves out, by extension: source
@@ -522,7 +557,10 @@ impl PathFilter {
         use graphicle::detect::FileType;
         let mut out = BTreeMap::new();
         let mut configuration = 0;
-        self.walk(&self.root, |path| {
+        self.walk(&self.root, |path, link| {
+            if link {
+                return;
+            }
             if !self.show_config && self.withheld(&path) {
                 configuration += usize::from(!self.ignored(&path));
                 return;
@@ -765,81 +803,6 @@ fn add_plain(graph: &mut Graph, root: &Path, plain: &[PathBuf]) -> Result<(), In
     Ok(())
 }
 
-/// Letters and digits, lower-cased, `_` between runs of them: how a path, an
-/// import specifier and graphicle's id for either compare.
-fn slug(s: &str) -> String {
-    s.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("_")
-}
-
-/// Whether a node only stands for something named elsewhere: a package, an
-/// unresolved import, a value quoted in a manifest.
-fn is_reference(id: &Value, a: &graphicle::record::Attributes) -> bool {
-    attr_str(a, "source_file").is_empty()
-        || !matches!(attr_str(a, "file_type"), "" | "code" | "document")
-        || node_key(id).starts_with("ref_")
-        || !ast_tier(a)
-}
-
-/// Remove the nodes that name a withheld configuration file: the import of
-/// `./acme.json`, the `source wg0.conf`, the `extends` of another tsconfig.
-/// A reference is matched with or without the extension; a symbol only by a
-/// whole file name, so a `Config` beside `config.toml` stays.
-pub(crate) fn scrub(graph: &mut Graph, filter: &PathFilter) -> Result<(), IngestError> {
-    let files = filter.withheld_files();
-    if files.is_empty() {
-        return Ok(());
-    }
-    let mut names = HashSet::new();
-    // Forms specific enough to match the end of a longer id.
-    let mut tails = HashSet::new();
-    let mut stems = HashSet::new();
-    for rel in &files {
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        let stem = |s: &str| {
-            s.rsplit_once('.')
-                .map_or_else(|| s.to_string(), |x| x.0.into())
-        };
-        names.insert(name.to_lowercase());
-        tails.insert(slug(name));
-        tails.insert(slug(rel));
-        if rel.contains('/') {
-            tails.insert(slug(&stem(rel)));
-        }
-        stems.insert(slug(&stem(name)));
-    }
-    let named = |text: &str| {
-        let s = slug(text);
-        let s = s.strip_prefix("ref_").unwrap_or(&s);
-        stems.contains(s)
-            || tails.contains(s)
-            || s.match_indices('_')
-                .any(|(i, _)| tails.contains(&s[i + 1..]))
-    };
-    let gone: Vec<Value> = graph
-        .nodes()
-        .iter()
-        .filter(|n| {
-            let a = &n.attributes;
-            // A listed file is itself, whatever another file is called.
-            let source = attr_str(a, "source_file");
-            if is_file_node(a) && !source.is_empty() && !files.iter().any(|f| f == source) {
-                return false;
-            }
-            let label = attr_str(a, "label");
-            let base = label.rsplit('/').next().unwrap_or(label).to_lowercase();
-            names.contains(&base)
-                || (is_reference(&n.id, a) && (named(label) || named(&node_key(&n.id))))
-        })
-        .map(|n| n.id.clone())
-        .collect();
-    graph.remove_nodes_from(&gone).map_err(engine_err)?;
-    Ok(())
-}
-
 /// The resolution-context records of every AST-tier record whose file
 /// `keep` accepts: the fields graphicle's live path hands to `extract` so
 /// that re-extracted files resolve calls into the unchanged corpus
@@ -924,6 +887,11 @@ pub(crate) struct ContextCache {
 }
 
 impl ContextCache {
+    /// The graph changed otherwise than by [`patch`]: read it again when needed.
+    pub(crate) fn forget(&mut self) {
+        self.valid = false;
+    }
+
     /// Build the records from `g` unless they are current.
     pub(crate) fn ensure(&mut self, g: &Graph) {
         if !self.valid {
@@ -1101,12 +1069,10 @@ pub(crate) fn patch(
             graph.add_edge(u, v, None, attrs).map_err(engine_err)?;
         }
     }
-    if fresh.node_count() > 0 {
-        scrub(graph, filter)?;
-    }
+    let scrubbed = scrub(graph, filter)?;
     // Follow the graph: unchanged files' edges into nodes that are gone go,
     // the re-extracted files' records come in.
-    if !removed_ids.is_empty() {
+    if scrubbed || !removed_ids.is_empty() {
         let exists = |v: &Value, k: &str| v.get(k).is_some_and(|id| graph.node_index(id).is_some());
         context
             .edges

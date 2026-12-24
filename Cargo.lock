@@ -791,6 +791,7 @@ dependencies = [
  "tracing",
  "tree-sitter",
  "tree-sitter-gdscript",
+ "unicode-normalization",
 ]
 
 [[package]]

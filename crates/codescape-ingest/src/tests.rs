@@ -2033,3 +2033,76 @@ fn the_setting_lists_configuration_and_ids_survive_it() {
     let (third, _) = Ingestor::open(shown, second.interner().clone()).unwrap();
     assert_eq!(files(&third), all);
 }
+
+/// The names of withheld files follow the tree: one that is created, renamed or
+/// removed while running, alone or with its directory.
+#[test]
+fn a_configuration_file_that_appears_while_running_takes_its_references_along() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+    write(
+        &root,
+        "web/app.ts",
+        "import a from './zzq';\nimport b from '../deep/er/zzr';\nexport function boot() { return [a, b]; }\n",
+    );
+    write(&root, "web/other.ts", "export function other() {}\n");
+    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let said = |ing: &Ingestor| serde_json::to_string(ing.snapshot()).unwrap();
+    assert!(said(&ing).contains("zzq") && said(&ing).contains("zzr"));
+
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let watch = ing.watch(tx).unwrap();
+    let follow = |ing: &mut Ingestor, gone: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while said(ing).contains(gone) && Instant::now() < end {
+            if let Ok(batch) = rx.recv_timeout(Duration::from_millis(200)) {
+                if let Some(delta) = ing.apply_changed(&batch).unwrap() {
+                    let named = delta.changed_paths.iter().any(|p| p.contains("zz"));
+                    assert!(!named, "{:?}", delta.changed_paths);
+                }
+            }
+        }
+        assert!(!said(ing).contains(gone), "{gone} is still named");
+    };
+    // Under another name first, as an editor or a deployment writes it.
+    write(&root, "web/part.tmp", "{}\n");
+    std::fs::rename(root.join("web/part.tmp"), root.join("web/zzq.json")).unwrap();
+    follow(&mut ing, "zzq");
+    write(&tmp.path().join("aside"), "er/zzr.json", "{}\n");
+    std::fs::rename(tmp.path().join("aside"), root.join("deep")).unwrap();
+    follow(&mut ing, "zzr");
+    drop(watch);
+
+    // Told by path instead (the agent hook), and gone again: a name that no
+    // file has is only a name.
+    std::fs::remove_file(root.join("web/zzq.json")).unwrap();
+    std::fs::remove_dir_all(root.join("deep")).unwrap();
+    ing.apply_changed(&[root.join("web/zzq.json"), root.join("deep")])
+        .unwrap();
+    write(&root, "web/app.ts", "import a from './zzq';\nimport b from '../deep/er/zzr';\nexport function boot() { return [a, b, 1]; }\n");
+    ing.apply_changed(&["web/app.ts".into()]).unwrap();
+    assert!(said(&ing).contains("zzq") && said(&ing).contains("zzr"));
+    write(&root, "web/zzq.json", "{}\n");
+    ing.apply_changed(&["web/zzq.json".into()])
+        .unwrap()
+        .expect("the reference goes");
+    assert!(!said(&ing).contains("zzq"));
+}
+
+/// An edit does not read the tree again to know the names.
+#[test]
+fn an_edit_does_not_walk_the_tree_for_withheld_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+    write(&root, "a.ts", "export function a() {}\n");
+    write(&root, "conf/zzq.json", "{}\n");
+    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let before = ing.filter.walks();
+    write(
+        &root,
+        "a.ts",
+        "export function a() {}\nexport function b() {}\n",
+    );
+    ing.apply_changed(&["a.ts".into()]).unwrap().unwrap();
+    assert_eq!(ing.filter.walks(), before);
+}
