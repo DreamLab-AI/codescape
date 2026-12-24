@@ -27,7 +27,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
-use super::{run_command, verify};
+use super::{is_plain_command, run_command, verify};
 use crate::engine::{focus_event, Here, RepoEngine};
 use crate::frames::PositionStream;
 use crate::queries::{CommandCtx, Effect};
@@ -119,11 +119,32 @@ pub fn source_ip(st: &AppState, req: &HttpRequest) -> Option<std::net::IpAddr> {
 /// Most new names one `/ws/events` connection may take.
 pub const MAX_RENAMES: u32 = 4;
 /// Marks a connection's command slot free when dropped (also on panic or cancellation).
-pub struct InFlight(pub Arc<std::sync::atomic::AtomicBool>);
+pub struct InFlight(Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The commands a connection has running: one that may ask a model, and beside it one
+/// that the grammar knows, so that `stop following` need not wait for an answer.
+#[derive(Default)]
+pub struct Commands {
+    slow: Arc<std::sync::atomic::AtomicBool>,
+    plain: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Commands {
+    /// Take the place for `text` until the guard is dropped; `None` when it is taken.
+    pub fn begin(&self, text: &str) -> Option<InFlight> {
+        let place = if is_plain_command(text) {
+            &self.plain
+        } else {
+            &self.slow
+        };
+        let taken = place.swap(true, std::sync::atomic::Ordering::AcqRel);
+        (!taken).then(|| InFlight(place.clone()))
     }
 }
 
@@ -635,8 +656,7 @@ async fn events_loop(
     let me = let_in(&mut session, &st, &repo, first).await;
     let mut renames = 0u32;
     let mut hb = Heartbeat::new();
-    // One command at a time per connection; cleared by the task when it answers.
-    let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let commands = Commands::default();
     let ctx = Arc::new(Mutex::new(CommandCtx::default()));
     let (res_tx, mut res_rx) = mpsc::channel::<(ServerEvent, Option<u32>)>(16);
     let mut lag_tick = tokio::time::interval(Duration::from_secs(1));
@@ -688,11 +708,10 @@ async fn events_loop(
                         if !send_event(&mut session, &you(me.member.who())).await { break }
                     }
                     ClientEvent::Command { text } => {
-                        if in_flight.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        let Some(done) = commands.begin(&text) else {
                             if !send_event(&mut session, &ServerEvent::Error { message: "busy: one command at a time".into() }).await { break }
                             continue;
-                        }
-                        let done = InFlight(in_flight.clone());
+                        };
                         let (st, repo, ctx, tx, view) = (st.clone(), repo.clone(), ctx.clone(), res_tx.clone(), view.clone());
                         tokio::spawn(async move {
                             let _done = done;

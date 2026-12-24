@@ -9,7 +9,7 @@ use codescape_collab::{FloorArbiter, PathMap};
 use codescape_model::events::{FloorState, ServerEvent};
 use codescape_model::Tier;
 use codescape_server::agents::Agents;
-use codescape_server::auth::{IpBuckets, Verifier};
+use codescape_server::auth::{IpBuckets, RateLimiter, Verifier};
 use codescape_server::config::Config;
 use codescape_server::egress::EgressAllowlist;
 use codescape_server::names::{self, Refusal};
@@ -262,6 +262,12 @@ pub fn try_take_slot(
     }
 }
 
+/// New sessions and subagents taken at once: twice as many as can be here together.
+const NEW_AGENTS_BURST: u32 = 1024;
+/// And after that each second. At this pace, day and night, the ids last six days. One
+/// that is dropped comes in with its next event.
+const NEW_AGENTS_PER_SEC: u32 = 2;
+
 fn random_id() -> String {
     let mut b = [0u8; 8];
     if getrandom::getrandom(&mut b).is_err() {
@@ -316,6 +322,8 @@ pub struct AppState {
     pub shutdown: Arc<AtomicBool>,
     /// This run of the server, at random. Actor ids mean nothing in another.
     pub boot: String,
+    /// New agents, of which each takes an id for good.
+    pub new_agents: RateLimiter,
     /// Everybody who is or was connected.
     pub people: Arc<People>,
     /// WebSocket handshakes per source address.
@@ -360,6 +368,7 @@ impl AppState {
             shutdown,
             people: Arc::new(People::default()),
             boot: random_id(),
+            new_agents: RateLimiter::new(NEW_AGENTS_BURST, NEW_AGENTS_PER_SEC),
             connects: IpBuckets::new(CONNECT_RATE, CONNECT_BURST),
         }
     }

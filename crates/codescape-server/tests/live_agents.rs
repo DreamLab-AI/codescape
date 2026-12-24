@@ -1180,3 +1180,44 @@ async fn an_older_page_and_its_voice_are_one_person() {
     assert_eq!(l.len(), 2, "{l:?}");
     page.send(json!({"type": "focus", "node_id": 0})).await;
 }
+
+/// A question to a slow model holds up no command that needs none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_command_goes_beside_a_question_to_the_model() {
+    // Takes the question and never answers.
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", model.local_addr().unwrap());
+    let s = start_in(
+        tempfile::tempdir().unwrap(),
+        true,
+        &["--loom-url", &url, "--loom-model", "x"],
+    );
+    s.post(event(
+        "claude-3f9a",
+        "post_tool_use",
+        "Read",
+        Some("src/a.rs"),
+    ));
+    let mut c = s.page("events", "claude", &token(1)).await;
+    c.next("you", |_| true).await;
+    let question = json!({"type": "command", "text": "why is the sky so blue today"});
+    c.send(question.clone()).await;
+    let asked = tokio::time::timeout(Duration::from_secs(10), model.accept()).await;
+    let _open = asked.expect("the model was asked").unwrap();
+    for text in ["follow claude-3f9a", "focus a.rs", "stop following"] {
+        c.send(json!({"type": "command", "text": text})).await;
+        let v = c.next_of(&["query", "error"], |_| true).await;
+        assert_eq!(
+            (v["type"].as_str(), v["asked"].as_str()),
+            (Some("query"), Some(text))
+        );
+    }
+    // A person called like the agent's short name does not take it, and gives way to nobody.
+    c.send(json!({"type": "command", "text": "follow claude"}))
+        .await;
+    let v = c.next("query", |_| true).await;
+    assert_eq!(v["actors"].as_array().unwrap().len(), 2, "{v}");
+    c.send(question).await;
+    let e = c.next_of(&["query", "error"], |_| true).await;
+    assert!(e["message"].as_str().unwrap().starts_with("busy"), "{e}");
+}

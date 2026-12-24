@@ -115,6 +115,9 @@ pub struct QueryResult {
     /// the name does not tell them apart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actors: Vec<u32>,
+    /// The words answered: an answer that needs no model can overtake one that does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
 }
 
 /// Every message the server sends on `/ws/events`.

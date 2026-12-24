@@ -306,16 +306,12 @@ pub async fn run_command(
     ctx: Arc<Mutex<CommandCtx>>,
 ) -> Result<(QueryResult, Effect), String> {
     // Bound the work before the grammar (and Loom) sees it.
-    let truncated = text.chars().count() > MAX_COMMAND_CHARS;
-    let owned: String;
-    let text = if truncated {
-        owned = text.chars().take(MAX_COMMAND_CHARS).collect();
-        owned.as_str()
-    } else {
-        text
-    };
-    let mut out = run_command_inner(st, repo, text, ctx).await;
-    if truncated {
+    let cut = cut_command(text);
+    let mut out = run_command_inner(st, repo, cut, ctx).await;
+    if let Ok((r, _)) = &mut out {
+        r.asked = text.to_owned();
+    }
+    if cut.len() < text.len() {
         let note = format!(" (Your command was cut to {MAX_COMMAND_CHARS} characters.)");
         match &mut out {
             Ok((r, _)) => r.answer.push_str(&note),
@@ -323,6 +319,16 @@ pub async fn run_command(
         }
     }
     out
+}
+
+fn cut_command(text: &str) -> &str {
+    let end = text.char_indices().nth(MAX_COMMAND_CHARS);
+    end.map_or(text, |(at, _)| &text[..at])
+}
+
+/// Whether the grammar knows `text`, so that no model is asked and the answer is quick.
+pub fn is_plain_command(text: &str) -> bool {
+    parse_command(cut_command(text)).is_ok()
 }
 
 /// Text spoken when the model's reply fails validation. The reply is

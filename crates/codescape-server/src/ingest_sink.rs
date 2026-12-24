@@ -225,7 +225,8 @@ impl ActivitySink for EngineSink {
             self.st
                 .agents
                 .admit(&body.actor, body.parent.as_deref(), ts, now, starts, |n| {
-                    self.st.actor_id(&AGENT_IDS, n)
+                    let id = self.st.actor_id(&AGENT_IDS, n)?;
+                    self.st.new_agents.try_acquire().then_some(id)
                 });
         let actor = match admission {
             Admission::Here { id, forgot } => {
@@ -241,7 +242,7 @@ impl ActivitySink for EngineSink {
                 return AcceptReport::default();
             }
             Admission::Full => {
-                tracing::warn!("too many agents at once; activity dropped");
+                tracing::warn!("too many agents, or too many new ones; activity dropped");
                 return AcceptReport::default();
             }
         };

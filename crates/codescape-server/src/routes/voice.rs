@@ -32,7 +32,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::run_command;
 use super::ws::{
-    check_origin, first_word, introduce, take_slot, Heartbeat, InFlight, WsQuery, MAX_INBOUND,
+    check_origin, first_word, introduce, take_slot, Commands, Heartbeat, WsQuery, MAX_INBOUND,
 };
 use crate::engine::{focus_event, RepoEngine};
 use crate::queries::{CommandCtx, Effect};
@@ -227,7 +227,7 @@ async fn voice_loop(
     let actor = person.id();
     let me = FloorCaller::Voice(conn);
     let mut hb = Heartbeat::new();
-    let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let commands = Commands::default();
     let (upd_tx, mut upd_rx) = mpsc::channel::<AsrUpdate>(64);
     let mut asr: Option<AsrSession> = None;
     let mut held = false;
@@ -370,11 +370,12 @@ async fn voice_loop(
                         if text.trim().is_empty() {
                             continue;
                         }
-                        if in_flight.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        // An answer still to come is not spoken into this one: it gave way
+                        // to the press that this came from.
+                        let Some(done) = commands.begin(&text) else {
                             let _ = session.text(json!({"type":"error","message":"busy: one command at a time"}).to_string()).await;
                             continue;
-                        }
-                        let done = InFlight(in_flight.clone());
+                        };
                         // Ahead of the answer on this same socket, so the page can show the words
                         // that were heard beside it (the broadcast caption may arrive after).
                         let heard = CaptionEvent { actor, text: text.clone(), partial: false, ts_ms: now_ms() };

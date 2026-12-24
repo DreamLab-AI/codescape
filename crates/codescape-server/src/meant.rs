@@ -28,9 +28,11 @@ fn heard(name: &str) -> String {
 }
 
 /// Those of `known` that `asked` means, and only the best kind of match: the
-/// server's number (`ann 2`), the exact name, a name that reads the same, then a
-/// name that contains it. Of those, agents go before people, and a session before
-/// its subagents. More than one left means that the name does not tell them apart.
+/// server's number (`ann 2`), the exact name or number 1 for whoever has none, a name
+/// that reads the same, then a name that contains it. Of those, agents go before
+/// people, and a session before its subagents. A person does not take a name from
+/// the agents it is the beginning of: `claude` is short for `claude-3f9a`, so both are
+/// meant. More than one left means that the name does not tell them apart.
 pub fn meant<'a>(asked: &str, known: &'a [Known]) -> Vec<&'a Known> {
     let want = heard(asked);
     if want.is_empty() {
@@ -48,15 +50,17 @@ pub fn meant<'a>(asked: &str, known: &'a [Known]) -> Vec<&'a Known> {
         })
     };
     // A subagent is shown by the last part of its label.
-    let called = |k: &Known| {
-        let short = k.label.rsplit('/').next().filter(|_| k.agent);
-        heard(&k.label) == want || short.is_some_and(|s| heard(s) == want)
+    let short = |k: &Known| k.label.rsplit('/').next().filter(|_| k.agent).map(heard);
+    let called = |k: &Known| heard(&k.label) == want || short(k).is_some_and(|s| s == want);
+    let begins = |k: &Known| {
+        k.agent
+            && (heard(&k.label).starts_with(&want)
+                || short(k).is_some_and(|s| s.starts_with(&want)))
     };
-    let tests: [&dyn Fn(&Known) -> bool; 5] = [
+    let tests: [&dyn Fn(&Known) -> bool; 4] = [
         // The server's number before a name that somebody typed to look like one.
         &|k| person_no(k, false),
-        &called,
-        &|k| person_no(k, true),
+        &|k| called(k) || person_no(k, true),
         &|k| as_read(&k.label) == read,
         &|k| heard(&k.label).contains(&want),
     ];
@@ -67,9 +71,12 @@ pub fn meant<'a>(asked: &str, known: &'a [Known]) -> Vec<&'a Known> {
         .unwrap_or_default();
     if fit.iter().any(|k| k.agent) {
         fit.retain(|k| k.agent);
-        let sessions: Vec<String> = fit.iter().map(|k| format!("{}/", k.label)).collect();
-        fit.retain(|k| !sessions.iter().any(|s| k.label.starts_with(s)));
+    } else if !fit.is_empty() {
+        fit.extend(known.iter().filter(|k| begins(k)));
     }
+    let agents = fit.iter().filter(|k| k.agent);
+    let sessions: Vec<String> = agents.map(|k| format!("{}/", k.label)).collect();
+    fit.retain(|k| !k.agent || !sessions.iter().any(|s| k.label.starts_with(s)));
     fit.sort_by_key(|k| (k.label.to_lowercase(), k.number));
     fit
 }
@@ -122,7 +129,8 @@ mod tests {
             ("ann 3", &[13]),
             // The name typed to look like a number is somebody too.
             ("ann 2 1", &[14]),
-            ("room 1", &[16]),
+            // Number 1 is the one without, and it is also what somebody is called.
+            ("room 1", &[15, 16]),
             ("room", &[15]),
             ("2 socks", &[17]),
             ("the 2 socks", &[17]),
@@ -135,6 +143,26 @@ mod tests {
         ] {
             let got: Vec<u32> = meant(asked, &known).iter().map(|k| k.id).collect();
             assert_eq!(got, ids, "{asked}");
+        }
+        // A person with an agent's short name, spelt so or only looking so.
+        for name in ["claude", "Claude", "cl\u{430}ude"] {
+            let mut known = all();
+            known.push(Known {
+                id: 20,
+                label: name.into(),
+                number: None,
+                agent: false,
+            });
+            let ids = |asked: &str| -> Vec<u32> {
+                let mut ids: Vec<u32> = meant(asked, &known).iter().map(|k| k.id).collect();
+                ids.sort_unstable();
+                ids
+            };
+            assert_eq!(ids("claude"), [1, 20], "{name}");
+            assert_eq!(ids("claude 3f9a"), [1], "{name}");
+            known.retain(|k| !k.agent);
+            let left: Vec<u32> = meant("claude", &known).iter().map(|k| k.id).collect();
+            assert_eq!(left, [20], "{name} alone");
         }
         let mut two = all();
         two.push(Known {
