@@ -172,6 +172,20 @@ pub enum ServerEvent {
         /// When the last activity arrived; `None` when none has since boot.
         last_activity_ms: Option<u64>,
     },
+    /// What this client is called, on connect and after every `hello`: the name
+    /// it asked for as others see it, or the one it keeps if that was refused.
+    You {
+        /// Its actor id.
+        actor: u32,
+        /// Its name.
+        name: String,
+    },
+    /// The people connected now, whenever that changes: a `focus` event each,
+    /// with no node for someone looking at nothing.
+    People {
+        /// In id order.
+        people: Vec<PresenceEvent>,
+    },
     /// Something went wrong with the client's last request.
     Error {
         /// Human-readable message.

@@ -61,6 +61,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
+use crate::names;
+
 /// Avatar pose opcode (shared with VisionClaw's binary protocol).
 pub const OPCODE_AVATAR_POSE: u8 = 0x43;
 /// Most members one room holds.
@@ -73,8 +75,6 @@ pub const MAX_POSES_PER_SEC: u32 = 20;
 pub const MEMBER_QUEUE: usize = 64;
 /// Longest accepted `room_id`.
 pub const MAX_ROOM_ID_LEN: usize = 256;
-/// Longest display name kept (characters).
-pub const MAX_DISPLAY_NAME: usize = 64;
 /// Room used when the client names none.
 pub const DEFAULT_ROOM: &str = "urn:visionclaw:room:sha256-12-000000000000";
 /// One transform on the wire: position `[f32; 3]` + rotation `[f32; 4]`.
@@ -216,20 +216,10 @@ pub fn room_of(requested: Option<&str>) -> Option<String> {
     }
 }
 
-/// A display name cut to [`MAX_DISPLAY_NAME`] characters, control characters removed.
+/// A display name under the same rules as a desktop's ([`names::clean`]).
 pub fn display_name_of(raw: Option<&str>, fallback: &str) -> String {
-    let n: String = raw
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_DISPLAY_NAME)
-        .collect();
-    let n = n.trim();
-    if n.is_empty() {
-        fallback.to_string()
-    } else {
-        n.to_string()
-    }
+    raw.and_then(names::clean)
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 /// Who a member claims to be, in the shapes the client requires.
@@ -910,7 +900,7 @@ mod tests {
         assert_eq!(display_name_of(Some("  "), "xr-1"), "xr-1");
         assert_eq!(
             display_name_of(Some(&"n".repeat(200)), "x").chars().count(),
-            MAX_DISPLAY_NAME
+            names::MAX_NAME_CHARS
         );
     }
 

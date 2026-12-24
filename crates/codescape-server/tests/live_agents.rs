@@ -335,6 +335,91 @@ async fn a_network_client_cannot_pass_itself_off_as_an_agent() {
     assert_eq!(labels(&r), ["claude-aaaa"]);
 }
 
+/// Connected people as `(name, node)`.
+fn people(v: &Value) -> Vec<(String, Option<u64>)> {
+    v["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            assert_eq!(p["actor_kind"], "human");
+            let name = p["actor_label"].as_str().unwrap().to_owned();
+            (name, p["node_ids"][0].as_u64())
+        })
+        .collect()
+}
+
+fn at(name: &str, node: Option<u64>) -> (String, Option<u64>) {
+    (name.into(), node)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everyone_is_told_who_is_connected_and_who_has_gone() {
+    let s = start(false);
+    let mut ann = s.client("?name=ann").await;
+    assert_eq!(ann.next("you", |_| true).await["name"], "ann");
+    ann.send(json!({"type": "focus", "node_id": 1})).await;
+    ann.next("presence", |v| v["kind"] == "focus").await;
+
+    // Whoever comes later sees where the others are.
+    let mut bob = s.client("?name=bob").await;
+    let mut first = people(&bob.next("people", |v| people(v).len() == 2).await);
+    first.sort();
+    assert_eq!(first, [at("ann", Some(1)), at("bob", None)]);
+    ann.next("people", |v| people(v).len() == 2).await;
+
+    // A second window under the same name is the same person, until both close.
+    let second = s.client("?name=ann").await;
+    drop(second);
+    // A new name replaces the old one.
+    bob.send(json!({"type": "hello", "name": "bea", "kind": "human"}))
+        .await;
+    bob.next("you", |v| v["name"] == "bea").await;
+    ann.next("people", |v| {
+        let mut p = people(v);
+        p.sort();
+        p == [at("ann", Some(1)), at("bea", None)]
+    })
+    .await;
+
+    // Gone at once, and their place with them.
+    drop(ann);
+    assert_eq!(
+        people(&bob.next("people", |v| people(v).len() == 1).await),
+        [at("bea", None)]
+    );
+    let left = bob
+        .next("presence", |v| {
+            v["actor_label"] == "ann" && v["node_ids"] == json!([])
+        })
+        .await;
+    assert_eq!(left["kind"], "focus");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_is_cleaned_and_the_browser_is_told_what_became_of_it() {
+    let s = start(false);
+    let mut c = s.client("?name=%3Cb%3EEve%E2%80%AE%3C/b%3E%0A").await;
+    assert_eq!(c.next("you", |_| true).await["name"], "bEveb");
+    let long = "n".repeat(500);
+    for (asked, want, refused) in [
+        ("  Ann \u{200b} B ", "Ann B", false),
+        ("\u{202e}\u{3164}", "Ann B", true),
+        // No agent has been here yet, but these are made like one's name.
+        ("claude-12ab", "Ann B", true),
+        ("\u{441}laude-12ab", "Ann B", true),
+        (long.as_str(), &long[..40], false),
+        ("Claude", "Claude", false),
+    ] {
+        c.send(json!({"type": "hello", "name": asked, "kind": "human"}))
+            .await;
+        if refused {
+            c.next("error", |_| true).await;
+        }
+        assert_eq!(c.next("you", |_| true).await["name"], *want, "{asked:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_token_there_is_no_feed_and_it_says_so() {
     let s = start(false);

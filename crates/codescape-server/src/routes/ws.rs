@@ -16,8 +16,9 @@ use std::time::Duration;
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, Session};
 use codescape_collab::ActorKind;
-use codescape_model::events::{ClientEvent, PresenceEvent, PresenceKind, ServerEvent};
+use codescape_model::events::{ClientEvent, ServerEvent};
 use codescape_model::{NodeKind, Tier};
+use codescape_server::names;
 use codescape_server::xr::{classify_text, pong, InboundText};
 use codescape_server::{now_ms, VERSION};
 use futures_util::StreamExt;
@@ -26,7 +27,7 @@ use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
 use super::{run_command, verify};
-use crate::engine::RepoEngine;
+use crate::engine::{focus_event, Here, RepoEngine};
 use crate::frames::PositionStream;
 use crate::queries::{CommandCtx, Effect};
 use crate::state::{parse_tier, AppState, ConnGuard, FloorCaller, SharedView};
@@ -111,7 +112,7 @@ pub fn source_ip(st: &AppState, req: &HttpRequest) -> Option<std::net::IpAddr> {
         .client_ip(req.headers(), req.peer_addr().map(|a| a.ip()))
 }
 
-/// Most `hello` renames one `/ws/events` connection may make.
+/// Most new names one `/ws/events` connection may take; a refused one costs nothing.
 pub const MAX_RENAMES: u32 = 4;
 /// Marks a connection's command slot free when dropped (also on panic or cancellation).
 pub struct InFlight(pub Arc<std::sync::atomic::AtomicBool>);
@@ -455,8 +456,8 @@ pub async fn events(
     let view = st.view_for(q.session.as_deref(), Tier::L2);
     let name = q
         .name
-        .clone()
-        .filter(|n| !n.trim().is_empty() && n.len() <= 128)
+        .as_deref()
+        .and_then(names::clean)
         .unwrap_or_else(|| st.anon_label("guest"));
     let st2 = st.clone();
     let source = source_ip(&st, &req);
@@ -559,14 +560,20 @@ async fn events_loop(
         .await;
         label = st.anon_label("guest");
     }
-    let mut kind = ActorKind::Human;
-    let mut actor = match register_actor(&st, &repo, &label, kind, source) {
+    let mut actor = match register_actor(&st, &repo, &label, ActorKind::Human, source) {
         Ok(a) => Some(a),
         Err(message) => {
             let _ = send_event(&mut session, &ServerEvent::Error { message }).await;
             None
         }
     };
+    // The new one is taken before the old one goes: `=` drops what it replaces last.
+    let mut here: Option<Here> = actor.map(|a| repo.enter(a, &label));
+    let _ = send_event(&mut session, &repo.people_event()).await;
+    if let Some(actor) = actor {
+        let name = label.clone();
+        let _ = send_event(&mut session, &ServerEvent::You { actor, name }).await;
+    }
     let mut renames = 0u32;
     let mut hb = Heartbeat::new();
     // One command at a time per connection; cleared by the task when it answers.
@@ -601,25 +608,33 @@ async fn events_loop(
                 };
                 match ev {
                     ClientEvent::Hello { name, kind: k } => {
-                        if name.trim().is_empty() || name.len() > 128 || name == label {
-                            continue;
-                        }
-                        if renames >= MAX_RENAMES {
-                            if !send_event(&mut session, &ServerEvent::Error { message: format!("at most {MAX_RENAMES} renames per connection") }).await { break }
-                            continue;
-                        }
-                        renames += 1;
-                        let k = ActorKind::from_wire(&k);
-                        match register_actor(&st, &repo, &name, k, source) {
-                            Ok(a) => {
-                                label = name;
-                                kind = k;
-                                actor = Some(a);
-                                ctx.lock().actor = a;
+                        let wanted = names::clean(&name);
+                        if wanted.as_deref() != Some(label.as_str()) || actor.is_none() {
+                            let taken = if renames >= MAX_RENAMES {
+                                Err(format!("at most {MAX_RENAMES} renames per connection"))
+                            } else {
+                                match wanted {
+                                    None => Err("a name needs a letter or a digit".into()),
+                                    Some(name) => register_actor(&st, &repo, &name, ActorKind::from_wire(&k), source).map(|a| (a, name)),
+                                }
+                            };
+                            match taken {
+                                Ok((a, name)) => {
+                                    renames += 1;
+                                    here = Some(repo.enter(a, &name));
+                                    label = name;
+                                    actor = Some(a);
+                                    ctx.lock().actor = a;
+                                }
+                                Err(message) => {
+                                    if !send_event(&mut session, &ServerEvent::Error { message }).await { break }
+                                }
                             }
-                            Err(message) => {
-                                if !send_event(&mut session, &ServerEvent::Error { message }).await { break }
-                            }
+                        }
+                        // Whatever was asked for, this is what the others see.
+                        if let Some(actor) = actor {
+                            let name = label.clone();
+                            if !send_event(&mut session, &ServerEvent::You { actor, name }).await { break }
                         }
                     }
                     ClientEvent::Command { text } => {
@@ -638,7 +653,7 @@ async fn events_loop(
                                         view.set_focus(Some(id), file_of(&repo, id));
                                         repo.focus_layout(vec![id]);
                                         if let Some(a) = actor {
-                                            repo.record_presence(PresenceEvent { actor: a, actor_label: label, actor_kind: kind.as_str().into(), kind: PresenceKind::Focus, node_ids: vec![id], paths: vec![], text: None, ts_ms: now_ms(), agent: None });
+                                            repo.record_presence(focus_event(a, &label, Some(id), now_ms()));
                                         }
                                     }
                                     ServerEvent::Query(r)
@@ -653,17 +668,7 @@ async fn events_loop(
                         if let ClientEvent::Focus { node_id } = ev {
                             ctx.lock().focus = (node_id != 0).then_some(node_id);
                             if let Some(a) = actor {
-                                repo.record_presence(PresenceEvent {
-                                    actor: a,
-                                    actor_label: label.clone(),
-                                    actor_kind: kind.as_str().into(),
-                                    kind: PresenceKind::Focus,
-                                    node_ids: if node_id == 0 { vec![] } else { vec![node_id] },
-                                    paths: vec![],
-                                    text: None,
-                                    ts_ms: now_ms(),
-                                    agent: None,
-                                });
+                                repo.record_presence(focus_event(a, &label, (node_id != 0).then_some(node_id), now_ms()));
                             }
                         }
                     }
@@ -692,6 +697,7 @@ async fn events_loop(
                     if !send_event(&mut session, &hello(&st, &repo)).await { break }
                     // Or a departure, which nothing would repeat.
                     if !send_event(&mut session, &roster(&st, &repo)).await { break }
+                    if !send_event(&mut session, &repo.people_event()).await { break }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -711,6 +717,7 @@ async fn events_loop(
             }
         }
     }
+    drop(here);
     // The floor belongs to the voice connection; closing this socket releases nothing.
     let _ = session.close(None).await;
 }

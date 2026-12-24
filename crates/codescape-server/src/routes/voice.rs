@@ -68,8 +68,8 @@ pub async fn voice(
         .ok_or_else(|| actix_web::error::ErrorNotFound("unknown repo"))?;
     let label = q
         .name
-        .clone()
-        .filter(|n| !n.trim().is_empty() && n.len() <= 128)
+        .as_deref()
+        .and_then(codescape_server::names::clean)
         .unwrap_or_else(|| st.anon_label("voice"));
     if st.agents.is_agent_name(&label) {
         return Err(actix_web::error::ErrorForbidden(super::ws::AGENT_REFUSAL));

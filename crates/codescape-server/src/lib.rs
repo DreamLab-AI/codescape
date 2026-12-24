@@ -15,6 +15,7 @@
 //!   messages, `0x23` mapping).
 //! * [`http`]: isolation headers, static bundle with SPA fallback, 404 list.
 //! * [`ingest_api`]: the `:4101` presence-ingest app and the presence-text policy.
+//! * [`names`]: what a person may be called.
 //! * [`origin`]: the WebSocket `Origin` allowlist.
 //! * [`proxy`]: opt-in reverse-proxy trust (forwarded host, origin, client address).
 //! * [`xr_presence`]: the `/ws/presence` room hub and `0x43` pose codec for XR avatars.
@@ -49,6 +50,7 @@ pub mod config;
 pub mod egress;
 pub mod http;
 pub mod ingest_api;
+pub mod names;
 pub mod origin;
 pub mod persist;
 pub mod proxy;

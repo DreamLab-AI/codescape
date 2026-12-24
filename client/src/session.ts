@@ -67,12 +67,16 @@ export class Session {
   /** Links this page's sockets server-side (`?session=`). */
   readonly sessionKey = newSessionKey();
   private readonly repo: string | null;
+  /** This browser's name is its own, not one a link gave it. */
+  private chosen: boolean;
 
   constructor(loc: Location = window.location) {
     this.endpoints = resolveEndpoints(loc);
     this.demo = isDemo(loc.search);
     const params = new URLSearchParams(loc.search);
-    const self = this.demo ? '' : (cleanName(params.get('name')) ?? browserName());
+    const linked = cleanName(params.get('name'));
+    this.chosen = !linked;
+    const self = this.demo ? '' : (linked ?? browserName());
     const view = params.get('view') === 'graph' ? 'graph' : 'map';
     this.store = createStore(initialState({ demo: this.demo, server: this.endpoints.label, self, view }));
     installStore(this.store);
@@ -94,11 +98,20 @@ export class Session {
     const name = cleanName(raw);
     if (!name || name === this.name || this.demo) return;
     keepName(name);
+    this.chosen = true;
     // The old name leaves the scene; the new one arrives where we are.
     this.send({ type: 'focus', node_id: 0 });
     this.store.dispatch({ type: 'self', name });
     this.send({ type: 'hello', name, kind: 'human' });
     this.send({ type: 'focus', node_id: this.store.getState().selection ?? 0 });
+  }
+
+  /** The server's word on our name: it may have cleaned it, or refused it and kept the last. */
+  private onNamed(e: Extract<ServerEvent, { type: 'you' }>): void {
+    if (e.name === this.name) return;
+    this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
+    // A name from a link is for this visit, and a guest's number for this connection.
+    if (this.chosen && !e.name.startsWith('guest-')) keepName(e.name);
   }
 
   start(): void {
@@ -190,12 +203,11 @@ export class Session {
   }
 
   private startLive(): void {
-    const evUrl = this.socketUrl('events');
     this.events = new EventsSocket(
-      evUrl,
+      () => this.socketUrl('events'),
       (status, attempts, detail) => {
         if (status === 'closed') this.feedLost = true;
-        this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: evUrl } });
+        this.store.dispatch({ type: 'connection', channel: 'events', patch: { status, attempts, detail, url: this.endpoints.events } });
       },
       () => this.onEventsOpen(),
     );
@@ -222,7 +234,7 @@ export class Session {
   private startPositions(): void {
     this.positions?.stop();
     const url = this.socketUrl('positions');
-    this.positions = new PositionsSocket(url, this.pipeline, {
+    this.positions = new PositionsSocket(() => url, this.pipeline, {
       onStatus: (status, attempts, detail) => this.store.dispatch({ type: 'connection', channel: 'positions', patch: { status, attempts, detail, url } }),
       onApplied: () => undefined,
     });
@@ -382,6 +394,7 @@ export class Session {
     }
     if (e.type === 'delta') this.onDelta(e);
     else if (e.type === 'hello') this.onHello(e);
+    else if (e.type === 'you') this.onNamed(e);
     else this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
   }
 

@@ -72,12 +72,16 @@ export function agentNodes(s: { actors: Record<number, Actor>; presence: readonl
 }
 
 const NAME_KEY = 'codescape.name';
-const NAME_MAX = 40;
+/** Longest name, in characters; the server cuts to the same. */
+export const NAME_MAX = 40;
 
-/** A usable name, or null when nothing is left of it. */
+/**
+ * A usable name, or null when nothing is left of it. The server decides what may
+ * be in a name and says what it made of this one (`you`).
+ */
 export function cleanName(raw: string | null): string | null {
-  const n = (raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, NAME_MAX).trim();
-  return n || null;
+  const n = (raw ?? '').replace(/\s+/g, ' ').replace(/\p{C}/gu, '').trim();
+  return [...n].slice(0, NAME_MAX).join('').trim() || null;
 }
 
 /** Keep `name` for the next visit; storage can be blocked, and then it lasts for this page. */

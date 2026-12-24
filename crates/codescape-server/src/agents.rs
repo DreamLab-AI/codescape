@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use parking_lot::Mutex;
 
+use crate::names;
+
 /// Most sessions and subagents remembered. The longest gone make way, and their
 /// ids and names with them, so agents never use up the ids that guests share.
 pub const MAX_AGENTS: usize = 4096;
@@ -19,19 +21,6 @@ pub const STALE_MS: u64 = 10 * 60 * 1000;
 /// Work reported this soon after a departure began before it: background hooks
 /// overlap. A start is believed at once.
 pub const LATE_MS: u64 = 3000;
-
-/// A name as compared: case, spacing and invisible characters do not make
-/// two names different to a person reading them.
-fn plain_name(name: &str) -> String {
-    name.chars()
-        .filter(|&c| {
-            !(c.is_whitespace()
-                || c.is_control()
-                || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
-}
 
 #[derive(Debug)]
 struct Entry {
@@ -50,8 +39,10 @@ impl Entry {
 #[derive(Debug, Default)]
 struct Inner {
     agents: HashMap<String, Entry>,
-    /// Compared names of those agents, with how many share each.
+    /// Those agents' names as they are read, with how many share each.
     names: HashMap<String, usize>,
+    /// The first parts of those names (`claude` of `claude-3f9a`), counted too.
+    families: HashMap<String, usize>,
     last_activity_ms: Option<u64>,
 }
 
@@ -64,14 +55,20 @@ impl Inner {
             .filter(|(_, a)| !a.here(now_ms))
             .min_by_key(|(_, a)| (a.departed_ms.is_none(), a.last_ms))
             .map(|(l, _)| l.clone())?;
-        let name = plain_name(&label);
-        if let Some(n) = self.names.get_mut(&name) {
-            *n -= 1;
-            if *n == 0 {
-                self.names.remove(&name);
-            }
+        uncount(&mut self.names, &names::as_read(&label));
+        if let Some(family) = names::family(&label) {
+            uncount(&mut self.families, &family);
         }
         self.agents.remove(&label).map(|a| a.id)
+    }
+}
+
+fn uncount(counts: &mut HashMap<String, usize>, key: &str) {
+    if let Some(n) = counts.get_mut(key) {
+        *n -= 1;
+        if *n == 0 {
+            counts.remove(key);
+        }
     }
 }
 
@@ -96,9 +93,12 @@ pub enum Admission {
 pub struct Agents(Mutex<Inner>);
 
 impl Agents {
-    /// Whether `name` reads as an agent's.
+    /// Whether `name` reads as an agent's: one that has been here, or another
+    /// session of the same family.
     pub fn is_agent_name(&self, name: &str) -> bool {
-        self.0.lock().names.contains_key(&plain_name(name))
+        let s = self.0.lock();
+        s.names.contains_key(&names::as_read(name))
+            || names::like_a_session(name, |f| s.families.contains_key(f))
     }
 
     /// Note that an event arrived.
@@ -155,7 +155,10 @@ impl Agents {
             let Some(id) = id else {
                 return Admission::Full;
             };
-            *s.names.entry(plain_name(label)).or_default() += 1;
+            *s.names.entry(names::as_read(label)).or_default() += 1;
+            if let Some(family) = names::family(label) {
+                *s.families.entry(family).or_default() += 1;
+            }
             s.agents.insert(
                 label.to_owned(),
                 Entry {
@@ -217,7 +220,14 @@ mod tests {
     fn names_are_compared_as_read() {
         let a = Agents::default();
         id(&a, "claude-1f", None, 10);
-        for n in ["claude-1f", " CLAUDE-1F ", "claude\u{200b}-1f"] {
+        for n in [
+            "claude-1f",
+            " CLAUDE-1F ",
+            "claude\u{200b}-1f",
+            "claude 1f",
+            "сlaude-lf",
+            "claude-77aa",
+        ] {
             assert!(a.is_agent_name(n), "{n:?}");
         }
         assert!(!a.is_agent_name("claude-1"));
@@ -289,6 +299,7 @@ mod tests {
         assert!(!a.is_agent_name("a0"));
         let s = a.0.lock();
         assert_eq!((s.agents.len(), s.names.len()), (MAX_AGENTS, MAX_AGENTS));
+        assert!(s.families.is_empty());
     }
 
     /// People need room in the registry, whatever ingest reports.

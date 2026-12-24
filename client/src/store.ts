@@ -128,6 +128,8 @@ export interface CsState {
   feed: Feed | null;
   /** This browser's name; the actor with this label is the person at the screen. */
   self: string;
+  /** Actor ids of the people connected, this browser's among them. */
+  people: number[];
   presence: PresenceEvent[];
   captions: Record<number, CaptionEvent>;
   floor: FloorState;
@@ -178,6 +180,7 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     currentTier: 'l0',
     actors: {},
     feed: null,
+    people: [],
     presence: [],
     captions: {},
     floor: { state: 'free' },
@@ -339,6 +342,22 @@ export function reduce(s: CsState, a: Action): CsState {
           }
           const follow = s.follow !== null && actors[s.follow]?.agent?.action === 'left' ? null : s.follow;
           return e.agents.reduce(recordPresence, { ...s, actors, follow, feed: { on: e.feed, lastMs: e.last_activity_ms } });
+        }
+        case 'you':
+          return { ...s, self: e.name };
+        case 'people': {
+          const people = e.people.map((p) => p.actor);
+          const actors = { ...s.actors };
+          for (const p of e.people) {
+            const known = actors[p.actor];
+            if (known?.label === p.actor_label && known.lastSeenMs > p.ts_ms) continue;
+            actors[p.actor] = { id: p.actor, label: p.actor_label, kind: p.actor_kind, focus: placeOf(p) ?? null, lastSeenMs: p.ts_ms };
+          }
+          // Whoever is no longer listed has gone.
+          for (const a of Object.values(actors)) if (a.kind !== 'agent' && !people.includes(a.id)) actors[a.id] = { ...a, focus: null };
+          const followed = s.follow === null ? undefined : actors[s.follow];
+          const lost = followed && followed.kind !== 'agent' && !people.includes(followed.id);
+          return { ...s, people, actors, follow: lost ? null : s.follow };
         }
         case 'caption': {
           const c = captionOf(e);

@@ -5,6 +5,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 ## [Unreleased]
 
 ### Added
+- A People panel (ADR-0004): you, with your name and the way to change it, and everyone connected with where they are; press one to follow. The server sends `you` and `people` on `/ws/events`, so a late browser sees who is here and whoever closes the page leaves the map at once.
 - The map (ADR-0003), now the opening view: every repository as a disc with its name, lines and files, its folders inside it, every file a dot sized by length and coloured by language, arrows for dependencies between repositories, and agents where they are. Going in opens files into their symbols. A click chooses a folder or file, a double click goes there, a drag pans, the wheel zooms to the pointer. The force layout is the Graph view (`?view=graph`).
 - A folder panel: path, size, languages, largest parts, what it depends on and what uses it (with the package names), and who is in it. A file's panel lists the files it depends on and those that use it.
 - `GET /api/graph/estate`: repositories, the dependencies between them read from `Cargo.toml` and `package.json`, and which files are vendored, minified or generated.
@@ -28,6 +29,8 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - The inspector lists callers, callees, imports and the containing node from `GET /api/graph/node/{id}`; every row selects and flies to its node, and `copy` takes `path:line`. The route adds `neighbours_total` and, past 200 links, cuts containment first.
 
 ### Changed
+- A person's name is cleaned by the server on every socket (letters, digits, single spaces and `-_.'`, at most 40 characters), and refused when it reads like an agent's, look-alike letters included, or is made like a session of one (`claude-3f9a`). The browser is told, and shows the name it really has.
+- Labels on the map never overlap, and none is drawn where a panel, a name tag or the edge would cut it. The selected and the hovered node's are always drawn. Labels no longer blink while the layout moves.
 - Configuration files are no longer listed by name, path or line count unless `CODESCAPE_SHOW_CONFIG_FILES=true`; they are counted (`coverage.configuration`, shown in the legend). Build manifests stay listed by an exact list of names, and links are still read from them. Configuration that looks like it holds keys (`.tfvars`, `secrets.json`) is never listed. The unmapped summary names only well-known extensions meanwhile. What refers to one is hidden with it, and a package that has the same name is not. An existing data directory is read once more; ids, epoch and positions are kept.
 - An error from `explain` no longer says where on the server the repository is.
 - Nothing is drawn while nothing moves, and only nodes in sight are uploaded. Before, every node was uploaded and the full window redrawn for every screen refresh.

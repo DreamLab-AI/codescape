@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{AggregatedMessage, CloseCode, CloseReason, Session};
 use codescape_collab::ActorKind;
-use codescape_model::events::{PresenceEvent, PresenceKind};
 use codescape_server::now_ms;
 use codescape_server::xr_presence::{
     decode_pose, display_name_of, room_of, ClientMessage, ClientMetadata, Identity, Outbound,
@@ -27,7 +26,7 @@ use codescape_server::xr_presence::{
 use futures_util::StreamExt;
 
 use super::ws::{open, register_actor, source_ip, Heartbeat, Opened, WsQuery};
-use crate::engine::RepoEngine;
+use crate::engine::{focus_event, RepoEngine};
 use crate::state::AppState;
 
 /// Time a client has to answer the challenge.
@@ -39,17 +38,7 @@ pub const ANNOUNCE_EVERY: Duration = Duration::from_secs(30);
 
 /// A `focus` presence on no node: "this actor is here", nothing to heat.
 fn announce(repo: &RepoEngine, actor: u32, label: &str) {
-    repo.record_presence(PresenceEvent {
-        actor,
-        actor_label: label.to_string(),
-        actor_kind: ActorKind::Human.as_str().into(),
-        kind: PresenceKind::Focus,
-        node_ids: vec![],
-        paths: vec![],
-        text: None,
-        ts_ms: now_ms(),
-        agent: None,
-    });
+    repo.record_presence(focus_event(actor, label, None, now_ms()));
 }
 
 /// `GET /ws/presence`.
@@ -152,6 +141,7 @@ async fn presence_session(
             None
         }
     };
+    let _here = actor.map(|a| repo.enter(a, &label));
     let mut member = match st.presence.join(&room, &who, &name, metadata.model_uri) {
         Ok(m) => m,
         Err(e) => return close(session, CloseCode::Policy, &e.to_string()).await,

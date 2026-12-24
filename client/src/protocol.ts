@@ -197,7 +197,11 @@ export type ServerEvent =
   | { type: 'progress'; phase: string; done: number; total: number | null }
   | { type: 'error'; message: string }
   /** On connect: the agents here now, as their recent events. */
-  | { type: 'roster'; agents: PresenceEvent[]; feed: boolean; last_activity_ms: number | null };
+  | { type: 'roster'; agents: PresenceEvent[]; feed: boolean; last_activity_ms: number | null }
+  /** What the server calls this browser, on connect and after every `hello`. */
+  | { type: 'you'; actor: number; name: string }
+  /** Everyone connected, whenever that changes: a `focus` event each. */
+  | { type: 'people'; people: PresenceEvent[] };
 
 export type ServerEventType = ServerEvent['type'];
 
@@ -220,6 +224,8 @@ const SERVER_TYPES: ReadonlySet<string> = new Set([
   'progress',
   'error',
   'roster',
+  'you',
+  'people',
 ]);
 
 /** Parse one `/ws/events` text frame; `null` for anything that is not a known event. */

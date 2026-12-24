@@ -10,7 +10,7 @@ export class EventsSocket {
   private readonly any = new Set<(e: ServerEvent) => void>();
   private readonly queue: ClientEvent[] = [];
 
-  constructor(url: string, onStatus: (s: SocketStatus, attempts: number, detail?: string) => void, private readonly hello: () => ClientEvent[]) {
+  constructor(url: () => string, onStatus: (s: SocketStatus, attempts: number, detail?: string) => void, private readonly hello: () => ClientEvent[]) {
     this.sock = new ReconnectingSocket(
       url,
       {

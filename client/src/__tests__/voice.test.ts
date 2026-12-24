@@ -59,7 +59,7 @@ beforeEach(() => {
   vi.stubGlobal('AudioWorkletNode', FakeWorkletNode);
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(() => new Promise((res) => grant.push(() => res({ getTracks: () => [track] })))) } });
-  client = new VoiceClient('ws://cs.test/ws/voice');
+  client = new VoiceClient(() => 'ws://cs.test/ws/voice');
 });
 afterEach(() => {
   client.dispose();

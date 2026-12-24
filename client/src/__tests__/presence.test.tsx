@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserName, cleanName, GONE_MS, IDLE_FADE_MS, idleOpacity, whoIsHere } from '../presence';
 import type { PresenceEvent } from '../protocol';
 import { initialState, reduce, type CsState } from '../store';
-import { Hud } from '../ui/Hud';
+import { People } from '../ui/People';
 import { smallSnapshot } from './fixtures';
 import { hello, live } from './live';
 
@@ -36,6 +36,19 @@ describe('who is here', () => {
   it('someone who looks at nothing is not drawn, but speaking does not move them', () => {
     expect(names(after(ev('ann', [10], 0), ev('ann', [], 1)), null, 2)).toEqual([]);
     expect(whoIsHere(after(ev('ann', [10], 0), ev('ann', [], 1, 'say')), null, 2)[0].focus).toBe(10);
+  });
+
+  it('the server says who is connected: they come with their place, and go at once', () => {
+    const list = (s: CsState, ...people: PresenceEvent[]) => reduce(s, { type: 'server', event: { type: 'people', people }, nowMs: 0 });
+    let s = list(initialState({ demo: false, server: 'x', self: 'me' }), ev('ann', [10], 5), ev('me', [], 5));
+    expect(names(s, null, 6)).toEqual(['ann']);
+    s = { ...s, follow: 3 };
+    // An older list does not undo what has been seen since.
+    s = reduce(s, { type: 'server', event: { type: 'presence', ...ev('ann', [11], 9) }, nowMs: 9 });
+    expect(list(s, ev('ann', [10], 5)).actors[3].focus).toBe(11);
+    s = list(s, ev('me', [], 5));
+    expect(names(s, null, 10)).toEqual([]);
+    expect([s.people, s.follow]).toEqual([[2], null]);
   });
 
   it('a replay shows who was here at that moment', () => {
@@ -81,8 +94,8 @@ describe('names', () => {
     const before = l.events().json().length;
     const box = document.body.appendChild(document.createElement('div'));
     const root = createRoot(box);
-    act(() => root.render(<Hud session={l.session} />));
-    act(() => [...box.querySelectorAll('button')].find((b) => b.textContent === 'ann')!.click());
+    act(() => root.render(<People session={l.session} />));
+    act(() => [...box.querySelectorAll('button')].find((b) => b.textContent === 'change')!.click());
     const input = box.querySelector('input')!;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' Ann B ');
@@ -98,7 +111,30 @@ describe('names', () => {
     expect(box.textContent).toContain('Ann B');
     expect(localStorage.getItem('codescape.name')).toBe('Ann B');
     expect(new URL(l.session.socketUrl('voice')).searchParams.get('name')).toBe('Ann B');
+    // The server has the last word, and a reconnection uses it.
+    act(() => l.events().message({ type: 'you', actor: 7, name: 'Ann' }));
+    expect(box.textContent).toContain('You are Ann');
+    expect(localStorage.getItem('codescape.name')).toBe('Ann');
+    expect(new URL(l.session.socketUrl('events')).searchParams.get('name')).toBe('Ann');
+    act(() => l.events().message({ type: 'you', actor: 8, name: 'guest-1' }));
+    expect(localStorage.getItem('codescape.name')).toBe('Ann');
     act(() => root.unmount());
     l.session.dispose();
+  });
+
+  it('a link sets the name for this visit only, whatever the server makes of it', () => {
+    vi.useFakeTimers();
+    localStorage.setItem('codescape.name', 'mine');
+    const l = live('?name=ann%3Cb%3E');
+    l.events().open();
+    l.events().message({ type: 'you', actor: 7, name: 'annb' });
+    expect(l.session.name).toBe('annb');
+    expect(localStorage.getItem('codescape.name')).toBe('mine');
+    l.session.dispose();
+  });
+
+  it('cannot hide or reverse text', () => {
+    expect(cleanName('a\u202eb\u200b\n c')).toBe('ab c');
+    expect([...cleanName('\u{1f600}'.repeat(60))!]).toHaveLength(40);
   });
 });

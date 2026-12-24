@@ -20,7 +20,7 @@ export function PttButton({ session }: { session: Session }) {
   const begin = () => {
     if (disabled || talking) return;
     if (!client.current) {
-      client.current = new VoiceClient(session.socketUrl('voice'));
+      client.current = new VoiceClient(() => session.socketUrl('voice'));
       client.current.onLevel = setLevel;
       // floor / caption / query / error frames share the ServerEvent shapes; the session
       // applies them exactly as it does the events socket's.

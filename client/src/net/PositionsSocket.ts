@@ -16,7 +16,7 @@ export class PositionsSocket {
   private readonly sock: ReconnectingSocket;
   private received = 0;
 
-  constructor(url: string, private readonly pipeline: FramePipeline, private readonly hooks: PositionsHooks) {
+  constructor(url: () => string, private readonly pipeline: FramePipeline, private readonly hooks: PositionsHooks) {
     this.sock = new ReconnectingSocket(url, {
       onStatus: hooks.onStatus,
       onMessage: (data) => this.onMessage(data),

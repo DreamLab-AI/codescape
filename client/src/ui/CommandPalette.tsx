@@ -4,6 +4,9 @@ import { splitCandidate } from '../commands';
 import type { Session } from '../session';
 import { dispatch, useCs } from '../store';
 
+/** How long a message about something that failed stays. */
+const ERROR_MS = 8000;
+
 export function CommandPalette({ session }: { session: Session }) {
   const [text, setText] = useState('');
   const [hist, setHist] = useState<string[]>([]);
@@ -13,7 +16,13 @@ export function CommandPalette({ session }: { session: Session }) {
   const asked = useCs((s) => s.asked);
   const errors = useCs((s) => s.errors);
   const lastError = errors.length ? errors[errors.length - 1] : null;
-  const showError = lastError && Date.now() - lastError.ts < 6000 ? lastError : null;
+  const [dismissed, setDismissed] = useState<typeof lastError>(null);
+  const showError = lastError !== dismissed ? lastError : null;
+  useEffect(() => {
+    if (!lastError) return;
+    const timer = setTimeout(() => setDismissed(lastError), ERROR_MS);
+    return () => clearTimeout(timer);
+  }, [lastError]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -111,7 +120,7 @@ export function CommandPalette({ session }: { session: Session }) {
               )}
             </>
           )}
-          {showError && <div className="cs-warn">{showError.message}</div>}
+          {showError && <div className="cs-warn" role="alert">{showError.message}</div>}
         </div>
       )}
     </div>

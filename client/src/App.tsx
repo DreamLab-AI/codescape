@@ -6,6 +6,7 @@ import { useCs } from './store';
 import { Captions } from './ui/Captions';
 import { CommandPalette } from './ui/CommandPalette';
 import { Hud } from './ui/Hud';
+import { People } from './ui/People';
 import { Inspector } from './ui/Inspector';
 import { Legend } from './ui/Legend';
 import { Repos } from './ui/Repos';
@@ -58,6 +59,7 @@ function Shell({ session }: { session: Session }) {
           <div className="cs-left">
             <Hud session={session} />
             <Agents />
+            <People session={session} />
             <Repos />
           </div>
           <div className="cs-right">

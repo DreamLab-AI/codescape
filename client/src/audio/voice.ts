@@ -59,7 +59,7 @@ export class VoiceClient {
   /** JSON frames from the server other than TTS framing (floor, listening, query, error). */
   onMessage?: (msg: { type: string } & Record<string, unknown>) => void;
 
-  constructor(private readonly url: string) {}
+  constructor(private readonly url: () => string) {}
 
   private ensureSocket(): ReconnectingSocket {
     if (!this.socket) {

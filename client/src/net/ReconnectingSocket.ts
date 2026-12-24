@@ -16,7 +16,8 @@ export class ReconnectingSocket {
   private stopped = false;
 
   constructor(
-    readonly url: string,
+    /** Asked for at every attempt: the name in it may have changed. */
+    private readonly url: () => string,
     private readonly hooks: SocketHooks,
     private readonly binaryType: BinaryType = 'arraybuffer',
   ) {}
@@ -50,7 +51,7 @@ export class ReconnectingSocket {
     this.hooks.onStatus?.('connecting', this.attempts);
     let ws: WebSocket;
     try {
-      ws = new WebSocket(this.url);
+      ws = new WebSocket(this.url());
     } catch (e) {
       this.hooks.onStatus?.('error', this.attempts, String(e));
       this.schedule();
