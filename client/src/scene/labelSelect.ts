@@ -1,83 +1,130 @@
 /**
- * Label budget: choose at most `max` labels by importance / distance², rejecting
- * any whose screen box overlaps an already accepted one on a 2D cell grid.
- * Pinned labels (focus, hover, selection) are placed first and always win.
+ * Which labels are drawn, and where: at most `max`, the best first, none over
+ * another, over a panel or a name tag, or cut by the edge of the screen. The
+ * labels of what is selected and pointed at are always drawn; they move aside
+ * if they have to. A label already shown stays unless a clearly better one
+ * wants its place, so names do not blink while the layout moves.
  */
 
+/** A box on screen, px from the top left. */
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface LabelCandidate {
-  /** Node index. */
+  /** Index into the caller's list. */
   index: number;
-  /** Screen-space anchor (px, origin top-left); the box is centred horizontally above it. */
+  /** The middle of the box's lower edge, screen px. */
   x: number;
   y: number;
   /** Box size in px. */
   w: number;
   h: number;
-  /** importance / distance² (higher wins). */
+  /** Higher wins. */
   score: number;
+  /** Always placed; moved aside rather than dropped. */
   pinned?: boolean;
   /** Only the first of a group to find room is placed. */
   group?: string;
   /** Placed only with the label of this group, whose box has the room for it. */
   after?: string;
+  /** May move this far sideways, in px, to keep clear of a panel or an edge. */
+  slide?: number;
+  /** What it is from one frame to the next. */
+  key?: string;
 }
 
 export interface SelectOptions {
   max: number;
   width: number;
   height: number;
-  /** Grid cell size in px. */
-  cell: number;
+  /** Nothing is drawn under these. */
+  panels?: readonly Box[];
+  /** Name tags: only pinned labels ignore them. */
+  tags?: readonly Box[];
+  /** Keys of the labels on screen now. */
+  shown?: ReadonlySet<string>;
 }
+
+/** A label to draw, moved by (dx, dy) px from where it was asked for. */
+export interface Placed {
+  index: number;
+  dx: number;
+  dy: number;
+  box: Box;
+}
+
+/** Room a label needs round it before it appears; once shown it may use this up. */
+const NEW_GAP = 4;
+/** A shown label counts for this much more than a new one. */
+const KEEP = 1.3;
 
 export function labelScore(importance: number, distance: number): number {
   const d = Math.max(1e-3, distance);
   return (0.05 + importance) / (d * d);
 }
 
-/**
- * Pure selection. Candidates are not mutated. Returns accepted node indices in
- * placement order (pinned first, then by score).
- */
-export function selectLabels(candidates: readonly LabelCandidate[], opt: SelectOptions): number[] {
-  const cols = Math.max(1, Math.ceil(opt.width / opt.cell));
-  const rows = Math.max(1, Math.ceil(opt.height / opt.cell));
-  const grid = new Uint8Array(cols * rows);
+export function overlaps(a: Box, b: Box, gap = 0): boolean {
+  return a.left < b.right + gap && a.right > b.left - gap && a.top < b.bottom + gap && a.bottom > b.top - gap;
+}
+
+const boxOf = (c: LabelCandidate, dx: number, dy: number): Box => ({ left: c.x - c.w / 2 + dx, right: c.x + c.w / 2 + dx, top: c.y - c.h + dy, bottom: c.y + dy });
+
+/** Candidates are not mutated. Returns the labels to draw, pinned ones first, then the best. */
+export function selectLabels(candidates: readonly LabelCandidate[], opt: SelectOptions): Placed[] {
+  const { width, height, panels = [], tags = [], shown } = opt;
+  const kept = (c: LabelCandidate) => c.key !== undefined && (shown?.has(c.key) ?? false);
   const order = candidates
-    .filter((c) => c.pinned || (c.x + c.w / 2 >= 0 && c.x - c.w / 2 <= opt.width && c.y >= 0 && c.y - c.h <= opt.height))
-    .slice()
-    .sort((a, b) => (a.pinned === b.pinned ? b.score - a.score : a.pinned ? -1 : 1));
-  const out: number[] = [];
-  const placed = new Map<string, LabelCandidate>();
+    .map((c) => ({ c, score: kept(c) ? c.score * KEEP : c.score }))
+    .sort((a, b) => Number(b.c.pinned ?? false) - Number(a.c.pinned ?? false) || b.score - a.score)
+    .map(({ c }) => c);
+  const out: Placed[] = [];
+  const groups = new Map<string, { c: LabelCandidate; at: Placed }>();
+  const onScreen = (b: Box) => b.left >= 0 && b.right <= width && b.top >= 0 && b.bottom <= height;
+  const clear = (b: Box, gap: number, over: readonly Box[]) => onScreen(b) && !panels.some((p) => overlaps(b, p)) && !over.some((t) => overlaps(b, t, gap)) && !out.some((o) => overlaps(b, o.box, gap));
+
+  /** Sideways moves that bring the box off the edges and panels, the shortest first. */
+  const sideways = (c: LabelCandidate, most: number): number[] => {
+    const spots = [c.x, c.w / 2, width - c.w / 2, ...panels.flatMap((p) => [p.left - c.w / 2 - 2, p.right + c.w / 2 + 2])];
+    return spots
+      .map((x) => x - c.x)
+      .filter((dx) => Math.abs(dx) <= most)
+      .sort((a, b) => Math.abs(a) - Math.abs(b));
+  };
+
   for (const c of order) {
     if (out.length >= opt.max && !c.pinned) break;
-    if (c.group !== undefined && placed.has(c.group)) continue;
+    if (c.group !== undefined && groups.has(c.group)) continue;
+    let at: Placed | null = null;
     if (c.after !== undefined) {
       // A second line goes with the first, wherever that one went.
-      const lead = placed.get(c.after);
-      if (!lead || Math.abs(lead.y - c.y) > c.h) continue;
-    }
-    const x0 = Math.floor((c.x - c.w / 2) / opt.cell);
-    const x1 = Math.floor((c.x + c.w / 2) / opt.cell);
-    const y0 = Math.floor((c.y - c.h) / opt.cell);
-    const y1 = Math.floor(c.y / opt.cell);
-    let free = true;
-    if (!c.pinned && c.after === undefined) {
-      for (let gy = Math.max(0, y0); gy <= Math.min(rows - 1, y1) && free; gy++) {
-        for (let gx = Math.max(0, x0); gx <= Math.min(cols - 1, x1); gx++) {
-          if (grid[gy * cols + gx]) {
-            free = false;
-            break;
-          }
-        }
+      const lead = groups.get(c.after);
+      if (!lead || Math.abs(lead.c.y - c.y) > c.h) continue;
+      const { dx, dy } = lead.at;
+      at = { index: c.index, dx, dy, box: boxOf(c, dx, dy) };
+    } else if (c.pinned) {
+      // Out of sight it is nobody's label; in sight it gets a place.
+      if (!overlaps(boxOf(c, 0, 0), { left: 0, top: 0, right: width, bottom: height }, c.h)) continue;
+      const step = c.h + 2;
+      for (const dy of [0, -step, step, -2 * step, 2 * step, -3 * step, 3 * step]) {
+        const dx = sideways(c, c.w).find((d) => clear(boxOf(c, d, dy), 0, []));
+        if (dx === undefined) continue;
+        at = { index: c.index, dx, dy, box: boxOf(c, dx, dy) };
+        break;
       }
+      at ??= { index: c.index, dx: 0, dy: 0, box: boxOf(c, 0, 0) };
+    } else {
+      const gap = kept(c) ? 0 : NEW_GAP;
+      const moves = c.slide ? sideways(c, c.slide) : [0];
+      const dx = moves.find((d) => clear(boxOf(c, d, 0), gap, tags));
+      if (dx === undefined) continue;
+      at = { index: c.index, dx, dy: 0, box: boxOf(c, dx, 0) };
     }
-    if (!free) continue;
-    for (let gy = Math.max(0, y0); gy <= Math.min(rows - 1, y1); gy++) {
-      for (let gx = Math.max(0, x0); gx <= Math.min(cols - 1, x1); gx++) grid[gy * cols + gx] = 1;
-    }
-    if (c.group !== undefined) placed.set(c.group, c);
-    out.push(c.index);
+    if (c.group !== undefined) groups.set(c.group, { c, at });
+    out.push(at);
   }
   return out;
 }

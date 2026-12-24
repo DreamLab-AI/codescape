@@ -59,7 +59,7 @@ describe('a small repository that never moves', () => {
     let camera: { position: { z: number } } | null = null;
     await act(async () => {
       const store = root.render(
-        <SceneContext.Provider value={{ session: l.session, frame }}>
+        <SceneContext.Provider value={{ session: l.session, frame, tags: new Map() }}>
           <FrameDriver />
           <CameraRig />
         </SceneContext.Provider>,

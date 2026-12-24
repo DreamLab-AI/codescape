@@ -5,6 +5,8 @@ import type { FrameState } from './frameState';
 export interface SceneCtx {
   session: Session;
   frame: FrameState;
+  /** Name tags by the node they are at; Labels.tsx places them. */
+  tags: Map<number, HTMLDivElement>;
 }
 
 export const SceneContext = createContext<SceneCtx | null>(null);

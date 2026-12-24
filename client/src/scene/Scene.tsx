@@ -114,7 +114,7 @@ export function renderer(defaults: Record<string, unknown>): THREE.WebGLRenderer
 
 export function SceneView({ session }: { session: Session }) {
   const frame = useMemo(() => new FrameState(), []);
-  const ctx = useMemo(() => ({ session, frame }), [session, frame]);
+  const ctx = useMemo(() => ({ session, frame, tags: new Map<number, HTMLDivElement>() }), [session, frame]);
   const map = useCs((s) => s.view === 'map');
   return (
     <Canvas

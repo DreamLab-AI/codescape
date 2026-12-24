@@ -15,8 +15,8 @@ import type { EstateMap } from '../map/estateMap';
 import { dispatch, useCs } from '../store';
 import { useScene } from './context';
 import { selectTier } from './lod';
-import { fitBox, fitCircle, freeArea, type Rect } from './mapView';
-import { panelRects } from './Presence';
+import type { Box } from './labelSelect';
+import { fitBox, fitCircle, freeArea, panelRects } from './mapView';
 
 interface View {
   position: THREE.Vector3;
@@ -40,7 +40,7 @@ const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 
 const still = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
 /** The box round the top-level discs. */
-export function mapBox(map: EstateMap): Rect {
+export function mapBox(map: EstateMap): Box {
   const b = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   for (const p of map.places) {
     if (p.depth > 0) continue;

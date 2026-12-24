@@ -1,5 +1,6 @@
 /** What the agent list and name tags show: pure functions over the store's actors. */
 import { GONE_MS, IDLE_FADE_MS } from './presence';
+import { overlaps, type Box } from './scene/labelSelect';
 import type { Actor, Feed } from './store';
 
 const DOING: Record<string, string> = {
@@ -84,44 +85,87 @@ export interface TagBox {
   /** The tag's size. */
   w: number;
   h: number;
+  /** Where it was last drawn: it stays there unless a much nearer place is free. */
+  last?: Shift | null;
 }
 
-/** A panel's edges, screen px. */
-export type PanelRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>;
+/** How far a tag is drawn from its usual place, px. */
+export interface Shift {
+  dx: number;
+  dy: number;
+}
 
-/** A tag's bottom edge is this far above its node. */
+/** What a tag must not cover. */
+export interface TagSurroundings {
+  panels: readonly Box[];
+  /** Labels no tag may cover: repositories, and what is selected or pointed at. */
+  firm?: readonly Box[];
+  /** Labels that give way when a tag has nowhere else to go. */
+  labels?: readonly Box[];
+}
+
+/** A tag's bottom edge is usually this far above its node. */
 export const TAG_LIFT = 34;
 const GAP = 2;
+/** Half the size of the ring round a node with someone at it. */
+const RING = 21;
+/** Furthest a tag goes from its usual place, in px: further, and it would name another. */
+const REACH = 150;
+
+/** A tag keeps its place unless one this much nearer is free. */
+const STAY = 40;
+
+const far = (s: Shift) => Math.abs(s.dx) + Math.abs(s.dy);
+
+/** Where a tag is drawn when moved by `at`. */
+export function tagRect(t: TagBox, at: Shift): Box {
+  const bottom = t.y - TAG_LIFT + at.dy;
+  return { left: t.x + at.dx - t.w / 2, right: t.x + at.dx + t.w / 2, top: bottom - t.h, bottom };
+}
 
 /**
- * How far to move each tag so that it is clear of the panels and the screen's
- * edges (sideways) and of the other tags (upwards; the lowest stays put). Null
- * hides it: its node is out of sight, or the nearest room would name another
- * place. The agent list still has the agent.
+ * How far to move each tag so that it is clear of panels, edges, labels, rings
+ * and the other tags: the nearest free place, above its node if it can. Null
+ * hides it: its node is out of sight, or no place near it is free.
  */
-export function placeTags(boxes: readonly TagBox[], panels: readonly PanelRect[], screen: { w: number; h: number }): ({ dx: number; dy: number } | null)[] {
-  const covered = (x: number, bottom: number, w: number, h: number) =>
-    panels.some((p) => x + w / 2 > p.left && x - w / 2 < p.right && bottom > p.top && bottom - h < p.bottom);
-  const out: ({ dx: number; dy: number } | null)[] = boxes.map(() => null);
-  const placed: TagBox[] = [];
+export function placeTags(boxes: readonly TagBox[], around: TagSurroundings, screen: { w: number; h: number }): (Shift | null)[] {
+  const { panels, firm = [], labels = [] } = around;
+  const out: (Shift | null)[] = boxes.map(() => null);
+  const inSight = (t: TagBox) => t.x >= 0 && t.y >= 0 && t.x <= screen.w && t.y <= screen.h && !panels.some((p) => t.x > p.left && t.x < p.right && t.y > p.top && t.y < p.bottom);
+  const rings = boxes.filter(inSight).map((t) => ({ left: t.x - RING, right: t.x + RING, top: t.y - RING, bottom: t.y + RING }));
+  const placed: Box[] = [];
+  // The lowest first, so that those above it move up and away.
   const order = boxes.map((_, i) => i).sort((a, b) => boxes[b].y - boxes[a].y || boxes[a].x - boxes[b].x);
   for (const i of order) {
-    const { x, y, w, h } = boxes[i];
-    if (x < 0 || y < 0 || x > screen.w || y > screen.h || covered(x, y, 0, 0)) continue;
-    const bottom = y - TAG_LIFT;
-    const side = [x, w / 2, screen.w - w / 2, ...panels.flatMap((p) => [p.left - GAP - w / 2, p.right + GAP + w / 2])]
-      .filter((c) => c >= w / 2 && c <= screen.w - w / 2 && Math.abs(c - x) <= w && !covered(c, bottom, w, h))
-      .sort((a, b) => Math.abs(a - x) - Math.abs(b - x))[0];
-    if (side === undefined) continue;
-    const box = { x: side, y: bottom, w, h };
-    for (;;) {
-      const hit = placed.find((p) => Math.abs(p.x - box.x) < (p.w + box.w) / 2 && box.y > p.y - p.h - GAP && box.y - box.h - GAP < p.y);
-      if (!hit) break;
-      box.y = hit.y - hit.h - GAP;
-    }
-    if (covered(box.x, box.y, w, h)) continue;
-    placed.push(box);
-    out[i] = { dx: box.x - x, dy: box.y - bottom };
+    const t = boxes[i];
+    if (!inSight(t)) continue;
+    const range = { left: t.x - t.w * 1.5, right: t.x + t.w * 1.5, top: t.y - TAG_LIFT - REACH - t.h, bottom: t.y + REACH + t.h };
+    const near = (l: readonly Box[]) => l.filter((b) => overlaps(range, b));
+    const hard = [near(panels), near(firm), near(rings), near(placed)].flat();
+    const soft = near(labels);
+    const free = (at: Shift, over: readonly Box[]) => {
+      const r = tagRect(t, at);
+      return r.left >= 0 && r.right <= screen.w && r.top >= 0 && r.bottom <= screen.h && !over.some((b) => overlaps(r, b, GAP));
+    };
+    const spots = tagSpots(t, near(panels), screen);
+    let at = spots.find((s) => free(s, hard) && free(s, soft)) ?? spots.find((s) => free(s, hard));
+    // Moving for a few pixels would only make it dance.
+    if (t.last && free(t.last, hard) && (!at || far(t.last) - far(at) < STAY)) at = t.last;
+    if (!at) continue;
+    placed.push(tagRect(t, at));
+    out[i] = at;
   }
   return out;
+}
+
+/** Places to try, the nearest first. */
+function tagSpots(t: TagBox, panels: readonly Box[], screen: { w: number }): Shift[] {
+  const across = [0, -t.w / 4, t.w / 4, -t.w / 2, t.w / 2, -t.w, t.w, t.w / 2 - t.x, screen.w - t.w / 2 - t.x];
+  for (const p of panels) across.push(p.left - GAP - t.w / 2 - t.x, p.right + GAP + t.w / 2 - t.x);
+  const up: number[] = [];
+  for (let d = 0; d <= REACH; d += 6) up.push(0 - d);
+  const under = TAG_LIFT + RING + GAP + 1 + t.h;
+  const down = [0, 6, 12, 24, 36].map((d) => under + d);
+  const near = across.filter((dx) => Math.abs(dx) <= t.w);
+  return [...up, ...down].flatMap((dy) => near.map((dx) => ({ dx, dy }))).sort((a, b) => far(a) - far(b));
 }

@@ -23,10 +23,18 @@ export interface LabelItem {
   node?: number;
   /** Extra room kept free under it, in px, for the label that comes `after`. */
   below?: number;
+  /** Width kept free, in px, when that label is wider than this one. */
+  wide?: number;
   /** At most one label of a group is placed: the same name in another spot. */
   group?: string;
   /** Printed only with the label of this group before it. */
   after?: string;
+  /** It may move this far sideways, in px, to clear a panel or an edge. */
+  slide?: number;
+  /** What it is from one frame to the next. */
+  key: string;
+  /** No name tag may cover it. */
+  firm?: boolean;
 }
 
 /** What the labels need to know of the frame. */
@@ -38,7 +46,6 @@ export interface LabelFrame {
   alpha: Float32Array;
   open: Float32Array;
   flags: Uint8Array;
-  visible: Uint8Array;
   drawn: Uint32Array;
   drawnCount: number;
   placeAlpha: Float32Array;
@@ -49,6 +56,8 @@ export interface LabelFrame {
 export const MAX_CHARS = 48;
 /** Radii in px from which a folder, a file and a symbol are named. */
 const NAMED = { folder: 30, file: 9, symbol: 7 };
+/** A name beside the chosen folder is dimmed, but still to be read. */
+const DIMMEST = 0.65;
 
 const WHITE = [0.95, 0.97, 1] as const;
 const FOLDER = [0.72, 0.8, 0.94] as const;
@@ -70,26 +79,27 @@ export function mapLabels(f: LabelFrame, pxPerUnit: (x: number, y: number) => nu
   const nodes = model.snapshot.nodes;
   const out: LabelItem[] = [];
   map.places.forEach((p, k) => {
-    const alpha = f.placeAlpha[k];
-    if (!alpha) return;
+    if (!f.placeAlpha[k]) return;
+    const alpha = Math.max(DIMMEST, f.placeAlpha[k]);
     const r = p.r * pxPerUnit(p.x, p.y);
     const picked = k === f.place || k === f.hoverPlace;
     if (p.depth === 0) {
       const group = `p${k}`;
       const px = r > 90 ? 18 : 15;
       const rgb = picked ? CHOSEN : WHITE;
-      const name = { text: clip(p.path === '.' ? 'files at the root' : p.name), z: 0, x: p.x, px, rgb, alpha, group, below: 16, score: 1e6 + r };
-      const stats = { text: placeStats(p), z: 0, x: p.x, px: 11.5, rgb: picked ? CHOSEN : DIM, alpha, after: group, score: 1e6 + r };
+      const size = placeStats(p);
+      const name = { text: clip(p.path === '.' ? 'files at the root' : p.name), z: 0, x: p.x, px, rgb, alpha, group, below: 16, wide: width(size, 11.5), score: 1e6 + r, pinned: picked, firm: true, slide: r };
+      const stats = { text: size, z: 0, x: p.x, px: 11.5, rgb: picked ? CHOSEN : DIM, alpha, after: group, score: 1e6 + r, firm: true };
       // Above the disc; below it when a neighbour's name is there already.
-      out.push({ ...name, y: p.y + p.r, lift: 24 }, { ...stats, y: p.y + p.r, lift: 9 });
-      out.push({ ...name, y: p.y - p.r, lift: -13 }, { ...stats, y: p.y - p.r, lift: -28 });
+      out.push({ ...name, key: `${p.path}^`, y: p.y + p.r, lift: 24 }, { ...stats, key: `${p.path}^#`, y: p.y + p.r, lift: 9 });
+      out.push({ ...name, key: `${p.path}_`, y: p.y - p.r, lift: -13 }, { ...stats, key: `${p.path}_#`, y: p.y - p.r, lift: -28 });
     } else if (r > NAMED.folder || picked) {
       const px = p.depth === 1 ? 13.5 : 12.5;
       let text = clip(p.name, 30);
       // A name much wider than its disc would be read as its neighbour's.
       if (!picked && width(text, px) > r * 2.3) text = clip(p.name.slice(p.name.lastIndexOf('/') + 1), 30);
       if (!picked && width(text, px) > r * 2.3) return;
-      out.push({ text: k === f.hoverPlace ? `${text} · ${placeStats(p)}` : text, x: p.x, y: p.y + p.r, z: 0, lift: 0, px, rgb: picked ? CHOSEN : FOLDER, alpha, score: 1e4 / (p.depth + 1) + r, pinned: picked, group: `p${k}` });
+      out.push({ text: k === f.hoverPlace ? `${text} · ${placeStats(p)}` : text, x: p.x, y: p.y + p.r, z: 0, lift: 0, px, rgb: picked ? CHOSEN : FOLDER, alpha, score: 1e4 / (p.depth + 1) + r, pinned: picked, group: `p${k}`, key: p.path });
     }
   });
   const marked = FLAG_SELECTED | FLAG_HOVER | FLAG_HIGHLIGHT;
@@ -109,7 +119,7 @@ export function mapLabels(f: LabelFrame, pxPerUnit: (x: number, y: number) => nu
     // A name far wider than its dot lies over others: pointing at the dot gives it.
     if (!flags && r < 22 && width(text, px) > r * 5) continue;
     const lift = f.open[i] > 0.3 ? r + 8 : fits ? 0 : -(Math.max(r, 5) + 9);
-    out.push({ node: i, text, x, y, z, lift, px, rgb: flags ? CHOSEN : file ? FILE : DIM, alpha: flags ? 1 : f.alpha[i], score: (flags ? 5e3 : 0) + r, pinned });
+    out.push({ node: i, text, x, y, z, lift, px, rgb: flags ? CHOSEN : file ? FILE : DIM, alpha: flags ? 1 : f.alpha[i], score: (flags ? 5e3 : 0) + r, pinned, key: `n${model.ids[i]}` });
   }
   return out;
 }

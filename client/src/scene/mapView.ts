@@ -1,5 +1,6 @@
 /** Geometry of looking at the map: the plane z = 0 seen by a perspective camera. */
 import * as THREE from 'three';
+import type { Box } from './labelSelect';
 
 /** Screen pixels per world unit at (x, y, 0). */
 export function pxPerUnit(cam: THREE.PerspectiveCamera, height: number, x: number, y: number): number {
@@ -14,16 +15,18 @@ export function groundPoint(cam: THREE.PerspectiveCamera, fx: number, fy: number
   return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
 }
 
-export interface Rect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
+/** Where the panels are, relative to the canvas. */
+export function panelRects(canvas: Element): Box[] {
+  const o = canvas.getBoundingClientRect();
+  return Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
+  });
 }
 
 /** The largest upright part of the screen the panels leave free: between the side ones, below the top, above the bottom. */
-export function freeArea(size: { w: number; h: number }, panels: readonly Rect[]): Rect {
-  const free: Rect = { left: 0, top: 0, right: size.w, bottom: size.h };
+export function freeArea(size: { w: number; h: number }, panels: readonly Box[]): Box {
+  const free: Box = { left: 0, top: 0, right: size.w, bottom: size.h };
   for (const p of panels) {
     const w = p.right - p.left;
     const h = p.bottom - p.top;
@@ -45,7 +48,7 @@ export function freeArea(size: { w: number; h: number }, panels: readonly Rect[]
  * Where to look straight down so that the circle fills `share` of the free
  * area. Returns the camera's target and its distance from it.
  */
-export function fitCircle(c: { x: number; y: number; r: number }, fovDeg: number, size: { w: number; h: number }, free: Rect, share = 0.94): { x: number; y: number; distance: number } {
+export function fitCircle(c: { x: number; y: number; r: number }, fovDeg: number, size: { w: number; h: number }, free: Box, share = 0.94): { x: number; y: number; distance: number } {
   const room = Math.min(free.right - free.left, free.bottom - free.top) * share;
   const px = room / 2 / Math.max(1e-6, c.r); // pixels per world unit
   const distance = size.h / 2 / Math.tan((fovDeg * Math.PI) / 360) / px;
@@ -55,7 +58,7 @@ export function fitCircle(c: { x: number; y: number; r: number }, fovDeg: number
 }
 
 /** As `fitCircle`, for a box: an estate is wider than it is tall. */
-export function fitBox(b: Rect, fovDeg: number, size: { w: number; h: number }, free: Rect, share = 0.96): { x: number; y: number; distance: number } {
+export function fitBox(b: Box, fovDeg: number, size: { w: number; h: number }, free: Box, share = 0.96): { x: number; y: number; distance: number } {
   const px = Math.min((free.right - free.left) / Math.max(1e-6, b.right - b.left), (free.bottom - free.top) / Math.max(1e-6, b.bottom - b.top)) * share;
   const r = Math.min(free.right - free.left, free.bottom - free.top) / 2 / px;
   return fitCircle({ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2, r }, fovDeg, size, free, 1);

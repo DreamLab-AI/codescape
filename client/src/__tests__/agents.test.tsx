@@ -193,7 +193,7 @@ describe('name tags', () => {
   it('are stacked upwards until none overlaps another', () => {
     const boxes = [0, 1, 2, 3].map((i) => tag(700 + i * 5, 500, 80));
     boxes.push(tag(1100, 500, 80));
-    const at = placeTags(boxes, [], screen);
+    const at = placeTags(boxes, { panels: [] }, screen);
     expect(at[4]).toEqual({ dx: 0, dy: 0 });
     const rects = boxes.map((b, i) => drawn(b, at[i]!));
     for (let i = 0; i < rects.length; i++) for (let j = 0; j < i; j++) expect(apart(rects[i], rects[j])).toBe(true);
@@ -202,7 +202,7 @@ describe('name tags', () => {
 
   it('move sideways off a panel, and keep clear of each other there', () => {
     const boxes = [tag(357, 680), tag(360, 676), tag(1250, 600), tag(1590, 200)];
-    const at = placeTags(boxes, panels, screen);
+    const at = placeTags(boxes, { panels }, screen);
     const rects = boxes.map((b, i) => drawn(b, at[i]!));
     for (const r of rects) {
       for (const p of panels) expect(apart(r, p)).toBe(true);
@@ -213,7 +213,29 @@ describe('name tags', () => {
   });
 
   it('are hidden when their node is behind a panel or off the screen, or no room is near', () => {
-    const boxes = [tag(100, 500), tag(700, 1020), tag(-5, 100), tag(800, 100)];
-    expect(placeTags(boxes, panels, screen)).toEqual([null, null, null, null]);
+    const boxes = [tag(100, 500), tag(700, 1020), tag(-5, 100)];
+    expect(placeTags(boxes, { panels }, screen)).toEqual([null, null, null]);
+    expect(placeTags([tag(700, 500)], { panels, firm: [{ left: 0, top: 0, right: 1600, bottom: 1000 }] }, screen)).toEqual([null]);
+  });
+
+  it('go under the node when a panel is right above it', () => {
+    const [at] = placeTags([tag(800, 100)], { panels }, screen);
+    expect(drawn(tag(800, 100), at!).top).toBeGreaterThan(100 + 20);
+  });
+
+  it('go between the labels, and over a lesser one only when there is no other place', () => {
+    const t = tag(700, 500, 100);
+    const label = { left: 640, top: 440, right: 760, bottom: 468 };
+    const [at] = placeTags([t], { panels: [], labels: [label] }, screen);
+    expect(apart(drawn(t, at!), label)).toBe(true);
+    const everywhere = { left: 0, top: 0, right: 1600, bottom: 1000 };
+    expect(placeTags([t], { panels: [], firm: [label], labels: [label, everywhere] }, screen)[0]).not.toBeNull();
+    expect(apart(drawn(t, placeTags([t], { panels: [], firm: [label], labels: [label, everywhere] }, screen)[0]!), label)).toBe(true);
+  });
+
+  it('stay where they are for a small gain, and come back for a large one', () => {
+    const t = tag(700, 500, 100);
+    expect(placeTags([{ ...t, last: { dx: 0, dy: -30 } }], { panels: [] }, screen)[0]).toEqual({ dx: 0, dy: -30 });
+    expect(placeTags([{ ...t, last: { dx: 0, dy: -90 } }], { panels: [] }, screen)[0]).toEqual({ dx: 0, dy: 0 });
   });
 });

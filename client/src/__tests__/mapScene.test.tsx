@@ -204,10 +204,11 @@ describe('names on the map', () => {
   });
   it('place a name once, with its second line where it went', () => {
     const at = (index: number, y: number, extra: object) => ({ index, x: 100, y, w: 60, h: 20, score: 1, ...extra });
-    const opt = { max: 9, width: 500, height: 500, cell: 5 };
+    const opt = { max: 9, width: 500, height: 500 };
     const both = [at(1, 100, { group: 'a', h: 36 }), at(2, 100, { after: 'a', h: 14 }), at(3, 300, { group: 'a', h: 36 }), at(4, 300, { after: 'a', h: 14 })];
-    expect(selectLabels(both, opt)).toEqual([1, 2]);
-    expect(selectLabels([at(0, 100, { score: 9 }), ...both], opt)).toEqual([0, 3, 4]);
+    const placed = (c: Parameters<typeof selectLabels>[0]) => selectLabels(c, opt).map((p) => p.index);
+    expect(placed(both)).toEqual([1, 2]);
+    expect(placed([at(0, 100, { score: 9 }), ...both])).toEqual([0, 3, 4]);
   });
 });
 

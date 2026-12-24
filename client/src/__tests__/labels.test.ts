@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { labelScore, selectLabels, topK, type LabelCandidate } from '../scene/labelSelect';
+import { labelScore, overlaps, selectLabels, topK, type Box, type LabelCandidate, type SelectOptions } from '../scene/labelSelect';
 
-const opt = { max: 300, width: 1000, height: 800, cell: 10 };
-const c = (index: number, x: number, y: number, score: number, extra: Partial<LabelCandidate> = {}): LabelCandidate => ({ index, x, y, w: 60, h: 16, score, ...extra });
+const opt: SelectOptions = { max: 300, width: 1000, height: 800 };
+const c = (index: number, x: number, y: number, score: number, extra: Partial<LabelCandidate> = {}): LabelCandidate => ({ index, x, y, w: 60, h: 16, score, key: `k${index}`, ...extra });
+const chosen = (cands: LabelCandidate[], more: Partial<SelectOptions> = {}) => selectLabels(cands, { ...opt, ...more }).map((p) => p.index);
+const none = (boxes: Box[]) => boxes.every((a, i) => boxes.every((b, j) => j <= i || !overlaps(a, b)));
 
 describe('label selection', () => {
   it('scores by importance over distance squared', () => {
@@ -11,31 +13,56 @@ describe('label selection', () => {
     expect(labelScore(0.9, 10)).toBeGreaterThan(labelScore(0.1, 10));
   });
 
-  it('rejects overlapping boxes, keeping the higher score', () => {
-    const out = selectLabels([c(1, 100, 100, 1), c(2, 110, 102, 5), c(3, 400, 100, 0.5)], opt);
-    expect(out).toEqual([2, 3]);
+  it('keeps the best of those that overlap, and all that do not', () => {
+    expect(chosen([c(1, 100, 100, 1), c(2, 110, 102, 5), c(3, 400, 100, 0.5)])).toEqual([2, 3]);
+    expect(chosen([c(1, 100, 100, 1), c(2, 100, 140, 1), c(3, 300, 100, 1)]).sort()).toEqual([1, 2, 3]);
   });
 
-  it('keeps boxes that are clear of each other on the grid', () => {
-    const out = selectLabels([c(1, 100, 100, 1), c(2, 100, 140, 1), c(3, 300, 100, 1)], opt);
-    expect(out.sort()).toEqual([1, 2, 3]);
+  it('never lets two overlap, however many there are', () => {
+    let seed = 5;
+    const r = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const many = Array.from({ length: 3000 }, (_, i) => c(i, r() * 1000, r() * 800, r(), { w: 20 + r() * 200, pinned: i < 2, slide: i % 50 ? undefined : 80 }));
+    const out = selectLabels(many, { ...opt, panels: [{ left: 0, top: 0, right: 270, bottom: 500 }], tags: [{ left: 500, top: 300, right: 600, bottom: 330 }] });
+    expect(out.length).toBeGreaterThan(50);
+    expect(none(out.map((p) => p.box))).toBe(true);
   });
 
-  it('lets pinned labels (focus/hover) win even over higher scores', () => {
-    const out = selectLabels([c(1, 100, 100, 100), c(2, 105, 100, 0, { pinned: true })], opt);
-    expect(out).toEqual([2]);
+  it('always draws what is selected and pointed at, one beside the other', () => {
+    const out = selectLabels([c(1, 100, 100, 100), c(2, 105, 100, 1, { pinned: true }), c(3, 102, 104, 0, { pinned: true })], opt);
+    expect(out.map((p) => p.index)).toEqual([2, 3]);
+    expect(none(out.map((p) => p.box))).toBe(true);
   });
 
-  it('places pinned labels even when they collide with each other', () => {
-    const out = selectLabels([c(1, 100, 100, 0, { pinned: true }), c(2, 100, 100, 0, { pinned: true })], opt);
-    expect(out.sort()).toEqual([1, 2]);
+  it('moves the label of what is pointed at off a panel and the edge', () => {
+    const panel = { left: 0, top: 0, right: 270, bottom: 800 };
+    const out = selectLabels([c(1, 280, 300, 1, { pinned: true, w: 100 }), c(2, 990, 300, 0, { pinned: true, w: 100 })], { ...opt, panels: [panel] });
+    expect(out[0].box.left).toBeGreaterThanOrEqual(270);
+    expect(out[1].box.right).toBeLessThanOrEqual(1000);
   });
 
-  it('caps at max and drops off-screen candidates', () => {
-    const many: LabelCandidate[] = [];
-    for (let k = 0; k < 2000; k++) many.push({ index: k, x: (k % 40) * 25 + 10, y: Math.floor(k / 40) * 20 + 20, w: 8, h: 8, score: Math.random() });
-    expect(selectLabels(many, { ...opt, max: 300 }).length).toBe(300);
-    expect(selectLabels([c(1, -500, 100, 1), c(2, 100, 5000, 1)], opt)).toEqual([]);
+  it('draws none that a panel, a name tag or the edge would cut', () => {
+    const box = { left: 80, top: 80, right: 95, bottom: 90 };
+    expect(chosen([c(1, 100, 100, 1)], { panels: [box] })).toEqual([]);
+    expect(chosen([c(1, 100, 100, 1)], { tags: [box] })).toEqual([]);
+    expect(chosen([c(1, 100, 100, 1, { pinned: true })], { tags: [box] })).toEqual([1]);
+    expect(chosen([c(1, 20, 100, 1), c(2, 100, 5000, 1)])).toEqual([]);
+    expect(selectLabels([c(1, 20, 100, 1, { slide: 40 })], opt)[0].dx).toBeCloseTo(10);
+  });
+
+  it('a label on screen holds its place against one only a little better', () => {
+    const pair = [c(1, 100, 100, 1), c(2, 110, 100, 1.2)];
+    expect(chosen(pair)).toEqual([2]);
+    expect(chosen(pair, { shown: new Set(['k1']) })).toEqual([1]);
+    expect(chosen([pair[0], c(2, 110, 100, 2)], { shown: new Set(['k1']) })).toEqual([2]);
+    // Two that just touch: both stay if they were there, but the second does not appear.
+    const close = [c(1, 100, 100, 2), c(2, 162, 100, 1)];
+    expect(chosen(close)).toEqual([1]);
+    expect(chosen(close, { shown: new Set(['k1', 'k2']) })).toEqual([1, 2]);
+  });
+
+  it('stops at the most it may draw', () => {
+    const many = Array.from({ length: 2000 }, (_, k) => c(k, (k % 40) * 24 + 20, Math.floor(k / 40) * 15 + 20, 1, { w: 8, h: 8 }));
+    expect(chosen(many)).toHaveLength(300);
   });
 
   it('topK keeps the k best without a full sort', () => {
