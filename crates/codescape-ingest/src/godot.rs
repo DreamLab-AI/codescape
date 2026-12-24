@@ -525,4 +525,28 @@ mod tests {
             .iter()
             .any(|(u, v, _)| u == "file:b.gd" && v == "file:a.gd"));
     }
+
+    #[test]
+    fn a_script_says_what_it_declares_and_never_links_to_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        put(r, "project.godot", "");
+        put(r, "a.gd", "class_name A\nconst ME = preload(\"res://a.gd\")\nfunc f():\n\tconst INNER = 1\n\tself.g()\n\tf()\nfunc g():\n\tA.f()\nclass Row:\n\tvar v = g()\n");
+        put(r, "b.gd", "extends A\n");
+        let out = records(r, &["a.gd".into(), "b.gd".into()], &Graph::new(true, false));
+        let named = |k: &str| out.nodes.iter().any(|(id, _)| id == k);
+        assert!(named("file:a.gd#ME") && !named("file:a.gd#INNER"));
+        let edges: BTreeSet<(&str, &str, &str)> = out
+            .edges
+            .iter()
+            .map(|(u, v, a)| {
+                let relation = a["relation"].as_str().unwrap();
+                (u.as_str().unwrap(), relation, v.as_str().unwrap())
+            })
+            .collect();
+        assert!(edges.contains(&("file:a.gd#f", "calls", "file:a.gd#g")));
+        assert!(edges.contains(&("file:a.gd#Row", "calls", "file:a.gd#g")));
+        assert!(edges.contains(&("file:b.gd", "inherits", "file:a.gd")));
+        assert!(edges.iter().all(|(u, _, v)| u != v), "{edges:?}");
+    }
 }

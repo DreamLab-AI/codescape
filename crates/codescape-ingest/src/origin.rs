@@ -453,4 +453,27 @@ mod tests {
         assert_eq!(of("one/src/c.rs"), None);
         assert_eq!(of("two/gone.rs"), None);
     }
+
+    #[test]
+    fn typed_files_and_late_mentions_are_the_repositorys_own() {
+        let typed = "function a(b) {\n  return b + 1;\n}\n".repeat(100);
+        assert_eq!(by_text("a.js", typed.as_bytes()), None);
+        let short = "a(b);".repeat(100);
+        assert_eq!(by_text("a.js", short.as_bytes()), None, "one short line");
+        let late = format!("{}// @generated\n", "fn a() {}\n".repeat(NOTICE_LINES));
+        assert_eq!(by_text("a.rs", late.as_bytes()), None);
+        assert_eq!(by_path("a/api.generated.ts"), Some(Origin::Generated));
+        assert_eq!(by_path("a/Vendor/x.c"), Some(Origin::Vendored));
+    }
+
+    #[test]
+    fn the_last_matching_line_of_a_gitattributes_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rules = "*.c linguist-vendored\na.c -linguist-vendored\n";
+        std::fs::write(tmp.path().join(".gitattributes"), rules).unwrap();
+        let mut at = Attributes::default();
+        assert_eq!(at.mark(tmp.path(), Path::new("a.c")), Some(Mark::Own));
+        let b = at.mark(tmp.path(), Path::new("b.c"));
+        assert_eq!(b, Some(Mark::Is(Origin::Vendored)));
+    }
 }

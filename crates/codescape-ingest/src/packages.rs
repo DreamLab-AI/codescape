@@ -546,4 +546,41 @@ mod tests {
         assert!(p.allows("app/esm/a.js", "lib/ui/index.js"));
         assert!(p.allows("web/a.ts", "lib/ui/index.ts"), "through net");
     }
+
+    #[test]
+    fn a_copy_in_the_same_repository_is_what_was_asked_for() {
+        let (tmp, names) = tree(&[
+            (
+                "app/Cargo.toml",
+                "[package]\nname='app'\n[dependencies]\nlog='1'\n",
+            ),
+            ("app/vendor/log/Cargo.toml", "[package]\nname='log'\n"),
+            ("lib/Cargo.toml", "[package]\nname='log'\n"),
+        ]);
+        let members = ["app", "lib"].map(String::from).into();
+        let p = Packages::read(tmp.path(), &names, members, |d| d.contains("vendor"));
+        assert_eq!(p.dependencies.len(), 1);
+        assert_eq!(p.packages[p.dependencies[0].1].dir, "app/vendor/log");
+    }
+
+    #[test]
+    fn loose_rust_files_and_tests_of_two_crates() {
+        let (p, _) = found(
+            &[
+                (
+                    "app/a/Cargo.toml",
+                    "[package]\nname='a'\n[dependencies]\nb = { path = '../b' }\n",
+                ),
+                ("app/b/Cargo.toml", "[package]\nname='b'\n"),
+            ],
+            &["app", "lib"],
+        );
+        assert!(
+            p.allows("app/build/x.rs", "app/build/y.rs"),
+            "no crate to ask"
+        );
+        assert!(!p.allows("app/build/x.rs", "lib/y.rs"));
+        assert!(p.allows("app/a/tests/x.rs", "app/b/src/lib.rs"));
+        assert!(!p.allows("app/a/tests/x.rs", "app/b/tests/y.rs"));
+    }
 }
