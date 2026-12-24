@@ -6,7 +6,7 @@ import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from '
 import { familyId, shortName } from '../agents';
 import type { Session } from '../session';
 import { dispatch, useCs, type Actor } from '../store';
-import { clock, howMuch, howOften, when, workRows, type WorkRow } from '../work';
+import { clock, howMuch, howOften, when, useWorkShown, type WorkRow } from '../work';
 import { useNow } from './useNow';
 import { Who } from './Who';
 
@@ -15,13 +15,16 @@ const AGAIN_MS = 1000;
 /** Times written out under the chosen file. */
 const TIMES = 30;
 
+/** Marks the file on the map while its row is pointed at or walked over. */
+const point = (node: number | null) => dispatch({ type: 'hover', id: node });
+
 const Row = memo(function Row({ row, here, tab, known, day, go }: { row: WorkRow; here: boolean; tab: boolean; known: boolean; day: string; go: (row: WorkRow) => void }) {
   const cut = row.path.lastIndexOf('/') + 1;
   const now = Date.parse(day);
   const last = row.times[row.times.length - 1];
   return (
     <li>
-      <button className={`cs-step${here ? ' cs-on' : ''}`} aria-current={here || undefined} aria-disabled={!known || undefined} tabIndex={tab ? 0 : -1} title={row.path} onClick={() => known && go(row)}>
+      <button className={`cs-step${here ? ' cs-on' : ''}`} aria-current={here || undefined} aria-disabled={!known || undefined} tabIndex={tab ? 0 : -1} title={row.path} onClick={() => known && go(row)} onPointerEnter={() => point(row.node)} onPointerLeave={() => point(null)} onFocus={() => point(row.node)} onBlur={() => point(null)}>
         <span className="cs-num">{row.n}</span>
         <span className="cs-step-name">
           <bdi>{row.path.slice(cut)}</bdi>
@@ -39,6 +42,7 @@ const Row = memo(function Row({ row, here, tab, known, day, go }: { row: WorkRow
             .slice(-TIMES)
             .map((t) => `${t.changed ? 'changed' : 'read'} ${clock(t.ts, now, true)}`)
             .join(' · ')}
+          {row.changed > 0 && <div>“Changed” is changed or tried to change: a failed edit is reported like any other.</div>}
         </div>
       )}
     </li>
@@ -87,16 +91,66 @@ function Panel({ session, id }: { session: Session; id: number }) {
     };
   }, [id]);
 
-  const rows = useMemo(() => (data ? workRows(data, until) : []), [data, until]);
+  const { rows, whole, from, to } = useWorkShown();
   const file = useMemo(() => {
     const i = selection === null ? undefined : model?.index.get(selection);
     if (i === undefined) return null;
     return model!.ids[model!.tier[i] === 2 ? model!.parent[i] : i] ?? null;
   }, [selection, model]);
   const here = rows.findIndex((r) => r.node === file);
+  const atEnd = useCs((s) => s.work?.at == null);
+  /** A key or a choice moved the list last: the scrolling that causes is not the reader's. */
+  const led = useRef(false);
+  const total = rows.length;
+  // A long history opens at its end and stays there while the agent works, until it is moved.
+  useEffect(() => {
+    if (!whole && atEnd) list.current?.lastElementChild?.scrollIntoView?.({ block: 'end' });
+  }, [whole, total, atEnd]);
+  // The map moves along with the list. On a phone it is the sheet that scrolls, so listen above both.
+  useEffect(() => {
+    if (whole) return;
+    let frame = 0;
+    const look = (scroller: Element) => {
+      const items = list.current?.children;
+      if (led.current || !items?.length) return;
+      const box = scroller.getBoundingClientRect();
+      const head = list.current!.parentElement!.querySelector('.cs-work-head')!.getBoundingClientRect();
+      /** The first row that ends below `y`. */
+      const rowBelow = (y: number) => {
+        let [lo, hi] = [0, items.length - 1];
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (items[mid].getBoundingClientRect().bottom > y) hi = mid;
+          else lo = mid + 1;
+        }
+        return lo;
+      };
+      const top = Math.max(box.top, head.bottom);
+      const end = items[items.length - 1].getBoundingClientRect().top < box.bottom;
+      dispatch({ type: 'work_at', at: end ? null : rowBelow((top + box.bottom) / 2) });
+    };
+    const scrolled = (e: Event) => {
+      const scroller = e.target;
+      if (!(scroller instanceof Element) || !scroller.contains(list.current)) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => look(scroller));
+    };
+    const byHand = () => (led.current = false);
+    const hands = ['wheel', 'touchmove', 'pointerdown'];
+    for (const name of hands) document.addEventListener(name, byHand, { capture: true, passive: true });
+    document.addEventListener('scroll', scrolled, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('scroll', scrolled, true);
+      for (const name of hands) document.removeEventListener(name, byHand, true);
+    };
+  }, [whole]);
+  useEffect(() => () => point(null), []);
   useEffect(() => {
     if (here < 0) return;
     setAt(here);
+    led.current = true;
+    dispatch({ type: 'work_at', at: here });
     list.current?.children[here]?.scrollIntoView?.({ block: 'nearest' });
   }, [here]);
   const go = useMemo(() => (row: WorkRow) => dispatch({ type: 'select', id: row.node, fly: true }), []);
@@ -110,12 +164,17 @@ function Panel({ session, id }: { session: Session; id: number }) {
       close();
       return;
     }
-    if (!list.current?.contains(e.target as Node)) return;
+    if (!list.current?.contains(e.target as Node)) {
+      led.current = false;
+      return;
+    }
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, PageDown: at + 10, PageUp: at - 10, Home: 0, End: rows.length - 1 }[e.key];
     if (to === undefined || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     const next = Math.min(rows.length - 1, Math.max(0, to));
     setAt(next);
+    led.current = true;
+    dispatch({ type: 'work_at', at: next === rows.length - 1 ? null : next });
     list.current.children[next]?.querySelector('button')?.focus();
   };
   const day = new Date(now).toDateString();
@@ -123,22 +182,29 @@ function Panel({ session, id }: { session: Session; id: number }) {
   const counted = until === null && data ? data : { changed: rows.filter((r) => r.changed).length, read: rows.filter((r) => !r.changed).length };
   return (
     <div className="cs-panel cs-work" role="region" aria-label="What an agent did" ref={box} tabIndex={-1} onKeyDown={keys}>
-      <div className="cs-section cs-work-head">
-        What it did
-        {rows.length > 0 && (
-          <button className="cs-link" onClick={() => dispatch({ type: 'camera', kind: 'work' })}>
-            show the whole path
+      <div className="cs-work-head">
+        <div className="cs-section">
+          What it did
+          {rows.length > 0 && (
+            <button className="cs-link" onClick={() => dispatch({ type: 'camera', kind: 'work' })}>
+              show the whole path
+            </button>
+          )}
+          <button className="cs-x" aria-label="Close what the agent did" onClick={close}>
+            ×
           </button>
-        )}
-        <button className="cs-x" aria-label="Close what the agent did" onClick={close}>
-          ×
-        </button>
-      </div>
-      {actor && (
-        <div className="cs-insp-label">
-          <Who actor={actor} colour={colour} />
         </div>
-      )}
+        {actor && (
+          <div className="cs-insp-label">
+            <Who actor={actor} colour={colour} />
+          </div>
+        )}
+        {!whole && (
+          <div className="cs-dim cs-small cs-window">
+            on the map: files {from + 1} to {to} of {total}
+          </div>
+        )}
+      </div>
       {error && !data && (
         <div className="cs-small cs-warn" role="status">
           The server did not say what it did: {error}
@@ -165,6 +231,7 @@ function Panel({ session, id }: { session: Session; id: number }) {
               </button>
             )}
           </div>
+          {!whole && <div className="cs-dim cs-small">Lines join the files in the order it first came to them. Scroll, or use the arrow keys, to move along.</div>}
           <ol ref={list} className="cs-steps" aria-label="Files, in the order it came to them">
             {rows.map((r, k) => (
               <Row key={r.path} row={r} here={k === here} tab={k === Math.min(at, rows.length - 1)} known={model?.index.has(r.node) ?? false} day={day} go={go} />

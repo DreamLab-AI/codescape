@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { placeTags, tagRect, type Shift, type TagBox } from '../agents';
 import { whoIsHere } from '../presence';
 import { useCs } from '../store';
-import { workRows } from '../work';
+import { useWorkShown } from '../work';
 import { useScene } from './context';
 import { FLAG_HIGHLIGHT, FLAG_HOVER, FLAG_SELECTED } from './frameState';
 import { labelScore, selectLabels, topK, type Box, type LabelCandidate, type Placed, type SelectOptions } from './labelSelect';
@@ -143,8 +143,7 @@ export function Labels() {
   const model = useCs((s) => s.model);
   const actors = useCs((s) => s.actors);
   const work = useCs((s) => s.work?.data ?? null);
-  const until = useCs((s) => (s.timeline.mode === 'live' ? null : s.timeline.t));
-  const steps = useMemo(() => (work ? workRows(work, until) : []), [work, until]);
+  const did = useWorkShown();
   const { size, camera, invalidate } = useThree();
   const atlas = useMemo(() => buildGlyphAtlas(), []);
   const capacity = MAX_LABELS * MAX_CHARS + 64 * MAX_CHARS;
@@ -234,7 +233,7 @@ export function Labels() {
     if (lookAtPanels.ready(performance.now())) panels.current = panelRects(gl.domElement);
     camera.updateMatrixWorld();
     const boxes = tagBoxes();
-    const now = [frame.version, size.width, size.height, frame.hoverPlace, ...panels.current.flatMap((p) => [p.left, p.top, p.right, p.bottom].map(Math.round)), ...boxes.flatMap((t) => [t.focus, t.w, t.h])].join();
+    const now = [frame.version, did.from, did.to, size.width, size.height, frame.hoverPlace, ...panels.current.flatMap((p) => [p.left, p.top, p.right, p.bottom].map(Math.round)), ...boxes.flatMap((t) => [t.focus, t.w, t.h])].join();
     const renumbered = drawnFor.current !== m;
     if (!renumbered && lastCam.current.equals(camera.matrixWorld) && lastFrame.current === now) return;
     let items: LabelItem[];
@@ -297,15 +296,19 @@ export function Labels() {
     return mapLabels({ ...frame, model: frame.model!, map: frame.map! } as Parameters<typeof mapLabels>[0], mapScale(camera as THREE.PerspectiveCamera, size.height), (t, px) => textWidth(atlas, t, px));
   }
 
-  /** The numbers of the files an agent worked on, over their marks; the latest are placed first. */
+  /** The numbers of the files an agent worked on, over their marks: those that are joined, the chosen one and the one pointed at. The latest are placed first. */
   function numbers(): LabelItem[] {
     const m = frame.model!;
     const out: LabelItem[] = [];
-    for (const r of steps) {
+    const s = frame.selectedIndex;
+    const chosen = s >= 0 && m.tier[s] === 2 ? m.parent[s] : s;
+    for (const [k, r] of did.rows.entries()) {
       const i = m.index.get(r.node);
       if (i === undefined || !frame.visible[i]) continue;
+      const marked = i === chosen || i === frame.hoverIndex;
+      if (!marked && (k < did.from || k >= did.to)) continue;
       const late = r.times[r.times.length - 1].ts / (work!.to_ms || 1);
-      out.push({ node: i, text: String(r.n), ...at(i), lift: 15, px: 12.5, rgb: [1, 1, 1], alpha: 1, score: NUMBER_SCORE + late, key: `w${r.node}` });
+      out.push({ node: i, text: String(r.n), ...at(i), lift: 15, px: 12.5, rgb: [1, 1, 1], alpha: 1, score: marked ? 1e9 : NUMBER_SCORE + late, key: `w${r.node}` });
     }
     return out;
   }

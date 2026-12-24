@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentNodes } from '../presence';
 import type { CsState } from '../store';
-import { clock, howMuch, howOften, workPath, workRows, type AgentWork } from '../work';
+import { clock, howMuch, howOften, WINDOW, workPath, workRows, workWindow, type AgentWork } from '../work';
 import { Agents } from '../ui/Agents';
 import { Work } from '../ui/Work';
 import { legStrength } from '../scene/WorkPath';
@@ -44,10 +44,26 @@ describe('the record', () => {
     expect(workPath(work({ steps: many }), null)).toHaveLength(3);
   });
 
-  it('fades the way behind the agent, a long one to a trace', () => {
+  it('fades the way behind the agent', () => {
     expect(legStrength(0, 1)).toBe(1);
     expect(legStrength(6, 7)).toBeCloseTo(0.4);
-    expect([legStrength(39, 900) > 0.3, legStrength(800, 900)]).toEqual([true, 0.04]);
+  });
+
+  const long = (files: number, steps = files) =>
+    work({ files: Array.from({ length: files }, (_, k) => ({ path: `f${k}`, node: 1000 + k })), steps: Array.from({ length: steps }, (_, k) => ({ file: (k * (1 + Math.floor(k / files))) % files, ts_ms: T + k, changed: false })) });
+  const window = (w: AgentWork, at: number | null) => workWindow(workRows(w, null), workPath(w, null), at);
+
+  it('draws a short history whole, and of a long one the files round a row, joined in the order of the list', () => {
+    expect(window(work(), null)).toEqual({ whole: true, from: 0, to: 3, legs: workPath(work(), null) });
+    const w = work({ files: long(260).files, steps: long(260).files.map((_, k) => ({ file: k, ts_ms: T + k, changed: false })) });
+    const end = window(w, null);
+    expect([end.whole, end.from, end.to, end.legs.length]).toEqual([false, 260 - WINDOW, 260, WINDOW - 1]);
+    expect(end.legs.at(-1)).toEqual([1258, 1259]);
+    expect([window(w, 0).from, window(w, 100).from, window(w, 259).to]).toEqual([0, 100 - WINDOW / 2, 260]);
+    // Few files, but gone to and fro too often to be followed.
+    const busy = long(19, 900);
+    expect(workPath(busy, null).length).toBeGreaterThan(24);
+    expect(window(busy, null)).toMatchObject({ whole: false, to: workRows(busy, null).length });
   });
 
   it('says the day of another day', () => {
@@ -106,7 +122,9 @@ describe('the panel', () => {
     await press(steps()[1]);
     expect([state().selection, state().cameraCue.kind]).toEqual([101, 'focus']);
     expect(steps()[1].getAttribute('aria-current')).toBe('true');
-    expect(box.querySelector('.cs-step-times')!.textContent).toBe('read 14:02:00 · changed 14:03:00 · changed 14:04:00');
+    expect(box.querySelector('.cs-step-times')!.textContent).toBe(
+      'read 14:02:00 · changed 14:03:00 · changed 14:04:00“Changed” is changed or tried to change: a failed edit is reported like any other.',
+    );
     // The list stays, and closing it goes back to where it was opened.
     await press(button('Close what the agent did'));
     expect(state().work).toBeNull();
@@ -217,5 +235,46 @@ describe('the panel', () => {
     expect(steps()).toHaveLength(600);
     expect(steps().filter((b) => b.tabIndex === 0)).toHaveLength(1);
     expect(box.textContent).toContain('1,500 earlier actions are not listed');
+    const shown = () => box.querySelector('.cs-window')!.textContent;
+    expect(shown()).toBe('on the map: files 585 to 600 of 600');
+    // The arrows take the map along, and the walked file is marked on it.
+    act(() => steps()[0].focus());
+    await key('Home');
+    expect(shown()).toBe('on the map: files 1 to 16 of 600');
+    for (let k = 0; k < 20; k++) await key('ArrowDown');
+    expect(shown()).toBe('on the map: files 13 to 28 of 600');
+    expect(state().hover).toBe(102);
+    await key('Escape');
+    expect(state().hover).toBeNull();
+  });
+
+  it('moves the map along as the list is scrolled, and says what a change may be', async () => {
+    const files = Array.from({ length: 100 }, (_, k) => ({ path: `src/f${k}.rs`, node: 100 + (k % 3) }));
+    served['/api/agents/901'] = work({ files, steps: files.map((_, k) => ({ file: k, ts_ms: T + k, changed: true })) });
+    await press(button('What claude-3f9a did'));
+    await settle();
+    const panel = box.querySelector('.cs-work')!;
+    let top = 0;
+    const rect = (y: number, h: number) => ({ top: y, bottom: y + h }) as DOMRect;
+    panel.getBoundingClientRect = () => rect(0, 400);
+    box.querySelector('.cs-work-head')!.getBoundingClientRect = () => rect(0, 80);
+    [...box.querySelectorAll('.cs-steps > li')].forEach((li, k) => (li.getBoundingClientRect = () => rect(80 + k * 40 - top, 40)));
+    const scroll = (y: number) => act(async () => { top = y; panel.dispatchEvent(new Event('scroll')); await vi.advanceTimersByTimeAsync(20); });
+    await scroll(0);
+    expect(state().work!.at).toBe(4);
+    await scroll(2000);
+    expect(state().work!.at).toBe(54);
+    expect(box.querySelector('.cs-window')!.textContent).toBe('on the map: files 47 to 62 of 100');
+    await scroll(3680);
+    expect(state().work!.at).toBeNull();
+    // A key moves the list too, and the map stays where the key led, however late the scrolling comes.
+    act(() => box.querySelectorAll<HTMLElement>('.cs-step')[0].focus());
+    await key('Home');
+    await key('ArrowDown');
+    await scroll(400);
+    expect(state().work!.at).toBe(1);
+    panel.dispatchEvent(new Event('wheel', { bubbles: true }));
+    await scroll(2000);
+    expect(state().work!.at).toBe(54);
   });
 });

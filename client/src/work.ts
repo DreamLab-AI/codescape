@@ -1,4 +1,6 @@
 /** What an agent did: the server's record of one agent, as rows for the list and a path for the map. */
+import { useMemo } from 'react';
+import { useCs } from './store';
 
 /** An agent the server has recorded since it started, and how many files it touched. */
 export interface AgentRecord {
@@ -71,6 +73,45 @@ export function workPath(w: AgentWork, until: number | null): [number, number][]
     from = to;
   }
   return [...legs.values()];
+}
+
+/** A history of no more files and ways than this is drawn whole. */
+const SHORT = { files: 20, ways: 24 };
+/** Of a longer one, this many files at a time are joined and numbered. */
+export const WINDOW = 16;
+
+/** The part of a history that is joined and numbered on the map: rows `from` up to, not including, `to`. */
+export interface WorkWindow {
+  whole: boolean;
+  from: number;
+  to: number;
+  /** Pairs of nodes, oldest first. */
+  legs: [number, number][];
+}
+
+/**
+ * A short history is drawn as it was gone, with every way back. A long one would be a
+ * tangle: of that, the files round row `at` (the last ones when null) are joined in the
+ * order of the list, so that the numbers lead from one to the next.
+ */
+export function workWindow(rows: readonly WorkRow[], path: [number, number][], at: number | null): WorkWindow {
+  const n = rows.length;
+  if (n <= SHORT.files && path.length <= SHORT.ways) return { whole: true, from: 0, to: n, legs: path };
+  const size = Math.min(WINDOW, n);
+  const from = at === null ? n - size : Math.min(n - size, Math.max(0, at - (size >> 1)));
+  const legs: [number, number][] = [];
+  for (let k = from + 1; k < from + size; k++) legs.push([rows[k - 1].node, rows[k].node]);
+  return { whole: false, from, to: from + size, legs };
+}
+
+/** What the list and the map show of the chosen agent's work at this moment: its files, and which of them are joined. */
+export function useWorkShown(): { rows: WorkRow[] } & WorkWindow {
+  const data = useCs((s) => s.work?.data ?? null);
+  const at = useCs((s) => s.work?.at ?? null);
+  const until = useCs((s) => (s.timeline.mode === 'live' ? null : s.timeline.t));
+  const rows = useMemo(() => (data ? workRows(data, until) : []), [data, until]);
+  const path = useMemo(() => (data ? workPath(data, until) : []), [data, until]);
+  return useMemo(() => ({ rows, ...workWindow(rows, path, at) }), [rows, path, at]);
 }
 
 /** `changed 3 files, read 4 others`. */

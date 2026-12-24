@@ -13,6 +13,7 @@ import { hslToRgb } from '../graph';
 import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
+import { useWorkShown } from '../work';
 import { Who } from '../ui/Who';
 import { useScene } from './context';
 import { FatLines } from './fatLines';
@@ -153,6 +154,8 @@ function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
   const everyone = useCs((s) => s.actors);
   const { frame } = useScene();
   const presence = useCs((s) => s.presence);
+  // Part of a long path can be followed only while no other lines cross it.
+  const hidden = !useWorkShown().whole;
   const trails = useMemo(() => {
     const now = t ?? Date.now();
     return actors.slice(0, 32).map((a) => ({ actor: a, nodes: trailOf(presence, a.id, now, TRAIL_LEN) }));
@@ -165,7 +168,7 @@ function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
     if (!m) return;
     lines.begin(32 * TRAIL_LEN);
     const now = t ?? Date.now();
-    for (const { actor, nodes } of trails) {
+    for (const { actor, nodes } of hidden ? [] : trails) {
       const rgb = hslToRgb(actorHue(familyId(actor, everyone)), 0.85, 0.62);
       for (let k = 1; k < nodes.length; k++) {
         const a = m.index.get(nodes[k - 1].id);

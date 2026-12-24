@@ -144,8 +144,8 @@ export interface CsState {
   /** What the user typed or said to get `query`. */
   asked: string;
   follow: number | null;
-  /** The agent whose work is shown, and the server's record of it once it has come. */
-  work: { actor: number; data: AgentWork | null; error: string | null } | null;
+  /** The agent whose work is shown, the server's record of it once it has come, and the row of the list that the map is at (null: the last). */
+  work: { actor: number; data: AgentWork | null; error: string | null; at: number | null } | null;
   /** The list of agents that have gone is open. */
   earlier: boolean;
   hud: Hud;
@@ -234,6 +234,8 @@ export type Action =
   /** Show what an agent did, or nobody's work. */
   | { type: 'work'; actor: number | null }
   | { type: 'work_data'; actor: number; data?: AgentWork; error?: string }
+  /** Move along what the agent did, to a row of its list; null is its end. */
+  | { type: 'work_at'; at: number | null }
   | { type: 'earlier'; open: boolean }
   | { type: 'clear_query' }
   | { type: 'camera'; kind: CsState['cameraCue']['kind'] }
@@ -471,16 +473,18 @@ export function reduce(s: CsState, a: Action): CsState {
     }
     case 'work': {
       if (a.actor === (s.work?.actor ?? null)) return s;
-      return { ...s, work: a.actor === null ? null : { actor: a.actor, data: null, error: null } };
+      return { ...s, work: a.actor === null ? null : { actor: a.actor, data: null, error: null, at: null } };
     }
     case 'work_data': {
       // The answer may come after another agent was chosen.
       if (s.work?.actor !== a.actor) return s;
       const data = a.data ?? s.work.data;
       const first = !s.work.data && !!data?.files.length;
-      const work = { actor: a.actor, data, error: a.error ?? null };
+      const work = { ...s.work, data, error: a.error ?? null };
       return { ...s, work, cameraCue: first ? { kind: 'work', n: s.cameraCue.n + 1 } : s.cameraCue };
     }
+    case 'work_at':
+      return !s.work || s.work.at === a.at ? s : { ...s, work: { ...s.work, at: a.at } };
     case 'earlier':
       return { ...s, earlier: a.open };
     case 'clear_query':
