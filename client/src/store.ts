@@ -23,6 +23,7 @@ import {
   type ServerEvent,
   type Tier,
 } from './protocol';
+import type { AgentWork } from './work';
 
 export type ConnStatus = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
 
@@ -143,12 +144,16 @@ export interface CsState {
   /** What the user typed or said to get `query`. */
   asked: string;
   follow: number | null;
+  /** The agent whose work is shown, the server's record of it once it has come, and the row of the list that the map is at (null: the last). */
+  work: { actor: number; data: AgentWork | null; error: string | null; at: number | null } | null;
+  /** The list of agents that have gone is open. */
+  earlier: boolean;
   hud: Hud;
   /** The server's last `lag` report. */
   serverLag: { behind: number; atMs: number } | null;
   errors: { ts: number; message: string }[];
   /** Incremented to ask the camera to fly to the selection / overview. */
-  cameraCue: { kind: 'focus' | 'overview' | 'zoom_in' | 'zoom_out'; n: number };
+  cameraCue: { kind: 'focus' | 'overview' | 'zoom_in' | 'zoom_out' | 'work'; n: number };
 }
 
 export const PRESENCE_CAP = 4000;
@@ -193,6 +198,8 @@ export function initialState(opts: { demo: boolean; server: string; self?: strin
     query: null,
     asked: '',
     follow: null,
+    work: null,
+    earlier: false,
     hud: { fps: 0, lastSeq: 0, lag: 0, unknownRecords: 0, settled: false, progress: null },
     serverLag: null,
     errors: [],
@@ -224,6 +231,12 @@ export type Action =
   | { type: 'timeline'; patch: Partial<Timeline> }
   | { type: 'hud'; patch: Partial<Hud> }
   | { type: 'follow'; actor: number | null }
+  /** Show what an agent did, or nobody's work. */
+  | { type: 'work'; actor: number | null }
+  | { type: 'work_data'; actor: number; data?: AgentWork; error?: string }
+  /** Move along what the agent did, to a row of its list; null is its end. */
+  | { type: 'work_at'; at: number | null }
+  | { type: 'earlier'; open: boolean }
   | { type: 'clear_query' }
   | { type: 'camera'; kind: CsState['cameraCue']['kind'] }
   | { type: 'error'; message: string; nowMs: number };
@@ -322,7 +335,7 @@ export function reduce(s: CsState, a: Action): CsState {
         case 'hello': {
           if (!s.hello || s.hello.boot === e.boot) return { ...s, hello: e };
           // Another run of the server gives the same actor ids to others: the past cannot be told by them.
-          return { ...s, hello: e, actors: {}, people: [], me: null, presence: [], captions: {}, follow: null, timeline: { ...s.timeline, mode: 'live', t: null } };
+          return { ...s, hello: e, actors: {}, people: [], me: null, presence: [], captions: {}, follow: null, work: null, timeline: { ...s.timeline, mode: 'live', t: null } };
         }
         case 'delta': {
           if (!s.model) return s;
@@ -458,6 +471,22 @@ export function reduce(s: CsState, a: Action): CsState {
       const at = f !== null && f !== undefined ? reduce(s, { type: 'select', id: f, fly: true }) : s;
       return { ...at, follow: a.actor };
     }
+    case 'work': {
+      if (a.actor === (s.work?.actor ?? null)) return s;
+      return { ...s, work: a.actor === null ? null : { actor: a.actor, data: null, error: null, at: null } };
+    }
+    case 'work_data': {
+      // The answer may come after another agent was chosen.
+      if (s.work?.actor !== a.actor) return s;
+      const data = a.data ?? s.work.data;
+      const first = !s.work.data && !!data?.files.length;
+      const work = { ...s.work, data, error: a.error ?? null };
+      return { ...s, work, cameraCue: first ? { kind: 'work', n: s.cameraCue.n + 1 } : s.cameraCue };
+    }
+    case 'work_at':
+      return !s.work || s.work.at === a.at ? s : { ...s, work: { ...s.work, at: a.at } };
+    case 'earlier':
+      return { ...s, earlier: a.open };
     case 'clear_query':
       return { ...s, query: null };
     case 'camera':

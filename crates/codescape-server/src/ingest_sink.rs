@@ -299,4 +299,72 @@ mod tests {
             false
         ));
     }
+
+    /// Each new session or subagent takes an id for good, so only so many come in
+    /// at once. Whoever is known is not held back, and whoever was gets in later.
+    #[test]
+    fn only_new_agents_wait_their_turn() {
+        use clap::Parser;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("repo/src")).unwrap();
+        std::fs::write(d.path().join("repo/src/a.rs"), "fn a() {}\n").unwrap();
+        let repo = format!("t={}", d.path().join("repo").display());
+        let data = d.path().join("data");
+        let cfg = codescape_server::config::Config::try_parse_from([
+            "codescape-server",
+            "--repo",
+            &repo,
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--port",
+            "0",
+        ])
+        .unwrap();
+        let (engine, _threads) = RepoEngine::open(&cfg, &cfg.repos[0]).unwrap();
+        let egress =
+            codescape_server::egress::EgressAllowlist::from_urls(cfg.egress_urls()).unwrap();
+        let public = codescape_server::proxy::PublicOrigin::from_config(&cfg).unwrap();
+        let st = web::Data::new(AppState::new(
+            std::sync::Arc::new(cfg),
+            vec![engine],
+            egress,
+            codescape_server::auth::build_verifier(false).unwrap(),
+            codescape_collab::PathMap::new(),
+            codescape_server::origin::OriginPolicy::new(&[]).unwrap(),
+            public,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ));
+        let sink = EngineSink::new(st.clone());
+        let send = |actor: &str, event: &str| {
+            let body = serde_json::json!({"actor": actor, "kind": "agent", "event": event});
+            sink.accept(serde_json::from_value(body).unwrap());
+        };
+        let here = || st.agents.present().len();
+        send("known", "post_tool_use");
+        send("gone", "post_tool_use");
+        send("gone", "leave");
+        // Nobody stays, so the limit on those present is never reached.
+        let began = std::time::Instant::now();
+        let mut taken = 2;
+        for i in 0..1100 {
+            let label = format!("w{i}");
+            send(&label, "post_tool_use");
+            taken += here() - 1;
+            send(&label, "leave");
+        }
+        let most = 1024 + 2 * (began.elapsed().as_secs() as usize + 1);
+        assert!((1024..=most).contains(&taken), "{taken} of at most {most}");
+        // Use up what has come back since.
+        for i in 0..most {
+            send(&format!("x{i}"), "post_tool_use");
+            send(&format!("x{i}"), "leave");
+        }
+        send("late", "post_tool_use");
+        assert_eq!(here(), 1, "over the limit");
+        send("gone", "user_prompt");
+        assert_eq!(here(), 2, "a known agent is not held back");
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        send("late", "post_tool_use");
+        assert_eq!(here(), 3, "and the other one comes in with a later event");
+    }
 }

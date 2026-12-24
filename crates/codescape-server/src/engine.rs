@@ -26,6 +26,7 @@ use codescape_server::ingest_api::{truncate_chars, SHARED_TEXT_CHARS};
 use codescape_server::now_ms;
 use codescape_server::people::{Member, Who};
 use codescape_server::persist::{atomic_write, RotatingLog, WarmPositions};
+use codescape_server::work::History;
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::broadcast;
@@ -207,6 +208,8 @@ pub struct Collab {
     pub registry: ActorRegistry,
     /// Bounded presence/revision log.
     pub timeline: TimelineLog,
+    /// What agents did, apart from the timeline, which visitors can fill.
+    pub history: History,
 }
 
 /// Per-tick records shared by every client of a repository.
@@ -416,6 +419,7 @@ impl RepoEngine {
             collab: Mutex::new(Collab {
                 registry: ActorRegistry::new(),
                 timeline: TimelineLog::new(100_000),
+                history: History::default(),
             }),
             people: Mutex::new(BTreeMap::new()),
             people_changed: tokio::sync::Notify::new(),
@@ -494,6 +498,7 @@ impl RepoEngine {
         {
             let mut c = self.collab.lock();
             c.registry.record(ev.clone());
+            c.history.record(&ev);
             c.timeline.push_presence(ev.clone());
         }
         // Focus moves are frequent and carry no history worth keeping: live only.
@@ -511,6 +516,7 @@ impl RepoEngine {
             if c.registry.remove(ev.actor).is_none() {
                 return;
             }
+            c.history.record(&ev);
             c.timeline.push_presence(ev.clone());
         }
         self.emit(ServerEvent::Presence(ev));

@@ -15,6 +15,7 @@ use codescape_model::events::{PresenceEvent, PresenceKind, QueryResult};
 use codescape_model::{CodeNode, GraphSnapshot, NodeKind, Relation};
 
 use codescape_server::meant::{meant, Known};
+use codescape_server::work::{self, Agent};
 
 use crate::engine::{RepoEngine, STALE_ACTOR_MS};
 
@@ -372,21 +373,160 @@ fn the_one(asked: &str, all: &[Known], out: &mut QueryResult) -> Option<Known> {
                 |k| format!("Nobody here is called {asked}; nearest is {}.", called(k)),
             );
         }
-        _ => {
-            let mut who: Vec<String> = fit.iter().take(LISTED).map(|k| called(k)).collect();
-            if let more @ 1.. = fit.len().saturating_sub(LISTED) {
-                who.push(format!("and {more} more"));
-            }
-            let how = if fit.iter().any(|k| k.number.is_some()) {
-                "Add the number, 1 for whoever has none."
-            } else {
-                "Say more of the name, or press one in the lists."
-            };
-            let n = fit.len();
-            out.answer = format!("{asked} may be any of {n}: {}. {how}", who.join("; "));
-        }
+        _ => out.answer = which(asked, &fit),
     }
     None
+}
+
+/// Asks which of several is meant.
+fn which(asked: &str, fit: &[&Known]) -> String {
+    let mut who: Vec<String> = fit.iter().take(LISTED).map(|k| called(k)).collect();
+    if let more @ 1.. = fit.len().saturating_sub(LISTED) {
+        who.push(format!("and {more} more"));
+    }
+    let how = if fit.iter().any(|k| k.number.is_some()) {
+        "Add the number, 1 for whoever has none."
+    } else {
+        "Say more of the name, or press one in the lists."
+    };
+    let n = fit.len();
+    format!("{asked} may be any of {n}: {}. {how}", who.join("; "))
+}
+
+/// Which of the agents recorded `asked` means: one that is here before one that has
+/// gone. `Err` says why there is not one, after `out.actors` is set.
+fn the_worker(
+    asked: &str,
+    all: &[Agent],
+    repo: &RepoEngine,
+    now_ms: u64,
+    out: &mut QueryResult,
+) -> Option<u32> {
+    let known = |here: bool| -> Vec<Known> {
+        let those = all.iter().filter(|a| a.here == here);
+        those
+            .map(|a| Known {
+                id: a.id,
+                label: a.label.clone(),
+                number: None,
+                agent: true,
+            })
+            .collect()
+    };
+    for known in [known(true), known(false)] {
+        let mut fit = meant(asked, &known);
+        // As `known` is: whoever did something last comes first.
+        fit.sort_by_key(|k| all.iter().position(|a| a.id == k.id));
+        out.actors = fit.iter().map(|k| k.id).collect();
+        match fit[..] {
+            [one] => return Some(one.id),
+            [] => {}
+            _ => {
+                out.answer = which(asked, &fit);
+                return None;
+            }
+        }
+    }
+    let people = everybody(repo, now_ms);
+    out.answer = match meant(asked, &people)[..] {
+        [one, ..] if !one.agent => {
+            format!(
+                "{} is no agent; only what agents did is shown.",
+                called(one)
+            )
+        }
+        _ => match repo.collab.lock().history.dropped() {
+            0 => format!("No agent called {asked} has worked here since the server started."),
+            n => format!(
+                "Nothing is kept of an agent called {asked}; {} dropped to make room.",
+                count(n, "earlier agent was", "earlier agents were")
+            ),
+        },
+    };
+    None
+}
+
+/// `agent “x” changed 3 files and read 4 others`.
+fn how_much(a: &Agent) -> String {
+    let who = called(&Known {
+        id: a.id,
+        label: a.label.clone(),
+        number: None,
+        agent: true,
+    });
+    let files = |n| count(n, "file", "files");
+    match (a.changed, a.read) {
+        (0, 0) => format!("{who} touched no file on this map"),
+        (0, r) => format!("{who} read {}", files(r)),
+        (c, 0) => format!("{who} changed {}", files(c)),
+        (c, r) => format!(
+            "{who} changed {} and read {}",
+            files(c),
+            count(r, "other", "others")
+        ),
+    }
+}
+
+/// The file and the folder it is in: a whole path is too long to be said.
+fn tail(path: &str) -> &str {
+    let cut = path.rmatch_indices('/').nth(1);
+    cut.map_or(path, |(at, _)| &path[at + 1..])
+}
+
+fn span(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..60 => count(s as usize, "second", "seconds"),
+        s @ 60..3600 => count((s / 60) as usize, "minute", "minutes"),
+        s => count((s / 3600) as usize, "hour", "hours"),
+    }
+}
+
+/// What one agent did, in two sentences from what the page lists.
+fn told(w: &work::Work, now_ms: u64) -> String {
+    let mut said = how_much(&w.agent);
+    let (Some(first), Some(last)) = (w.steps.first(), w.steps.last()) else {
+        if w.unmapped > 0 {
+            said.push_str(", only others");
+        }
+        return format!("{said}{}.", helpers(w));
+    };
+    if last.ts_ms - first.ts_ms >= 1000 {
+        said.push_str(&format!(" in {}", span(last.ts_ms - first.ts_ms)));
+    }
+    if let Some((path, n)) = &w.most_touched {
+        said.push_str(&format!(", most often {} ({n} times)", tail(path)));
+    }
+    match (w.gone, w.agent.changed + w.agent.read) {
+        (0, _) => {}
+        (1, 1) => said.push_str("; it is no longer on the map"),
+        (gone, all) if gone == all => said.push_str("; none of them is on the map any more"),
+        (1, _) => said.push_str("; 1 of them is no longer on the map"),
+        (gone, _) => said.push_str(&format!("; {gone} of them are no longer on the map")),
+    }
+    if w.cut {
+        said.push_str("; its oldest actions are not counted");
+    }
+    let what = if last.changed { "changed" } else { "read" };
+    let path = last
+        .file
+        .map_or("a file that is no longer on the map", |f| {
+            tail(&w.files[f].path)
+        });
+    let ago = span(now_ms.saturating_sub(last.ts_ms));
+    let gone = if w.agent.here { "" } else { " and has gone" };
+    format!(
+        "{said}. Last it {what} {path} {ago} ago{gone}{}.",
+        helpers(w)
+    )
+}
+
+/// That it had subagents, whose work is not counted in its own.
+fn helpers(w: &work::Work) -> String {
+    match w.subagents.len() {
+        0 => String::new(),
+        1 => "; its subagent is listed apart".into(),
+        n => format!("; its {n} subagents are listed apart"),
+    }
 }
 
 /// The last thing `actor` did. Coming in, or looking at nothing, is no activity.
@@ -666,11 +806,35 @@ pub fn execute(
                 format!("{}.", parts.join("; "))
             };
         }
+        Command::WhatDid { actor } => {
+            let all = repo.collab.lock().history.everyone(now_ms);
+            let Some(name) = actor else {
+                out.actors = all.iter().map(|a| a.id).collect();
+                let mut parts: Vec<String> = all.iter().take(LISTED).map(how_much).collect();
+                if let more @ 1.. = all.len().saturating_sub(LISTED) {
+                    parts.push(format!("and {more} more"));
+                }
+                out.answer = if parts.is_empty() {
+                    "No agent has worked here since the server started.".into()
+                } else {
+                    format!("{}.", parts.join("; "))
+                };
+                return (out, effect);
+            };
+            if let Some(id) = the_worker(name, &all, repo, now_ms, &mut out) {
+                let found = repo
+                    .collab
+                    .lock()
+                    .history
+                    .work_of(id, now_ms, &published.files);
+                out.answer = found.map(|w| told(&w, now_ms)).unwrap_or_default();
+            }
+        }
         Command::Ask { actor, .. } => {
             out.answer = format!("Asking {actor} needs a signed intent from your browser, which is not enabled yet. Nothing was sent.");
         }
         Command::Help => {
-            out.answer = "Try: focus a name, explain this, who calls this, what does this affect, path from a to b, show only rust, hide tests, zoom out, rewind five minutes, what is everyone doing, follow an agent.".into();
+            out.answer = "Try: focus a name, explain this, who calls this, what does this affect, path from a to b, show only rust, hide tests, zoom out, rewind five minutes, what is everyone doing, what did claude do, follow an agent.".into();
         }
         Command::ShowOnly { lang, community } => {
             out.answer = match (lang, community) {
@@ -794,6 +958,153 @@ mod tests {
             assert!(ask(text, later + 1).is_empty(), "{text}");
         }
         assert!(ask("follow claude-1111", later).iter().all(|&id| id != 1));
+    }
+
+    /// The answer to "what did claude do", from the actions themselves.
+    #[test]
+    fn what_an_agent_did_is_told_in_two_sentences() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let ask = |text: &str, now: u64| {
+            let cmd = parse_command(text).unwrap();
+            execute(&repo, &cmd, &mut CommandCtx::default(), now).0
+        };
+        let none = "No agent has worked here since the server started.";
+        assert_eq!(ask("what did everyone do", 1).answer, none);
+        let did = |id: u32, label: &str, kind: PresenceKind, action: &str, path: &str, ts: u64| {
+            let node = repo.current().files.get(path).copied();
+            repo.record_presence(PresenceEvent {
+                actor: id,
+                actor_label: label.into(),
+                actor_number: None,
+                actor_kind: "agent".into(),
+                kind,
+                node_ids: node.into_iter().collect(),
+                paths: node.map(|_| path.to_owned()).into_iter().collect(),
+                text: Some("a secret".into()),
+                ts_ms: ts,
+                agent: Some(codescape_model::events::AgentState {
+                    action: action.into(),
+                    parent: label.split_once('/').map(|(p, _)| p.to_owned()),
+                }),
+            });
+        };
+        let (q, u) = (PresenceKind::Query, PresenceKind::Update);
+        did(1, "claude-1111", q, "read", "src/wire.rs", 0);
+        did(1, "claude-1111", q, "read", "src/decide.rs", 60_000);
+        did(1, "claude-1111", u, "edit", "src/decide.rs", 240_000);
+        let r = ask("what did claude do", 300_000);
+        assert_eq!(r.actors, [1]);
+        assert_eq!(
+            r.answer,
+            "agent \u{201c}\u{2068}claude-1111\u{2069}\u{201d} changed 1 file and read 1 other in 4 minutes, \
+             most often src/decide.rs (2 times). Last it changed src/decide.rs 1 minute ago."
+        );
+        // One that is here is meant before one that has gone, and then the one that is left.
+        let later = 240_000 + STALE_ACTOR_MS;
+        did(2, "claude-2222", q, "read", "src/wire.rs", later);
+        did(3, "claude-2222/Explore-1", q, "read", "src/wire.rs", later);
+        let r = ask("what did claude do", later + 1000);
+        assert_eq!(r.actors, [2]);
+        assert!(r
+            .answer
+            .ends_with("Last it read src/wire.rs 1 second ago; its subagent is listed apart."));
+        let r = ask("what did claude 1111 do", later + 1000);
+        assert_eq!(r.actors, [1]);
+        assert!(r.answer.contains("ago and has gone."), "{}", r.answer);
+        assert_eq!(ask("what did explore 1 do", later + 1).actors, [3]);
+        // Of several that have gone none is chosen; the latest is named first.
+        let r = ask("what did claude do", later * 2);
+        assert_eq!(r.actors, [2, 1]);
+        assert!(r.answer.starts_with("claude may be any of 2: agent"));
+        assert_eq!(ask("what did everyone do", later).actors, [3, 2, 1]);
+        // Files that are not on the map now are counted, and never named.
+        let gone = |id: u32, label: &str, action: &str, path: &str| {
+            repo.record_presence(PresenceEvent {
+                actor: id,
+                actor_label: label.into(),
+                actor_number: None,
+                actor_kind: "agent".into(),
+                kind: q,
+                node_ids: vec![4242],
+                paths: vec![path.into()],
+                text: None,
+                ts_ms: later,
+                agent: Some(codescape_model::events::AgentState {
+                    action: action.into(),
+                    parent: None,
+                }),
+            });
+        };
+        gone(5, "gemini-5", "read", "old/gone.rs");
+        let said = ask("what did gemini 5 do", later).answer;
+        assert!(
+            said.ends_with(
+                "read 1 file; it is no longer on the map. \
+                 Last it read a file that is no longer on the map 0 seconds ago."
+            ),
+            "{said}"
+        );
+        gone(5, "gemini-5", "read", "old/gone.rs");
+        gone(5, "gemini-5", "read", "old/too.rs");
+        let said = ask("what did gemini 5 do", later).answer;
+        assert!(
+            said.contains("read 2 files; none of them is on the map any more. "),
+            "{said}"
+        );
+        did(5, "gemini-5", q, "read", "src/wire.rs", later);
+        let said = ask("what did gemini 5 do", later).answer;
+        assert!(
+            said.ends_with(
+                "read 3 files; 2 of them are no longer on the map. Last it read src/wire.rs 0 seconds ago."
+            ),
+            "{said}"
+        );
+        repo.admit_actor(9, "Ann", ActorKind::Human, later);
+        let said = ask("what did ann do", later).answer;
+        assert!(said.starts_with("person"), "{said}");
+        assert!(ask("what did bob do", later)
+            .answer
+            .starts_with("No agent called bob"));
+    }
+
+    /// People's selections, questions said aloud and departures all pass here. None of
+    /// them may take the place of anything an agent did.
+    #[test]
+    fn nothing_a_visitor_sends_pushes_out_what_agents_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = fixture_repo(dir.path());
+        let node = repo.current().files["src/wire.rs"];
+        let event = |id: u32, kind: PresenceKind, ts: u64, agent: bool| PresenceEvent {
+            actor: id,
+            actor_label: if agent { "claude-1111" } else { "Ann" }.into(),
+            actor_number: None,
+            actor_kind: if agent { "agent" } else { "human" }.into(),
+            kind,
+            node_ids: vec![node],
+            paths: vec!["src/wire.rs".into()],
+            text: None,
+            ts_ms: ts,
+            agent: agent.then(|| codescape_model::events::AgentState {
+                action: "read".into(),
+                parent: None,
+            }),
+        };
+        repo.record_presence(event(1, PresenceKind::Query, 1, true));
+        let history = || {
+            let c = repo.collab.lock();
+            let work = c.history.work_of(1, 200_000, &repo.current().files);
+            (c.history.everyone(200_000), work, c.history.dropped())
+        };
+        let before = history();
+        assert_eq!(before.1.as_ref().unwrap().steps.len(), 1);
+        let room = repo.collab.lock().timeline.capacity() as u64;
+        for ts in 2..room + 10 {
+            repo.admit_actor(9, "Ann", ActorKind::Human, ts);
+            repo.record_presence(event(9, PresenceKind::Focus, ts, false));
+        }
+        repo.record_departure(event(9, PresenceKind::Focus, room + 10, false));
+        assert_eq!(history(), before);
     }
 
     #[test]
@@ -929,14 +1240,15 @@ mod tests {
                 Command::Replay => "replay",
                 Command::Live => "live",
                 Command::WhatIsDoing { .. } => "what_is_doing",
+                Command::WhatDid { .. } => "what_did",
                 Command::Follow { .. } => "follow",
                 Command::StopFollowing => "stop_following",
                 Command::Ask { .. } => "ask",
                 Command::Help => "help",
             }
         }
-        const COMMANDS: usize = 22;
-        const TEXTS: [&str; 26] = [
+        const COMMANDS: usize = 23;
+        const TEXTS: [&str; 27] = [
             "focus encode_frame",
             "focus this",
             "focus number 2",
@@ -959,6 +1271,7 @@ mod tests {
             "replay",
             "live",
             "what is everyone doing",
+            "what did claude do",
             "follow claude",
             "stop following",
             "ask claude to fix the build",

@@ -1,5 +1,6 @@
 /** REST surface of codescape-server (contracts §codescape-server). */
 import type { CodeNode, GraphSnapshot, QueryResult, Tier } from '../protocol';
+import type { AgentRecord, AgentWork } from '../work';
 
 export interface Health {
   engine: string;
@@ -96,6 +97,15 @@ export class Api {
 
   node(id: number, signal?: AbortSignal): Promise<NodeDetail> {
     return fetch(this.url(`/api/graph/node/${id}`), { signal }).then((r) => json<NodeDetail>(r));
+  }
+
+  /** The sessions that have worked here since the server started, the latest first. */
+  agents(signal?: AbortSignal): Promise<{ agents: AgentRecord[]; dropped?: number }> {
+    return fetch(this.url('/api/agents'), { signal }).then((r) => json<{ agents: AgentRecord[]; dropped?: number }>(r));
+  }
+
+  agentWork(id: number, signal?: AbortSignal): Promise<AgentWork> {
+    return fetch(this.url(`/api/agents/${id}`), { signal }).then((r) => json<AgentWork>(r));
   }
 
   query(text: string, signal?: AbortSignal): Promise<QueryResult> {

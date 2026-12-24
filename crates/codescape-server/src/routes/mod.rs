@@ -27,7 +27,7 @@ use codescape_collab::{command_from_llm, command_schema, parse_command, ParseErr
 use codescape_ingest::annotations::AnnotationTable;
 use codescape_model::events::QueryResult;
 use codescape_model::{lod, GraphSnapshot, Tier};
-use codescape_server::{now_ms, VERSION};
+use codescape_server::{now_ms, work, VERSION};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
@@ -226,6 +226,55 @@ fn neighbours_of(ing: &codescape_ingest::Ingestor, id: u32) -> (Vec<serde_json::
         .map(|(m, rel, dir)| json!({"id": m, "relation": rel.as_str(), "direction": dir}))
         .collect();
     (list, total)
+}
+
+/// The sessions that have worked here since the server started, the latest first.
+async fn agents(st: web::Data<AppState>, q: web::Query<RepoQuery>) -> HttpResponse {
+    let repo = match repo_or_404(&st, q.repo.as_deref()) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let list = web::block(move || {
+        let history = &repo.collab.lock().history;
+        (history.sessions(now_ms()), history.dropped())
+    })
+    .await;
+    match list {
+        Ok((agents, dropped)) => {
+            HttpResponse::Ok().json(json!({ "agents": agents, "dropped": dropped }))
+        }
+        Err(_) => HttpResponse::InternalServerError().finish(),
+    }
+}
+
+/// Which files one agent read and changed, and when.
+async fn agent_work(
+    st: web::Data<AppState>,
+    q: web::Query<RepoQuery>,
+    id: web::Path<u32>,
+) -> HttpResponse {
+    let repo = match repo_or_404(&st, q.repo.as_deref()) {
+        Ok(r) => r,
+        Err(e) => return *e,
+    };
+    let id = id.into_inner();
+    let found = web::block(move || {
+        let on_map = repo.current();
+        let history = &repo.collab.lock().history;
+        let work = history.work_of(id, now_ms(), &on_map.files);
+        work.ok_or_else(|| history.has_dropped(id))
+    })
+    .await;
+    match found {
+        Ok(Ok(w)) => HttpResponse::Ok().json(w.latest(work::MAX_STEPS)),
+        Ok(Err(true)) => {
+            HttpResponse::Gone().json(json!({"error": "what this agent did is no longer kept"}))
+        }
+        Ok(Err(false)) => {
+            HttpResponse::NotFound().json(json!({"error": "nothing is recorded of this agent"}))
+        }
+        Err(_) => HttpResponse::InternalServerError().finish(),
+    }
 }
 
 /// `?q=&limit=`.
@@ -491,6 +540,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .route("/api/graph/snapshot", web::get().to(snapshot))
         .route("/api/graph/estate", web::get().to(estate))
         .route("/api/graph/node/{id}", web::get().to(node))
+        .route("/api/agents", web::get().to(agents))
+        .route("/api/agents/{id}", web::get().to(agent_work))
         .route("/api/graph/search", web::get().to(search))
         .route("/api/graph/query", web::post().to(query))
         .route("/api/settings/physics", web::get().to(physics))

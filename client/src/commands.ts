@@ -78,6 +78,11 @@ export function viewCommandOf(command: string): LocalCommand | null {
   }
 }
 
+/** Whether an answer tells what an agent did, which the page can show in full. */
+export function tellsWork(command: string): boolean {
+  return typedCommand(command)?.[0] === 'what_did';
+}
+
 function targetText(t: unknown): string {
   if (t === 'this') return 'this';
   const n = num(field(t, 'candidate'));
@@ -115,6 +120,8 @@ export function describeCommand(command: string): string {
       return `follow ${String(field(body, 'actor') ?? '')}`;
     case 'ask':
       return `ask ${String(field(body, 'actor') ?? '')} to ${String(field(body, 'task') ?? '')}`;
+    case 'what_did':
+      return `what did ${String(field(body, 'actor') ?? 'everyone')} do`;
     case 'what_is_doing':
       return `what is ${String(field(body, 'actor') ?? 'everyone')} doing`;
     default:
@@ -218,7 +225,7 @@ export const HELP_TEXT = [
   'show only rust|typescript|… · show only community N · isolate [N] · hide tests · show all',
   'zoom in · zoom out · overview · back · clear',
   'rewind 30 seconds · replay · pause · live',
-  'what is claude doing · follow <actor> · stop following · ask <actor> to <task>',
+  'what is claude doing · what did claude do · follow <actor> · stop following · ask <actor> to <task>',
 ].join('\n');
 
 /**

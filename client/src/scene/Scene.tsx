@@ -14,6 +14,7 @@ import { Labels } from './Labels';
 import { MapLinks } from './MapLinks';
 import { BG, Nodes } from './Nodes';
 import { Presence } from './Presence';
+import { WorkPath } from './WorkPath';
 import { FrameRate, frameStale, sceneChanged, Throttle } from './redraw';
 
 /** The device's pixel ratio, within these bounds. */
@@ -143,6 +144,7 @@ export function SceneView({ session }: { session: Session }) {
           </>
         )}
         <Nodes />
+        <WorkPath />
         <Presence />
         <Labels />
       </SceneContext.Provider>

@@ -177,6 +177,10 @@ pub fn command_schema() -> Value {
             object(json!({ "actor": nullable(name_schema()) }), &["actor"]),
         ),
         tagged(
+            "what_did",
+            object(json!({ "actor": nullable(name_schema()) }), &["actor"]),
+        ),
+        tagged(
             "follow",
             object(json!({ "actor": name_schema() }), &["actor"]),
         ),
@@ -363,6 +367,7 @@ mod tests {
             Command::Replay,
             Command::Live,
             Command::WhatIsDoing { actor: None },
+            Command::WhatDid { actor: None },
             Command::Follow {
                 actor: "john".into(),
             },
@@ -398,6 +403,7 @@ mod tests {
             | Command::Replay
             | Command::Live
             | Command::WhatIsDoing { .. }
+            | Command::WhatDid { .. }
             | Command::Follow { .. }
             | Command::StopFollowing
             | Command::Ask { .. }
@@ -433,7 +439,7 @@ mod tests {
             .iter()
             .map(|c| tag_of(&serde_json::to_value(c).unwrap()))
             .collect();
-        assert_eq!(serde_tags.len(), 22, "one instance per variant");
+        assert_eq!(serde_tags.len(), 23, "one instance per variant");
         let schema = command_schema();
         let mut schema_tags = BTreeSet::new();
         for alt in schema["properties"]["command"]["anyOf"].as_array().unwrap() {
@@ -609,6 +615,7 @@ mod tests {
             Just(Command::Replay),
             Just(Command::Live),
             prop::option::of(name()).prop_map(|actor| Command::WhatIsDoing { actor }),
+            prop::option::of(name()).prop_map(|actor| Command::WhatDid { actor }),
             name().prop_map(|actor| Command::Follow { actor }),
             Just(Command::StopFollowing),
             (name(), "[a-z][a-z0-9 ,.]{0,80}")

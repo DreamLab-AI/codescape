@@ -242,6 +242,7 @@ is spoken back and never executed. Typed commands use the same grammar.
 | `zoom in`, `zoom out`, `overview`, `back` | camera |
 | `rewind 5 minutes`, `replay`, `live` | timeline (rewind up to 7 days) |
 | `what is claude doing`, `what is happening`, `who is here` | presence report |
+| `what did claude do`, `what has claude changed`, `what did everyone do` | which files an agent read and changed, since the server started; one agent's work opens as a list and a path |
 | `follow claude`, `stop following` | camera follows an actor |
 | `ask claude to <task>` | delegate to an agent: parsed today, dispatched only from P6 through a browser-signed intent |
 

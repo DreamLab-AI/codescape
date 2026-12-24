@@ -877,9 +877,18 @@ async fn everything_served(s: &Server) -> String {
     out.push(s.get("/api/graph/estate").to_string());
     out.push(s.get("/api/graph/search?q=zzq&limit=200").to_string());
     out.push(s.get("/api/graph/ontology-refs").to_string());
+    let agents = s.get("/api/agents");
+    for a in agents["agents"].as_array().unwrap() {
+        out.push(s.get(&format!("/api/agents/{}", a["id"])).to_string());
+    }
+    out.push(agents.to_string());
     let mut c = s.client("?name=ann").await;
     out.push(c.roster().await.to_string());
-    for text in ["what is claude doing", "rewind five minutes"] {
+    for text in [
+        "what is claude doing",
+        "what did claude do",
+        "rewind five minutes",
+    ] {
         c.send(json!({"type": "command", "text": text})).await;
         out.push(c.next("query", |_| true).await.to_string());
     }
@@ -955,6 +964,220 @@ async fn configuration_names_leave_by_no_route_even_from_an_older_data_directory
     named(false);
     let served = everything_served(&s).await;
     assert!(!served.contains("zzq"), "{served}");
+}
+
+/// The list, the path and the answer come from one record, for an agent that is here and
+/// for one that has gone, to a browser that was not there to see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_did_is_there_after_it_has_gone() {
+    let s = start(true);
+    let prompt = json!({"actor": "claude-aaaa", "kind": "agent", "event": "user_prompt",
+                        "text": "a secret plan"});
+    s.post(prompt);
+    for (tool, path) in [
+        ("Read", "src/a.rs"),
+        ("Read", "src/b.rs"),
+        ("Edit", "src/b.rs"),
+        ("Read", "src/acme.key"),
+        ("Read", "src/a.rs"),
+    ] {
+        s.post(event("claude-aaaa", "post_tool_use", tool, Some(path)));
+    }
+    let list = s.get("/api/agents")["agents"].clone();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["here"], true);
+    let one = format!("/api/agents/{}", list[0]["id"]);
+    s.post(event("claude-aaaa", "leave", "", None));
+    let w = s.get(&one);
+    let nodes = s.get("/api/graph/snapshot?tier=l1")["nodes"].clone();
+    let node = |path: &str| {
+        let all = nodes.as_array().unwrap().iter();
+        all.clone().find(|n| n["path"] == path).unwrap()["id"].clone()
+    };
+    assert_eq!(
+        w["files"],
+        json!([{"path": "src/a.rs", "node": node("src/a.rs")},
+               {"path": "src/b.rs", "node": node("src/b.rs")}])
+    );
+    let steps = w["steps"].as_array().unwrap().iter();
+    let steps: Vec<Value> = steps.map(|x| json!([x["file"], x["changed"]])).collect();
+    assert_eq!(
+        json!(steps),
+        json!([[0, false], [1, false], [1, true], [0, false]])
+    );
+    let said = (&w["changed"], &w["read"], &w["unmapped"], &w["here"]);
+    assert_eq!(said, (&json!(1), &json!(1), &json!(1), &json!(false)));
+    assert!(!w.to_string().contains("secret") && !w.to_string().contains("acme"));
+
+    let mut late = s.client("?name=ann").await;
+    assert!(labels(&late.roster().await).is_empty());
+    late.send(json!({"type": "command", "text": "what did claude do"}))
+        .await;
+    let said = late.next("query", |_| true).await;
+    assert_eq!(said["actors"], json!([list[0]["id"]]));
+    let said = said["answer"].as_str().unwrap();
+    assert!(said.contains("changed 1 file and read 1 other"), "{said}");
+    assert!(said.contains("and has gone"), "{said}");
+    let request = "GET /api/agents/4000000 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(http(s.port, request.into()).0, 404);
+}
+
+/// BASELINE I16. Somebody who comes later reads no name of a file that was deleted or
+/// renamed since, whichever agent touched it: by neither route, and in no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_visitor_reads_no_name_that_has_left_the_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("repo/src");
+    std::fs::create_dir_all(src.join("dirzzq")).unwrap();
+    let write = |name: &str| std::fs::write(src.join(name), "pub fn it() {}\n").unwrap();
+    for name in ["dirzzq/deleted.rs", "beforezzq.rs", "nearyyq.rs"] {
+        write(name);
+    }
+    let s = start_in(dir, true, &[]);
+    let now = Instant::now();
+    let unix = || {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        t.unwrap().as_millis() as u64
+    };
+    let touch = |who: &str, tool: &str, path: &str, ago_ms: u64| {
+        let mut e = event(who, "post_tool_use", tool, Some(path));
+        e["ts_ms"] = json!(unix() - ago_ms);
+        if let Some((session, _)) = who.split_once('/') {
+            e["parent"] = json!(session);
+        }
+        assert_eq!(s.post(e)["nodes"], 1, "{who} {path}");
+    };
+    const SILENT: u64 = 11 * 60_000;
+    let agents = [
+        ("claude-left", 0),
+        ("claude-left/Explore-1", 0),
+        ("claude-silent", SILENT),
+        ("claude-busy", 0),
+    ];
+    for (who, ago) in agents {
+        touch(who, "Read", "src/dirzzq/deleted.rs", ago);
+        touch(who, "Edit", "src/dirzzq/deleted.rs", ago);
+        touch(who, "Read", "src/beforezzq.rs", ago);
+        touch(who, "Read", "src/a.rs", ago);
+    }
+    // More than the events that everybody is sent of an agent that is here.
+    for _ in 0..15 {
+        touch("claude-busy", "Read", "src/b.rs", 0);
+    }
+    s.post(event("claude-left", "leave", "", None));
+
+    let ids: Vec<(String, u64)> = {
+        // The subagent is listed under its session only.
+        let list = s.get("/api/agents")["agents"].clone();
+        let mut all: Vec<Value> = list.as_array().unwrap().clone();
+        for a in list.as_array().unwrap() {
+            let w = s.get(&format!("/api/agents/{}", a["id"]));
+            all.extend(w["subagents"].as_array().unwrap().iter().cloned());
+        }
+        let known = |a: &Value| {
+            (
+                a["label"].as_str().unwrap().into(),
+                a["id"].as_u64().unwrap(),
+            )
+        };
+        all.iter().map(known).collect()
+    };
+    assert_eq!(ids.len(), agents.len(), "{ids:?}");
+    // For each agent, what its own route says and what the question is answered.
+    let ask = |who: String| {
+        let s = &s;
+        async move {
+            let mut late = s.client("?name=ann").await;
+            late.roster().await;
+            let text = format!("what did {} do", who.replace(['-', '/'], " "));
+            late.send(json!({"type": "command", "text": text})).await;
+            let said = late.next("query", |_| true).await;
+            said["answer"].as_str().unwrap().to_owned()
+        }
+    };
+    let route = |id: u64| s.get(&format!("/api/agents/{id}"));
+    for (who, id) in &ids {
+        assert!(route(*id).to_string().contains("dirzzq/deleted.rs"));
+        // The busy one's answer is of the file it reads all the time.
+        let said = ask(who.clone()).await;
+        assert!(said.contains("zzq") || who == "claude-busy", "{said}");
+    }
+
+    let src = s.dir.path().join("repo/src");
+    let wait = |want: &dyn Fn(&str) -> bool| loop {
+        let map = s.get("/api/graph/snapshot?tier=l2").to_string();
+        if want(&map) {
+            break;
+        }
+        assert!(now.elapsed() < Duration::from_secs(90), "{map}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    std::fs::remove_dir_all(src.join("dirzzq")).unwrap();
+    std::fs::rename(src.join("beforezzq.rs"), src.join("after.rs")).unwrap();
+    wait(&|map| !map.contains("zzq") && map.contains("src/after.rs"));
+    // Every place that names one of them, so that a fault shows all it opens.
+    let mut named = vec![];
+    let mut look = |door: String, text: &str| {
+        for name in ["zzq", "after.rs"] {
+            if text.contains(name) {
+                named.push(format!("{door}: {name}"));
+            }
+        }
+    };
+    look("the list".into(), &s.get("/api/agents").to_string());
+    let mut answers = vec![];
+    for (who, id) in &ids {
+        answers.push((who, route(*id), ask(who.clone()).await));
+    }
+    for (who, w, said) in &answers {
+        look(format!("the route of {who}"), &w.to_string());
+        look(format!("the answer about {who}"), said);
+    }
+    assert!(named.is_empty(), "{named:#?}");
+    // They are counted, with when it was and what was done.
+    for (who, w, said) in &answers {
+        assert_eq!((&w["gone"], &w["changed"]), (&json!(2), &json!(1)), "{who}");
+        let steps = w["steps"].as_array().unwrap();
+        assert_eq!(steps.iter().filter(|x| x["file"].is_null()).count(), 3);
+        assert_eq!(w["files"][0]["path"], "src/a.rs");
+        assert!(
+            said.contains("2 of them are no longer on the map"),
+            "{said}"
+        );
+    }
+    let served = everything_served(&s).await;
+    assert!(!served.contains("zzq"), "{served}");
+
+    // What everybody is sent of an agent that is here, its last events, is as it was
+    // before there was a history; the history names nothing more.
+    touch("claude-near", "Read", "src/nearyyq.rs", 0);
+    std::fs::remove_file(src.join("nearyyq.rs")).unwrap();
+    wait(&|map| !map.contains("yyq"));
+    let mut late = s.client("?name=bob").await;
+    assert!(late.roster().await.to_string().contains("src/nearyyq.rs"));
+    late.send(json!({"type": "command", "text": "what is claude near doing"}))
+        .await;
+    let said = late.next("query", |_| true).await.to_string();
+    assert!(said.contains("src/nearyyq.rs"), "{said}");
+    assert!(!ask("claude-near".into()).await.contains("yyq"));
+    let list = s.get("/api/agents")["agents"].clone();
+    let near = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["label"] == "claude-near");
+    let near = route(near.unwrap()["id"].as_u64().unwrap()).to_string();
+    assert!(!near.contains("yyq"), "{near}");
+
+    // A file that comes back may be named again.
+    std::fs::create_dir_all(src.join("dirzzq")).unwrap();
+    std::fs::write(src.join("dirzzq/deleted.rs"), "pub fn it() {}\n").unwrap();
+    wait(&|map| map.contains("dirzzq/deleted.rs"));
+    for (who, id) in &ids {
+        let w = route(*id);
+        assert_eq!(w["files"][0]["path"], "src/dirzzq/deleted.rs", "{who}");
+        assert_eq!(w["gone"], 1);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

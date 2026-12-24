@@ -6,7 +6,7 @@
 import type { CsState } from '../store';
 
 /** The state the scene shows. The rest belongs to the panels. */
-const SHOWN = ['view', 'colourBy', 'estate', 'place', 'model', 'selection', 'hover', 'focusHops', 'highlight', 'filter', 'tierMode', 'currentTier', 'actors', 'presence', 'captions', 'timeline', 'follow', 'cameraCue'] as const satisfies readonly (keyof CsState)[];
+const SHOWN = ['view', 'colourBy', 'estate', 'place', 'model', 'selection', 'hover', 'focusHops', 'highlight', 'filter', 'tierMode', 'currentTier', 'actors', 'presence', 'captions', 'timeline', 'follow', 'work', 'cameraCue'] as const satisfies readonly (keyof CsState)[];
 
 export function sceneChanged(a: CsState, b: CsState): boolean {
   return SHOWN.some((k) => a[k] !== b[k]);

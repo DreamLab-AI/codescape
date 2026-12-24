@@ -4,6 +4,7 @@ import { ago } from '../agents';
 import { IDLE_FADE_MS, inWords, NAME_MAX } from '../presence';
 import type { Session } from '../session';
 import { dispatch, useCs } from '../store';
+import { useNow } from './useNow';
 import { Who } from './Who';
 
 /** This browser's name, and the way to change it. */
@@ -72,13 +73,8 @@ export function People({ session }: { session: Session }) {
   const follow = useCs((s) => s.follow);
   const model = useCs((s) => s.model);
   const online = useCs((s) => s.events.status === 'open');
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setTick((k) => k + 1), 5000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(5000);
   if (session.demo) return null;
-  const now = Date.now();
   // Without the server nobody can say who is here.
   const others = (online ? people : [])
     .map((id) => actors[id])

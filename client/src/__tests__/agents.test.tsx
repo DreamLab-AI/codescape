@@ -10,7 +10,9 @@ import { FrameState } from '../scene/frameState';
 import { parseServerEvent, type PresenceEvent } from '../protocol';
 import { createStore, initialState, installStore, PRESENCE_CAP, reduce, type CsState } from '../store';
 import { Agents } from '../ui/Agents';
-import { smallSnapshot } from './fixtures';
+import { PlacePanel } from '../ui/PlacePanel';
+import { Repos } from '../ui/Repos';
+import { estate, smallSnapshot } from './fixtures';
 import { hello, live } from './live';
 
 const ids: Record<string, number> = { 'claude-aaaa': 901, 'claude-aaaa/Explore-7c2b': 902, 'claude-bbbb': 903 };
@@ -117,12 +119,13 @@ describe('agents', () => {
   it('the panel follows on a press', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const now = Date.now();
+    const { session } = live();
     const store = createStore(start());
     installStore(store);
     store.dispatch({ type: 'server', event: { type: 'presence', ...ev('claude-aaaa', 'edit', now, 10, 'src/a.rs') }, nowMs: now });
     const box = document.body.appendChild(document.createElement('div'));
     const root = createRoot(box);
-    act(() => root.render(<Agents />));
+    act(() => root.render(<Agents session={session} />));
     expect(box.textContent).toContain('claude-aaaa');
     expect(box.textContent).toContain('editing a.rs');
     const row = () => box.querySelector<HTMLButtonElement>('button.cs-agent')!;
@@ -131,6 +134,7 @@ describe('agents', () => {
     expect(row().getAttribute('aria-pressed')).toBe('true');
     act(() => row().click());
     expect(store.getState().follow).toBeNull();
+    session.dispose();
     act(() => root.unmount());
   });
 });
@@ -237,5 +241,32 @@ describe('name tags', () => {
     const t = tag(700, 500, 100);
     expect(placeTags([{ ...t, last: { dx: 0, dy: -30 } }], { panels: [] }, screen)[0]).toEqual({ dx: 0, dy: -30 });
     expect(placeTags([{ ...t, last: { dx: 0, dy: -90 } }], { panels: [] }, screen)[0]).toEqual({ dx: 0, dy: 0 });
+  });
+});
+
+describe('panels that say who is somewhere', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('drop an agent that has gone silent though nothing else happens', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const l = live();
+    await l.landSnapshot(estate([['a/x.rs', 10], ['b/y.rs', 5]]));
+    l.events().open();
+    l.session.store.dispatch({ type: 'place', path: 'a', fly: false });
+    const box = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(box);
+    await act(async () => root.render(<><Repos /><PlacePanel /></>));
+    await act(async () => l.events().message({ type: 'presence', ...ev('claude-aaaa', 'edit', Date.now(), 100, 'a/x.rs') }));
+    expect(box.querySelectorAll('.cs-here')).toHaveLength(1);
+    expect(box.textContent).toContain('Agents and people here');
+    await act(async () => vi.advanceTimersByTime(10 * 60_000 + 5000));
+    expect(box.querySelectorAll('.cs-here')).toHaveLength(0);
+    expect(box.textContent).not.toContain('Agents and people here');
+    await act(async () => root.unmount());
+    l.session.dispose();
   });
 });

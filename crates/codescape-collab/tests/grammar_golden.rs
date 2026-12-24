@@ -262,6 +262,28 @@ const GOLDEN: &[Case] = &[
     ("what is codex up to", || Command::WhatIsDoing {
         actor: Some("codex".into()),
     }),
+    ("What did Claude do?", || Command::WhatDid {
+        actor: Some("claude".into()),
+    }),
+    ("what did claude tab zero do so far", || Command::WhatDid {
+        actor: Some("claude tab 0".into()),
+    }),
+    ("what has codex been working on", || Command::WhatDid {
+        actor: Some("codex".into()),
+    }),
+    ("show me what the reviewer did", || Command::WhatDid {
+        actor: Some("reviewer".into()),
+    }),
+    ("what did claude change", || Command::WhatDid {
+        actor: Some("claude".into()),
+    }),
+    ("what's claude done", || Command::WhatDid {
+        actor: Some("claude".into()),
+    }),
+    ("what have the agents done", || Command::WhatDid {
+        actor: None,
+    }),
+    ("what did everyone do", || Command::WhatDid { actor: None }),
     ("follow john", || Command::Follow {
         actor: "john".into(),
     }),
@@ -328,7 +350,7 @@ fn every_command_variant_is_reachable_by_voice() {
             v => panic!("{v}"),
         })
         .collect();
-    assert_eq!(tags.len(), 22, "{tags:?}");
+    assert_eq!(tags.len(), 23, "{tags:?}");
 }
 
 #[test]

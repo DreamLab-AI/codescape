@@ -124,6 +124,11 @@ pub enum Command {
         /// Actor name as spoken.
         actor: Option<String>,
     },
+    /// Report which files an agent read and changed; `None` means every agent.
+    WhatDid {
+        /// Agent name as spoken.
+        actor: Option<String>,
+    },
     /// Keep the camera on an actor's focus.
     Follow {
         /// Actor name as spoken.
@@ -219,9 +224,9 @@ impl Command {
             Self::Rewind { seconds } if !(1..=MAX_REWIND_SECONDS).contains(seconds) => Err(
                 format!("rewind of {seconds} s is outside 1..={MAX_REWIND_SECONDS}"),
             ),
-            Self::WhatIsDoing { actor: Some(a) } | Self::Follow { actor: a } => {
-                check_text("actor", a, MAX_NAME_LEN)
-            }
+            Self::WhatIsDoing { actor: Some(a) }
+            | Self::WhatDid { actor: Some(a) }
+            | Self::Follow { actor: a } => check_text("actor", a, MAX_NAME_LEN),
             Self::Ask { actor, task } => check_text("actor", actor, MAX_NAME_LEN)
                 .and_then(|()| check_text("task", task, MAX_TASK_LEN)),
             _ => Ok(()),
@@ -858,6 +863,56 @@ const EVERYONE: [&str; 11] = [
     "all",
 ];
 
+fn one_or_everyone(who: &str) -> Option<String> {
+    if EVERYONE.contains(&who) {
+        None
+    } else {
+        parse_actor(who)
+    }
+}
+
+/// Whose work `did claude do`, `has claude been doing` or `claude did` asks for.
+fn whose_past(s: &str) -> Option<&str> {
+    let s = s.strip_suffix(" so far").unwrap_or(s);
+    let ends: &[&str];
+    let rest = if let Some(rest) = s.strip_prefix("did ") {
+        ends = &[
+            " do",
+            " change",
+            " edit",
+            " read",
+            " touch",
+            " work on",
+            " get done",
+        ];
+        rest
+    } else if let Some(rest) = after(s, &["has ", "have "]) {
+        ends = &[
+            " done",
+            " been doing",
+            " been up to",
+            " been working on",
+            " changed",
+            " edited",
+            " read",
+            " touched",
+            " worked on",
+        ];
+        rest
+    } else if let Some(rest) = s.strip_prefix("is ") {
+        // How "what's claude done" is written out.
+        ends = &[" done"];
+        rest
+    } else {
+        ends = &[" did", " has done", " has been doing"];
+        s
+    };
+    ends.iter()
+        .find_map(|end| rest.strip_suffix(end))
+        .map(str::trim)
+        .filter(|who| !who.is_empty())
+}
+
 fn rule_presence(s: &str) -> Option<Command> {
     if matches!(
         s,
@@ -879,13 +934,19 @@ fn rule_presence(s: &str) -> Option<Command> {
         .filter(|w| !w.is_empty());
         if let Some(who) = who {
             return Some(Command::WhatIsDoing {
-                actor: if EVERYONE.contains(&who) {
-                    None
-                } else {
-                    parse_actor(who)
-                },
+                actor: one_or_everyone(who),
             });
         }
+    }
+    if let Some(who) = after(
+        s,
+        &["show me what ", "show what ", "tell me what ", "what "],
+    )
+    .and_then(whose_past)
+    {
+        return Some(Command::WhatDid {
+            actor: one_or_everyone(who),
+        });
     }
     if let Some(rest) = after(s, &["follow ", "track ", "watch "]) {
         return parse_actor(rest).map(|actor| Command::Follow { actor });
@@ -1183,6 +1244,9 @@ mod tests {
                 seconds: MAX_REWIND_SECONDS + 1,
             },
             Command::WhatIsDoing {
+                actor: Some(String::new()),
+            },
+            Command::WhatDid {
                 actor: Some(String::new()),
             },
             Command::Follow {

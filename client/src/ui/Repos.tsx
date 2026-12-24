@@ -15,6 +15,7 @@ import { mapOf } from '../map/estate';
 import { inWords, whoIsHere } from '../presence';
 import { dispatch, useCs } from '../store';
 import { LangBar } from './LangBar';
+import { useNow } from './useNow';
 
 const FOLD_KEY = 'codescape.repos.folded';
 
@@ -43,6 +44,7 @@ export function Repos() {
   const actors = useCs((s) => s.actors);
   const presence = useCs((s) => s.presence);
   const me = useCs((s) => s.me);
+  const now = useNow(5000);
   const map = mapOf({ model, estate });
   const rows = useMemo(() => {
     if (!model || !map) return [];
@@ -64,7 +66,7 @@ export function Repos() {
   const shown = model.roots.length - hidden.filter((r) => model.roots.includes(r)).length;
   const most = Math.max(1, ...rows.map((r) => r.place?.lines ?? 0));
   const busy = new Map<string, string[]>();
-  for (const w of whoIsHere({ actors, presence, me }, null, Date.now())) {
+  for (const w of whoIsHere({ actors, presence, me }, null, now)) {
     const i = model.index.get(w.focus);
     const root = i !== undefined && !w.self ? model.roots[model.root[i]] : undefined;
     if (root !== undefined) busy.set(root, [...(busy.get(root) ?? []), inWords(w.actor)]);
