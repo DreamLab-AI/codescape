@@ -26,7 +26,8 @@ const send = (s: CsState, ...events: PresenceEvent[]) =>
   events.reduce((a, e) => reduce(a, { type: 'server', event: { type: 'presence', ...e }, nowMs: e.ts_ms }), s);
 const roster = (s: CsState, agents: PresenceEvent[], feed = true, last: number | null = agents.at(-1)?.ts_ms ?? null) =>
   reduce(s, { type: 'server', event: { type: 'roster', agents, feed, last_activity_ms: last }, nowMs: 0 });
-const names = (s: CsState, now = 100) => agentRows(s.actors, now).map((r) => `${'  '.repeat(r.depth)}${r.name}`);
+const anywhere = () => true;
+const names = (s: CsState, now = 100) => agentRows(s.actors, now, anywhere).map((r) => `${'  '.repeat(r.depth)}${r.name}`);
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -37,21 +38,21 @@ describe('agents', () => {
     expect(shortName('claude-aaaa/Explore-7c2b')).toBe('Explore-7c2b');
     expect(familyId(s.actors[902], s.actors)).toBe(901);
     expect(familyId(s.actors[903], s.actors)).toBe(903);
-    expect(agentRows(s.actors, 100)[0]).toMatchObject({ doing: 'editing', file: 'a.rs', quiet: false });
+    expect(agentRows(s.actors, 100, anywhere)[0]).toMatchObject({ doing: 'editing', file: 'a.rs', quiet: false });
   });
 
   it('a command keeps the agent where it was, and says nothing about a file', () => {
     const s = send(start(), ev('claude-aaaa', 'edit', 1, 10, 'src/a.rs'), ev('claude-aaaa', 'run', 2));
     expect(s.actors[901].focus).toBe(10);
-    expect(agentRows(s.actors, 3)[0]).toMatchObject({ doing: 'running a command', file: null });
+    expect(agentRows(s.actors, 3, anywhere)[0]).toMatchObject({ doing: 'running a command', file: null });
   });
 
   it('an idle agent is marked quiet, and one long silent is not listed', () => {
     const s = send(start(), ev('claude-aaaa', 'idle', 0));
-    expect(agentRows(s.actors, 1)[0]).toMatchObject({ doing: 'idle', quiet: true });
+    expect(agentRows(s.actors, 1, anywhere)[0]).toMatchObject({ doing: 'idle', quiet: true });
     const busy = send(start(), ev('claude-aaaa', 'run', 0));
-    expect(agentRows(busy.actors, 3 * 60_000)[0].quiet).toBe(true);
-    expect(agentRows(busy.actors, 10 * 60_000)).toEqual([]);
+    expect(agentRows(busy.actors, 3 * 60_000, anywhere)[0].quiet).toBe(true);
+    expect(agentRows(busy.actors, 10 * 60_000, anywhere)).toEqual([]);
   });
 
   it('a departed agent leaves the list and the map, but stays in the replay', () => {
@@ -66,7 +67,7 @@ describe('agents', () => {
 
   it('an event that arrives late does not undo a newer one', () => {
     const s = send(start(), ev('claude-aaaa', 'idle', 20), ev('claude-aaaa', 'run', 10, 10));
-    expect(agentRows(s.actors, 21)[0].doing).toBe('idle');
+    expect(agentRows(s.actors, 21, anywhere)[0].doing).toBe('idle');
     expect(s.actors[901].focus).toBeNull();
   });
 
@@ -81,7 +82,13 @@ describe('agents', () => {
 
   it('a file outside the map is not shown as the file before it', () => {
     const s = send(start(), ev('claude-aaaa', 'edit', 1, 10, 'src/a.rs'), ev('claude-aaaa', 'read', 2));
-    expect(agentRows(s.actors, 3)[0]).toMatchObject({ doing: 'reading', file: null });
+    expect(agentRows(s.actors, 3, anywhere)[0]).toMatchObject({ doing: 'reading', file: null });
+  });
+
+  it('a file that has left the map is not named, though the agent has done nothing since', () => {
+    const s = send(start(), ev('claude-aaaa', 'read', 1, 10, 'src/a.rs'));
+    expect(agentRows(s.actors, 3, (n) => n === 10)[0]).toMatchObject({ doing: 'reading', file: 'a.rs' });
+    expect(agentRows(s.actors, 3, (n) => n !== 10)[0]).toMatchObject({ doing: 'reading', file: null });
   });
 
   it('a roster shows who is here on connect, once, and drops who is not', () => {
@@ -120,7 +127,7 @@ describe('agents', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const now = Date.now();
     const { session } = live();
-    const store = createStore(start());
+    const store = createStore({ ...start(), model: { index: new Map([[10, 0]]) } as unknown as CsState['model'] });
     installStore(store);
     store.dispatch({ type: 'server', event: { type: 'presence', ...ev('claude-aaaa', 'edit', now, 10, 'src/a.rs') }, nowMs: now });
     const box = document.body.appendChild(document.createElement('div'));
