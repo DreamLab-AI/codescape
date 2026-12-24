@@ -46,6 +46,12 @@ describe('kind and number', () => {
     expect(box.querySelector('.cs-mark.cs-is-person')).not.toBeNull();
     expect(box.querySelector('.cs-mark.cs-is-agent')).toBeNull();
     expect(box.querySelector('dd .cs-who.cs-is-person')).not.toBeNull();
+    // The clock has the form the panels have, whatever the browser's language.
+    const evening = new Date(2026, 11, 24, 20, 6, 15).getTime();
+    vi.useFakeTimers({ now: evening + 60_000 });
+    act(() => l.session.store.dispatch({ type: 'timeline', patch: { mode: 'paused', t: evening } }));
+    expect(box.querySelector('.cs-clock')!.textContent).toBe('20:06:15');
+    vi.useRealTimers();
     act(() => root.unmount());
     box.remove();
   });

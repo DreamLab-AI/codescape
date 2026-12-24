@@ -87,7 +87,8 @@ function TagLine({ who, colour, now }: { who: Present; colour: number; now: numb
   const caption = useCs((s) => s.captions[actor.id]);
   const recent = caption && now - caption.ts_ms < 8000 ? caption : null;
   const fresh = actor.agent && now - actor.lastSeenMs < FRESH_MS;
-  const { doing, file } = doingOf(actor);
+  const model = useCs((s) => s.model);
+  const { doing, file } = doingOf(actor, (node) => model?.index.has(node) ?? false);
   return (
     <>
       {recent && <div className={`cs-bubble${recent.partial ? ' partial' : ''}`}>{recent.text}</div>}

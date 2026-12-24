@@ -31,10 +31,11 @@ export function familyId(actor: Actor, actors: Record<number, Actor>): number {
   return Object.values(actors).find((a) => a.label === parent)?.id ?? actor.id;
 }
 
-/** `editing a.rs`, or just `running a command`. */
-export function doingOf(actor: Actor): { doing: string; file: string | null } {
+/** `editing a.rs`, or just `running a command`. A file is named only while it is on the map. */
+export function doingOf(actor: Actor, onMap: (node: number) => boolean): { doing: string; file: string | null } {
   const action = actor.agent?.action ?? '';
-  const path = ABOUT_FILE.has(action) ? actor.agent?.file : null;
+  const { file = null, node = null } = actor.agent ?? {};
+  const path = ABOUT_FILE.has(action) && node !== null && onMap(node) ? file : null;
   return { doing: DOING[action] ?? 'active', file: path ? path.slice(path.lastIndexOf('/') + 1) : null };
 }
 
@@ -57,14 +58,14 @@ export interface AgentRow {
 }
 
 /** Agents here now, each session followed by its subagents, in a stable order. */
-export function agentRows(actors: Record<number, Actor>, now: number): AgentRow[] {
+export function agentRows(actors: Record<number, Actor>, now: number, onMap: (node: number) => boolean): AgentRow[] {
   const here = Object.values(actors)
     .filter((a) => a.kind === 'agent' && a.agent?.action !== 'left' && now - a.lastSeenMs < GONE_MS)
     .sort((a, b) => a.label.localeCompare(b.label));
   const labels = new Set(here.map((a) => a.label));
   const row = (actor: Actor, depth: 0 | 1): AgentRow => {
     const age = Math.max(0, now - actor.lastSeenMs);
-    return { actor, depth, age, name: depth ? shortName(actor.label) : actor.label, ...doingOf(actor), quiet: actor.agent?.action === 'idle' || age > IDLE_FADE_MS };
+    return { actor, depth, age, name: depth ? shortName(actor.label) : actor.label, ...doingOf(actor, onMap), quiet: actor.agent?.action === 'idle' || age > IDLE_FADE_MS };
   };
   const child = (a: Actor) => !!a.agent?.parent && labels.has(a.agent.parent);
   return here.filter((a) => !child(a)).flatMap((top) => [row(top, 0), ...here.filter((a) => a.agent?.parent === top.label).map((a) => row(a, 1))]);

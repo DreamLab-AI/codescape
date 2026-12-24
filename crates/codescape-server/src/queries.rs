@@ -481,12 +481,21 @@ fn span(ms: u64) -> String {
     }
 }
 
+/// Said in place of the name of a file that has left the map.
+const OFF_MAP: &str = "a file that is no longer on the map";
+
+/// Said of an agent whose oldest actions are not kept.
+const CUT: &str = "; its oldest actions are not counted";
+
 /// What one agent did, in two sentences from what the page lists.
 fn told(w: &work::Work, now_ms: u64) -> String {
     let mut said = how_much(&w.agent);
     let (Some(first), Some(last)) = (w.steps.first(), w.steps.last()) else {
         if w.unmapped > 0 {
             said.push_str(", only others");
+        }
+        if w.cut {
+            said.push_str(CUT);
         }
         return format!("{said}{}.", helpers(w));
     };
@@ -504,14 +513,10 @@ fn told(w: &work::Work, now_ms: u64) -> String {
         (gone, _) => said.push_str(&format!("; {gone} of them are no longer on the map")),
     }
     if w.cut {
-        said.push_str("; its oldest actions are not counted");
+        said.push_str(CUT);
     }
     let what = if last.changed { "changed" } else { "read" };
-    let path = last
-        .file
-        .map_or("a file that is no longer on the map", |f| {
-            tail(&w.files[f].path)
-        });
+    let path = last.file.map_or(OFF_MAP, |f| tail(&w.files[f].path));
     let ago = span(now_ms.saturating_sub(last.ts_ms));
     let gone = if w.agent.here { "" } else { " and has gone" };
     format!(
@@ -776,10 +781,11 @@ pub fn execute(
                 parts.push(match deed {
                     Some(ev) => {
                         let ago = now_ms.saturating_sub(ev.ts_ms) / 1000;
-                        let what = ev
-                            .paths
-                            .first()
-                            .cloned()
+                        let here = |p: &&String| published.files.contains_key(p.as_str());
+                        let named = ev.paths.iter().find(here).map(String::as_str);
+                        let what = named
+                            .or_else(|| (!ev.paths.is_empty()).then_some(OFF_MAP))
+                            .map(str::to_owned)
                             .or_else(|| ev.node_ids.first().map(|&n| describe(s, idx, n)))
                             .or_else(|| ev.text.clone())
                             .unwrap_or_default();
@@ -1091,6 +1097,8 @@ mod tests {
             }),
         };
         repo.record_presence(event(1, PresenceKind::Query, 1, true));
+        let revision = |t: u64| repo.collab.lock().timeline.revision_at(t);
+        repo.collab.lock().timeline.push_revision(1, 7);
         let history = || {
             let c = repo.collab.lock();
             let work = c.history.work_of(1, 200_000, &repo.current().files);
@@ -1105,6 +1113,13 @@ mod tests {
         }
         repo.record_departure(event(9, PresenceKind::Focus, room + 10, false));
         assert_eq!(history(), before);
+        // And "rewind" still finds the agent and the graph beside the people.
+        assert_eq!(revision(1), Some(7));
+        let first = {
+            let c = repo.collab.lock();
+            c.timeline.window(0, 1).len()
+        };
+        assert_eq!(first, 2);
     }
 
     #[test]

@@ -86,7 +86,8 @@ export function Agents({ session }: { session: Session }) {
   const feed = useCs((s) => s.feed);
   const follow = useCs((s) => s.follow);
   const now = useNow(2000);
-  const rows = agentRows(actors, now);
+  const model = useCs((s) => s.model);
+  const rows = agentRows(actors, now, (node) => model?.index.has(node) ?? false);
   const notice = feedNotice(feed, rows.length, now);
   if (!notice && !rows.length) return null;
   // The demo has no server to ask.

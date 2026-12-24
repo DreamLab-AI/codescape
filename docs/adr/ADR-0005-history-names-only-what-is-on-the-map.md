@@ -2,12 +2,12 @@
 id: ADR-0005
 title: The history of agents names only files that are on the map, and visitors cannot push it out
 date: 2026-12-24
-decision_status: proposed
+decision_status: accepted
 implementation_status: complete
 activation_status: inactive
 supersedes: []
 superseded_by: []
-verified_commit:
+verified_commit: d8a282fe214dabbec62c3e8f1d9b8caf2e12134a
 owner: jjohare
 review_trigger: P6 sign-in landing; the history being kept over a restart; a new route or answer that reads it
 repo: codescape
@@ -36,11 +36,13 @@ selection a visitor makes: 100,000 of them erased the history of all agents.
   answer, and the page also drops a file as soon as it leaves its own map.
 - **What was so before stays.** The roster and the live events name the last 12 events
   and the last deed of an agent that is here, and a page remembers what it saw live
-  until it is reloaded, also if the file has gone since.
+  until it is reloaded, also if the file has gone since. Not so the answer
+  to "what is X doing": there such a file is "a file that is no longer on the map".
 - **A store of its own.** Only events the ingest listener reports of an agent are
   kept for the history: 10,000 file actions of one agent, 100,000 of all, 5,000
   agents. A busy agent loses its own oldest actions. When all is full, whoever has
-  been silent longest is dropped whole. The page and the answers say what is missing,
+  been silent longest is dropped whole; one that comes back is kept again and marked as
+  lacking its older actions. The page and the answers say what is missing,
   and the route of a dropped agent answers 410.
 
 ## Consequences
@@ -54,3 +56,8 @@ was done before it went. Whoever holds the ingest token can still fill the store
 that is here with 15 later events, by each route and the question),
 `nothing_a_visitor_sends_pushes_out_what_agents_did`, and the unit tests of `work.rs`.
 With the filter taken out the first fails and names every door.
+The answer to "what is X doing" was added after `verified_commit`; the first test covers it.
+
+Run at `verified_commit`: `cargo test --workspace --locked` 439 passed, 0 failed, 7 ignored;
+vitest 332 passed. Accepted under the leave the owner gave for this work, as the
+coordinator reports it; he has been told. Not deployed, so activation is inactive.

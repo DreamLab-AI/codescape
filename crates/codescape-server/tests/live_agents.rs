@@ -1148,17 +1148,33 @@ async fn a_late_visitor_reads_no_name_that_has_left_the_map() {
     let served = everything_served(&s).await;
     assert!(!served.contains("zzq"), "{served}");
 
-    // What everybody is sent of an agent that is here, its last events, is as it was
-    // before there was a history; the history names nothing more.
+    // The last events of an agent that is here are sent to everybody as they were
+    // before there was a history. No answer names the file once it has gone.
     touch("claude-near", "Read", "src/nearyyq.rs", 0);
+    let doing = |who: &'static str| {
+        let s = &s;
+        async move {
+            let mut c = s.client("?name=bob").await;
+            c.roster().await;
+            let text = format!("what is {who} doing");
+            c.send(json!({"type": "command", "text": text})).await;
+            c.next("query", |_| true).await.to_string()
+        }
+    };
+    let said = doing("claude near").await;
+    assert!(said.contains("read src/nearyyq.rs"), "{said}");
     std::fs::remove_file(src.join("nearyyq.rs")).unwrap();
     wait(&|map| !map.contains("yyq"));
     let mut late = s.client("?name=bob").await;
     assert!(late.roster().await.to_string().contains("src/nearyyq.rs"));
-    late.send(json!({"type": "command", "text": "what is claude near doing"}))
-        .await;
-    let said = late.next("query", |_| true).await.to_string();
-    assert!(said.contains("src/nearyyq.rs"), "{said}");
+    for who in ["claude near", "everyone"] {
+        let said = doing(who).await;
+        assert!(!said.contains("yyq"), "{said}");
+        assert!(
+            said.contains("read a file that is no longer on the map"),
+            "{said}"
+        );
+    }
     assert!(!ask("claude-near".into()).await.contains("yyq"));
     let list = s.get("/api/agents")["agents"].clone();
     let near = list
@@ -1443,4 +1459,50 @@ async fn a_plain_command_goes_beside_a_question_to_the_model() {
     c.send(question).await;
     let e = c.next_of(&["query", "error"], |_| true).await;
     assert!(e["message"].as_str().unwrap().starts_with("busy"), "{e}");
+}
+
+/// One page may ask as fast as anybody types, and is then held to a pace; others are not.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_connection_asks_at_a_pace() {
+    let s = start(true);
+    let mut c = s.client("?name=ann").await;
+    c.roster().await;
+    let help = || json!({"type": "command", "text": "help"});
+    let mut refused = 0;
+    for k in 0..60 {
+        c.send(help()).await;
+        let v = c.next_of(&["query", "error"], |_| true).await;
+        if v["type"] == "error" {
+            assert!(v["message"].as_str().unwrap().starts_with("busy"), "{v}");
+            assert!(k >= 20, "refused after {k}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+    let mut other = s.client("?name=bob").await;
+    other.roster().await;
+    other.send(help()).await;
+    let v = other.next_of(&["query", "error"], |_| true).await;
+    assert_eq!(v["type"], "query", "{v}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    c.send(help()).await;
+    let v = c.next_of(&["query", "error"], |_| true).await;
+    assert_eq!(v["type"], "query", "{v}");
+}
+
+/// Whoever sets the key list must not believe that it keeps anybody out.
+#[test]
+fn a_key_list_is_said_to_have_no_effect() {
+    let said = |s: &Server| {
+        let log = std::fs::read_to_string(s.dir.path().join("log")).unwrap();
+        log.matches("CODESCAPE_PUBKEY_ALLOWLIST is set and has no effect")
+            .count()
+    };
+    let s = start_in(
+        tempfile::tempdir().unwrap(),
+        false,
+        &["--pubkey-allowlist", "keys"],
+    );
+    assert_eq!(said(&s), 1);
+    assert_eq!(said(&s.restart(&[])), 0);
 }

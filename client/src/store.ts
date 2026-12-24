@@ -44,7 +44,7 @@ export interface Actor {
   focus: number | null;
   lastSeenMs: number;
   /** For an agent: what it is doing, its session, and the file that is about. */
-  agent?: { action: string; parent?: string; file: string | null };
+  agent?: { action: string; parent?: string; file: string | null; /** The node of `file`. */ node: number | null };
 }
 
 /** Whether the server takes agent activity, and when some last arrived. */
@@ -274,7 +274,7 @@ function recordPresence(s: CsState, p: PresenceEvent): CsState {
     focus: touched,
     lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, p.ts_ms),
   };
-  if (p.agent) actor.agent = { action: p.agent.action, parent: p.agent.parent, file: p.paths[0] ?? null };
+  if (p.agent) actor.agent = { action: p.agent.action, parent: p.agent.parent, file: p.paths[0] ?? null, node: p.node_ids[0] ?? null };
   const presence = logged(s.presence, p);
   const next: CsState = { ...s, actors: { ...s.actors, [p.actor]: actor }, presence };
   if (p.kind === 'say' && p.text) {

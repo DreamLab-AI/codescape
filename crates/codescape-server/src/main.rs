@@ -90,6 +90,12 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             r.root.display()
         );
     }
+    if cfg.pubkey_allowlist.is_some() {
+        tracing::warn!(
+            "CODESCAPE_PUBKEY_ALLOWLIST is set and has no effect: there is no sign-in, \
+             so whoever can reach this server can use it"
+        );
+    }
     tracing::info!(
         version = VERSION,
         repos = cfg.repos.len(),

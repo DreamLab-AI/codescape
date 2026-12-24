@@ -120,6 +120,11 @@ struct Past {
     left: bool,
     /// Oldest first.
     touches: VecDeque<Touch>,
+    /// How many of `touches` each file has, and how many of those changed it.
+    files: HashMap<Arc<str>, (u32, u32)>,
+    /// How many files have been changed. Kept, since every list and many an answer
+    /// needs the counts of all agents.
+    changed: usize,
     /// Its oldest touches have been dropped.
     cut: bool,
     unmapped: usize,
@@ -127,11 +132,6 @@ struct Past {
 
 impl Past {
     fn agent(&self, id: u32, now_ms: u64) -> Agent {
-        let mut files: HashMap<&str, bool> = HashMap::new();
-        for t in &self.touches {
-            *files.entry(&t.path).or_default() |= t.changed;
-        }
-        let changed = files.values().filter(|&&c| c).count();
         Agent {
             id,
             label: self.label.clone(),
@@ -139,8 +139,46 @@ impl Past {
             here: !self.left && now_ms.saturating_sub(self.to_ms) < STALE_MS,
             from_ms: self.from_ms,
             to_ms: self.to_ms,
+            changed: self.changed,
+            read: self.files.len() - self.changed,
+        }
+    }
+
+    /// Put a touch in its place in time.
+    fn add(&mut self, path: &str, ts_ms: u64, changed: bool) {
+        let known = self.files.get_key_value(path);
+        let path = known.map_or_else(|| path.into(), |(p, _)| p.clone());
+        let tally = self.files.entry(path.clone()).or_default();
+        tally.0 += 1;
+        if changed {
+            tally.1 += 1;
+            self.changed += usize::from(tally.1 == 1);
+        }
+        let at = self.touches.partition_point(|t| t.ts_ms <= ts_ms);
+        let touch = Touch {
+            path,
+            ts_ms,
             changed,
-            read: files.len() - changed,
+        };
+        self.touches.insert(at, touch);
+    }
+
+    /// Forget the oldest touch.
+    fn drop_oldest(&mut self) {
+        let Some(t) = self.touches.pop_front() else {
+            return;
+        };
+        self.cut = true;
+        let Some(tally) = self.files.get_mut(&t.path) else {
+            return;
+        };
+        tally.0 -= 1;
+        if t.changed {
+            tally.1 -= 1;
+            self.changed -= usize::from(tally.1 == 0);
+        }
+        if tally.0 == 0 {
+            self.files.remove(&t.path);
         }
     }
 }
@@ -154,8 +192,8 @@ pub struct History {
     agents: BTreeMap<u32, Past>,
     /// Touches of all agents together.
     touches: usize,
-    /// Agents that have been dropped.
-    dropped: HashSet<u32>,
+    /// Agents that have been dropped and not come back, with when they first came.
+    dropped: HashMap<u32, u64>,
 }
 
 impl History {
@@ -164,15 +202,21 @@ impl History {
         let Some(state) = &ev.agent else {
             return;
         };
-        let past = self.agents.entry(ev.actor).or_insert_with(|| Past {
-            label: ev.actor_label.clone(),
-            parent: None,
-            from_ms: ev.ts_ms,
-            to_ms: ev.ts_ms,
-            left: false,
-            touches: VecDeque::new(),
-            cut: false,
-            unmapped: 0,
+        let past = self.agents.entry(ev.actor).or_insert_with(|| {
+            // One that comes back after it was dropped lacks what it did before.
+            let before = self.dropped.remove(&ev.actor);
+            Past {
+                label: ev.actor_label.clone(),
+                parent: None,
+                from_ms: before.unwrap_or(ev.ts_ms),
+                to_ms: ev.ts_ms,
+                left: false,
+                touches: VecDeque::new(),
+                files: HashMap::new(),
+                changed: 0,
+                cut: before.is_some(),
+                unmapped: 0,
+            }
         });
         past.from_ms = past.from_ms.min(ev.ts_ms);
         // An event may come after a later one.
@@ -200,18 +244,11 @@ impl History {
                 }
             }
             for path in paths.into_iter().take(ev.node_ids.len()) {
-                let at = past.touches.partition_point(|t| t.ts_ms <= ev.ts_ms);
-                let touch = Touch {
-                    path: path.as_str().into(),
-                    ts_ms: ev.ts_ms,
-                    changed,
-                };
-                past.touches.insert(at, touch);
+                past.add(path, ev.ts_ms, changed);
                 self.touches += 1;
             }
             while past.touches.len() > MAX_KEPT {
-                past.touches.pop_front();
-                past.cut = true;
+                past.drop_oldest();
                 self.touches -= 1;
             }
         }
@@ -220,19 +257,21 @@ impl History {
             let Some((&id, _)) = others.min_by_key(|(_, p)| p.to_ms) else {
                 break;
             };
-            self.touches -= self.agents.remove(&id).map_or(0, |p| p.touches.len());
-            self.dropped.insert(id);
+            if let Some(gone) = self.agents.remove(&id) {
+                self.touches -= gone.touches.len();
+                self.dropped.insert(id, gone.from_ms);
+            }
         }
     }
 
-    /// How many agents are no longer kept.
+    /// How many agents are not kept any more.
     pub fn dropped(&self) -> usize {
         self.dropped.len()
     }
 
     /// Whether this agent worked here and is no longer kept.
     pub fn has_dropped(&self, id: u32) -> bool {
-        self.dropped.contains(&id)
+        self.dropped.contains_key(&id)
     }
 
     /// Every agent that is kept, whoever did something last first.
@@ -517,6 +556,23 @@ mod tests {
             (MAX_KEPT, 5, true)
         );
         assert_eq!(w.agent.from_ms, 0, "when it came is known still");
+        // What is dropped is not counted either: these were its only changes and its only a.rs.
+        let mut log = History::default();
+        log.record(&ev(1, PresenceKind::Update, "edit", "a.rs", 1));
+        log.record(&ev(1, PresenceKind::Update, "edit", "b.rs", 2));
+        let counts = |log: &History| {
+            let a = &log.everyone(most)[0];
+            (a.changed, a.read)
+        };
+        assert_eq!(counts(&log), (2, 0));
+        for ts in 3..most + 2 {
+            log.record(&ev(1, PresenceKind::Query, "read", "b.rs", ts));
+        }
+        assert_eq!(counts(&log), (1, 0));
+        log.record(&ev(1, PresenceKind::Query, "read", "b.rs", most + 2));
+        assert_eq!(counts(&log), (0, 1));
+        let mut log = History::default();
+        log.record(&ev(3, PresenceKind::Query, "read", "a.rs", 1));
         let w = log.work_of(3, most, &map).unwrap();
         assert_eq!((w.steps.len(), w.cut, log.dropped()), (1, false, 0));
     }
@@ -537,6 +593,13 @@ mod tests {
         assert!(log.has_dropped(10) && !log.has_dropped(11) && !log.has_dropped(5));
         assert!(log.work_of(10, 50, &OnMap::new()).is_none());
         assert_eq!(log.touches, MAX_KEPT_IN_ALL - MAX_KEPT + 1);
+        assert_eq!(log.dropped(), 1);
+        // It comes back: no longer one of the dropped, and it says that something is missing.
+        log.record(&read(10, 99));
+        assert_eq!((log.dropped(), log.has_dropped(10)), (0, false));
+        let w = log.work_of(10, 99, &on_map(&["a.rs"])).unwrap();
+        assert_eq!((w.cut, w.agent.from_ms, w.steps.len()), (true, 10, 1));
+        assert!(!log.work_of(11, 99, &OnMap::new()).unwrap().cut);
 
         let mut log = History::default();
         for actor in 0..MAX_AGENTS as u32 + 3 {

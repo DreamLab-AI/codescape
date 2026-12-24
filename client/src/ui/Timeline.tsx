@@ -4,12 +4,8 @@ import { familyId } from '../agents';
 import { actorCss } from '../colours';
 import { dispatch, getStore, useCs } from '../store';
 import { logRange } from '../timeline';
+import { clock } from '../work';
 import { Icon } from './icons';
-
-function fmt(ms: number): string {
-  const d = new Date(ms);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
 
 export function Timeline() {
   const presence = useCs((s) => s.presence);
@@ -79,7 +75,7 @@ export function Timeline() {
           }}
         />
       </div>
-      <span className={`cs-clock cs-mono ${online ? 'cs-dim' : 'cs-warn'}`}>{tl.mode !== 'live' ? fmt(head) : online ? 'LIVE' : 'OFFLINE'}</span>
+      <span className={`cs-clock cs-mono ${online ? 'cs-dim' : 'cs-warn'}`}>{tl.mode !== 'live' ? clock(head, end, true) : online ? 'LIVE' : 'OFFLINE'}</span>
       <button className={tl.mode === 'live' ? 'cs-on' : ''} title="Back to live" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'live' } })}>
         live
       </button>

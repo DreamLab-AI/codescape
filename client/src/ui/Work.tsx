@@ -178,7 +178,7 @@ function Panel({ session, id }: { session: Session; id: number }) {
     list.current.children[next]?.querySelector('button')?.focus();
   };
   /** The first action there still is, and whether the replay is at a moment before it. */
-  const kept = data?.steps[0]?.ts_ms ?? data?.from_ms;
+  const kept = data?.steps[0]?.ts_ms ?? (data?.cut ? data.to_ms : data?.from_ms);
   const early = data !== null && until !== null && (until < data.from_ms || ((data.omitted > 0 || data.cut) && until < kept!));
   const goneNow = !data ? 0 : until === null ? data.gone : data.steps.filter((s) => s.file === null && s.ts_ms <= until).length;
   const subagents = data?.subagents.filter((a) => until === null || a.from_ms <= until) ?? [];
