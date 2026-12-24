@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserName, browserToken, cleanName, GONE_MS, IDLE_FADE_MS, idleOpacity, whoIsHere } from '../presence';
-import type { PresenceEvent } from '../protocol';
+import type { PresenceEvent, ServerEvent } from '../protocol';
 import { initialState, reduce, type CsState } from '../store';
 import { People } from '../ui/People';
 import { Who } from '../ui/Who';
@@ -52,6 +52,24 @@ describe('who is here', () => {
     s = list(s, ev('me', [], 5));
     expect(names(s, null, 10)).toEqual([]);
     expect([s.people, s.follow]).toEqual([[2], null]);
+  });
+
+  it('the past goes with the run of the server it is from, whose ids then mean others', () => {
+    const say = (s: CsState, event: ServerEvent) => reduce(s, { type: 'server', event, nowMs: 0 });
+    const list = (...people: PresenceEvent[]): ServerEvent => ({ type: 'people', people });
+    let s = say(after(ev('Eve', [10], 0)), hello({ boot: 'a' }));
+    s = say(s, { type: 'you', actor: 2, name: 'me' });
+    s = say(s, { type: 'caption', actor: 3, text: 'hi', partial: false, ts_ms: 1 });
+    s = { ...s, follow: 3, timeline: { ...s.timeline, mode: 'paused', t: 1 } };
+    // The same run, after a lost connection or a lag: all is kept.
+    s = say(s, hello({ boot: 'a', revision: 2 }));
+    expect([names(s, 1, 0), s.follow, s.me]).toEqual([['Eve'], 3, 2]);
+    s = say(s, hello({ boot: 'b' }));
+    expect(s).toMatchObject({ actors: {}, people: [], presence: [], captions: {}, follow: null, me: null, timeline: { mode: 'live', t: null } });
+    s = say(s, list(ev('Fay', [], 5)));
+    expect(names(s, 1, 0)).toEqual([]);
+    // Whoever left without having done anything is not kept either.
+    expect(say(s, list()).actors).toEqual({});
   });
 
   it('a replay shows who was here at that moment', () => {

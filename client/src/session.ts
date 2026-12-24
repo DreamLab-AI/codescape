@@ -3,7 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { agentNodes, browserName, browserToken, cleanName, keepName, NAMELESS } from './presence';
+import { agentNodes, browserName, browserToken, cleanName, inWords, keepName, NAMELESS } from './presence';
 import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
@@ -402,7 +402,10 @@ export class Session {
     const before = this.store.getState();
     if (view?.kind !== 'back') {
       this.store.dispatch({ type: 'server', event: e, nowMs: Date.now(), asked });
-      if (view) this.applyLocal(view);
+      if (view?.kind === 'follow') {
+        // The server knows whom a name means; when it is not one, its answer says so.
+        if (e.actors?.length === 1) this.store.dispatch({ type: 'follow', actor: e.actors[0] });
+      } else if (view) this.applyLocal(view);
       return;
     }
     // This page's history also has clicks and followed actors the server's does not:
@@ -493,7 +496,8 @@ export class Session {
       return;
     }
     if (!this.demo && this.events && this.store.getState().events.status === 'open') {
-      if (local && this.unanswered.some((u) => !u.view)) {
+      // Whom a name means is for the server to say.
+      if (local && local.kind !== 'follow' && this.unanswered.some((u) => !u.view)) {
         this.applyLocal(local);
         return;
       }
@@ -569,8 +573,15 @@ export class Session {
         d({ type: 'timeline', patch: { mode: 'live' } });
         return;
       case 'follow': {
+        // Without a server: an exact name, then agents, then anybody it is part of.
         const want = c.actor.toLowerCase();
-        const a = Object.values(s.actors).find((x) => x.label.toLowerCase().includes(want));
+        const fit = Object.values(s.actors).filter((x) => x.label.toLowerCase().includes(want));
+        const best = [fit.filter((x) => x.label.toLowerCase() === want), fit.filter((x) => x.kind === 'agent'), fit].find((l) => l.length) ?? [];
+        if (best.length > 1) {
+          d({ type: 'error', message: `“${c.actor}” may be any of: ${best.slice(0, 5).map(inWords).join('; ')}`, nowMs: Date.now() });
+          return;
+        }
+        const a = best[0];
         if (a) d({ type: 'follow', actor: a.id });
         else d({ type: 'error', message: `no actor matching “${c.actor}”`, nowMs: Date.now() });
         return;

@@ -319,8 +319,11 @@ export function reduce(s: CsState, a: Action): CsState {
     case 'server': {
       const e = a.event;
       switch (e.type) {
-        case 'hello':
-          return { ...s, hello: e };
+        case 'hello': {
+          if (!s.hello || s.hello.boot === e.boot) return { ...s, hello: e };
+          // Another run of the server gives the same actor ids to others: the past cannot be told by them.
+          return { ...s, hello: e, actors: {}, people: [], me: null, presence: [], captions: {}, follow: null, timeline: { ...s.timeline, mode: 'live', t: null } };
+        }
         case 'delta': {
           if (!s.model) return s;
           const d = deltaOf(e);
@@ -362,7 +365,12 @@ export function reduce(s: CsState, a: Action): CsState {
             actors[p.actor] = { id: p.actor, label: p.actor_label, number: p.actor_number, kind: p.actor_kind, focus: placeOf(p) ?? null, lastSeenMs: p.ts_ms };
           }
           // Whoever is no longer listed has gone.
-          for (const a of Object.values(actors)) if (a.kind !== 'agent' && !people.includes(a.id)) actors[a.id] = { ...a, focus: null };
+          for (const a of Object.values(actors)) {
+            if (a.kind === 'agent' || people.includes(a.id)) continue;
+            // Ids are never used again, so only those with a past are kept.
+            if (s.presence.some((p) => p.actor === a.id)) actors[a.id] = { ...a, focus: null };
+            else delete actors[a.id];
+          }
           const followed = s.follow === null ? undefined : actors[s.follow];
           const lost = followed && followed.kind !== 'agent' && !people.includes(followed.id);
           // Another window of this browser may have changed the name.

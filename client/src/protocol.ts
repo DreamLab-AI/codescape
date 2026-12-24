@@ -169,10 +169,14 @@ export interface QueryResult {
   path: number[];
   candidates: [string, number][];
   answer: string;
+  /** Whom a name in the command means: one, or several when it does not tell them apart. */
+  actors?: number[];
 }
 
 export interface HelloEvent {
   type: 'hello';
+  /** The server's run, at random: actor ids of another run are other actors. */
+  boot?: string;
   repo: string;
   epoch: number;
   revision: number;

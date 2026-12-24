@@ -27,7 +27,7 @@ const all = commands as unknown as { variant: string; text: string; result: Quer
 /** The server's answer, with its nodes moved onto the client's test graph. */
 const answer = (text: string, over: Partial<QueryResult> = {}) => {
   const c = all.find((x) => x.text === text)!;
-  return { type: 'query' as const, ...c.result, node_ids: c.result.node_ids.length ? [110] : [], path: [], candidates: [], ...over };
+  return { type: 'query' as const, ...c.result, node_ids: c.result.node_ids.length ? [110] : [], path: [], candidates: [], ...(text === 'follow claude' ? { actors: [7] } : {}), ...over };
 };
 
 /** Selected 101 after 100 after 10, with one other actor about, everything filtered and paused. */
@@ -93,6 +93,26 @@ describe('server commands', () => {
       expect(state().asked).toBe(`please ${text}`);
     });
   }
+
+  it('follows whom the server means, and nobody when a name fits several', async () => {
+    await ready();
+    l.events().message({ type: 'presence', actor: 9, actor_label: 'my claude', actor_kind: 'human', kind: 'focus', node_ids: [100], paths: [], text: null, ts_ms: NOW });
+    l.events().message(answer('follow claude', { actors: [7, 9], answer: 'claude may be any of 2' }));
+    expect([state().follow, state().query?.answer]).toEqual([8, 'claude may be any of 2']);
+    l.events().message(answer('follow claude', { actors: undefined }));
+    expect(state().follow).toBe(8);
+    l.events().message(answer('follow claude', { actors: [9] }));
+    expect(state().follow).toBe(9);
+    // Out of the server's reach the page looks for itself: agents first.
+    l.events().drop();
+    l.session.command('follow claude');
+    expect(state().follow).toBe(7);
+    l.events().message({ type: 'presence', actor: 11, actor_label: 'claude:tab1', actor_kind: 'agent', kind: 'focus', node_ids: [100], paths: [], text: null, ts_ms: NOW });
+    l.session.command('stop following');
+    l.session.command('follow claude');
+    expect(state().follow).toBeNull();
+    expect(state().errors.at(-1)?.message).toContain('may be any of: agent “');
+  });
 
   it('says where “back” went, and that it went nowhere', async () => {
     await ready();
