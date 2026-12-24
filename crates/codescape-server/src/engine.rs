@@ -636,7 +636,11 @@ impl RepoEngine {
                     self.after_change(snapshot, delta, false);
                 }
             }
-            Err(e) => tracing::warn!(error = %e, "analytics recompute failed"),
+            // Often a file that went away while the tree was read. Still due.
+            Err(e) => {
+                self.analytics_dirty.store(true, Ordering::Relaxed);
+                tracing::warn!(error = %e, "analytics recompute failed; trying again later");
+            }
         }
     }
 
@@ -1184,6 +1188,31 @@ mod tests {
         }
         assert_eq!(deltas, 4);
         assert_eq!(held, engine.current().snapshot.revision);
+    }
+
+    /// The loop clears the mark before a pass, so a pass that fails has to set it
+    /// again or nothing is recomputed until somebody edits another file.
+    #[test]
+    fn a_failed_analytics_pass_stays_due() {
+        let (dir, engine) = small_engine();
+        let src = dir.path().join("repo/src");
+        std::fs::write(src.join("a.rs"), "fn beta() {}\n").unwrap();
+        engine.apply_paths(&[src.join("a.rs")]).expect("a delta");
+        // The cache cannot be written for a moment.
+        let manifest = engine
+            .data
+            .graphicle()
+            .join(".graphicle/codescape-manifest.json");
+        std::fs::remove_file(&manifest).unwrap();
+        std::fs::create_dir_all(manifest.join("in the way")).unwrap();
+        engine.analytics_dirty.store(false, Ordering::Relaxed);
+        let before = engine.current().snapshot.revision;
+        engine.recompute_analytics();
+        assert_eq!(engine.current().snapshot.revision, before, "it failed");
+        assert!(engine.analytics_dirty.load(Ordering::Relaxed), "still due");
+        std::fs::remove_dir_all(&manifest).unwrap();
+        engine.recompute_analytics();
+        assert_eq!(engine.current().snapshot.revision, before + 1);
     }
 
     #[test]
