@@ -314,6 +314,9 @@ configuration files are not listed unless `CODESCAPE_SHOW_CONFIG_FILES=true`
   code, shaders, stylesheets, Godot scenes, Nix files and build scripts
   (`.cmake`, `.mk`, `.just`, `.bzl`) are not configuration. Text that agents
   write, shared only with `CODESCAPE_SHARE_AGENT_TEXT`, is not filtered.
+- What refers to a withheld file is hidden with it: an import, a `source`, a
+  tsconfig `extends`, a comment or heading that spells its name out. A package
+  that happens to have the same name (`redis` beside `redis.yaml`) stays.
 - On an existing data directory the first start without the setting reads the
   repositories again and serves none of the names. `ids.bin`, `timeline.jsonl`
   and graphicle's parse cache on disk still hold them; nothing serves those, and

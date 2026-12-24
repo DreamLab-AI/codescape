@@ -434,6 +434,29 @@ async fn configuration_names_leave_by_no_route_even_from_an_older_data_directory
     assert!(!served.contains("zzq"), "{served}");
     assert!(served.contains("Cargo.toml"));
     assert_eq!(s.health()["coverage"]["configuration"], 2);
+
+    // A reference to nothing is only a name, until the file is there.
+    let write = |name: &str, text: &str| {
+        std::fs::write(s.dir.path().join("repo/src").join(name), text).unwrap();
+    };
+    let end = Instant::now() + Duration::from_secs(30);
+    let named = |want: bool| loop {
+        let said = s.get("/api/graph/snapshot?tier=l2").to_string();
+        if said.contains("zzq") == want {
+            break;
+        }
+        assert!(Instant::now() < end, "{said}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    write(
+        "c.ts",
+        "import x from './later-zzq';\nexport const y = x;\n",
+    );
+    named(true);
+    write("later-zzq.json", "{}\n");
+    named(false);
+    let served = everything_served(&s).await;
+    assert!(!served.contains("zzq"), "{served}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

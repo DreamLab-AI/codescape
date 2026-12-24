@@ -2380,3 +2380,39 @@ fn a_reference_to_a_withheld_file_is_known_however_it_is_written() {
     );
     assert!(outside(&ing).contains_key("ref_left_pad"));
 }
+
+/// Comments, headings and the keys of a listed manifest become nodes with their
+/// text as the label.
+#[test]
+fn a_label_that_mentions_a_withheld_file_is_not_shown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    write(&root, "wg-zzq.conf", "x\n");
+    write(&root, "a b zzq.toml", "x\n");
+    write(
+        &root,
+        "py/a.py",
+        "\"\"\"Loads (wg-zzq.conf), then goes.\"\"\"\n# NOTE: uses WG-zzq.conf: for hosts\n# NOTE: see \"a b zzq.toml\"\n# NOTE: kept\ndef f():\n    \"\"\"Reads conf/wg-zzq.conf.\"\"\"\n",
+    );
+    write(
+        &root,
+        "web/a.ts",
+        "// NOTE: reads wg-zzq.conf first\nexport function a() {}\n",
+    );
+    write(
+        &root,
+        "README.md",
+        "# Edit wg-zzq.conf now\n\n## Kept heading\n",
+    );
+    write(
+        &root,
+        "package.json",
+        "{\"name\": \"x\", \"wg-zzq.conf\": {\"y\": 1}}\n",
+    );
+    let mut cfg = config(&root, &tmp.path().join("out"));
+    cfg.include_docs = true;
+    let (ing, report) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    let said = everything_said(&ing, &report.coverage);
+    assert_eq!(leaks(&said), BTreeSet::new());
+    assert!(said.contains("NOTE: kept") && said.contains("Kept heading"));
+}

@@ -281,8 +281,15 @@ struct Judge<'a> {
     /// every directory on; the last component alone is in `stems`.
     tails: Option<HashSet<String>>,
     stems: HashSet<String>,
+    /// Withheld names with a space or the like in them, which no word can match.
+    odd: Vec<&'a str>,
     /// Text of the sources read, and where each line starts.
     sources: HashMap<String, (String, Vec<usize>)>,
+}
+
+/// What a file name in a text may consist of when it is looked for word by word.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
 
 impl Judge<'_> {
@@ -435,9 +442,15 @@ impl Judge<'_> {
             || self.stems.contains(key)
     }
 
-    /// Whether the last part of a label is the whole name of a withheld file.
-    fn mentions(&self, label: &str) -> bool {
-        self.state.names.contains_key(&fold(last(label)))
+    /// Whether a text contains the whole name of a withheld file.
+    fn mentions(&self, text: &str) -> bool {
+        if self.state.names.is_empty() {
+            return false;
+        }
+        let text = fold(text);
+        let mut words = text.split(|c| !in_word(c));
+        words.any(|w| self.state.names.contains_key(w.trim_end_matches('.')))
+            || self.odd.iter().any(|n| text.contains(n))
     }
 }
 
@@ -462,7 +475,8 @@ pub(crate) fn concerns(graph: &Graph, files: &[String]) -> bool {
 }
 
 /// Remove what names a withheld file from `graph`: links whose source line refers
-/// to one, the nodes nothing else refers to, and symbols called like one. With `touched`, only what those files say is
+/// to one, the nodes nothing else refers to, and comments, headings and manifest
+/// keys that spell a name out. With `touched`, only what those files say is
 /// judged; the rest was judged before. Returns whether anything went.
 pub(crate) fn scrub(
     graph: &mut Graph,
@@ -477,6 +491,12 @@ pub(crate) fn scrub(
         state: &state,
         tails: None,
         stems: HashSet::new(),
+        odd: state
+            .names
+            .keys()
+            .map(String::as_str)
+            .filter(|n| n.contains(|c| !in_word(c)))
+            .collect(),
         sources: HashMap::new(),
     };
     let within = |file: &str| touched.is_none_or(|t| t.contains(file));
@@ -498,6 +518,19 @@ pub(crate) fn scrub(
             };
         if spelled || judge.mentions(label) {
             gone.insert(i);
+        }
+    }
+    // The ids of the keys below a manifest key begin with its own.
+    let mut keys: Vec<usize> = gone.iter().copied().collect();
+    while let Some(i) = keys.pop() {
+        let file = |i: usize| attr_str(&graph.nodes()[i].attributes, "source_file");
+        if file(i).ends_with(".json") {
+            for (_, v, e) in graph.out_edges(i) {
+                let below = attr_str(&e.attributes, "relation") == "contains";
+                if below && file(v) == file(i) && gone.insert(v) {
+                    keys.push(v);
+                }
+            }
         }
     }
     let imports = |e: &graphicle::record::Attributes| {

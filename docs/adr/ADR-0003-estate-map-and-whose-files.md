@@ -43,8 +43,13 @@ The canvas was redrawn sixty times a second with nothing moving.
   `CODESCAPE_SHOW_CONFIG_FILES`, default off). Viewing needs no sign-in and a
   name alone can disclose something. They are recognised by extension, build
   manifests excepted by an exact list of names (`plain.rs`), and kept out of the
-  path filter, so no route, socket or watcher batch sees them. Graph nodes that
-  refer to one (an import, a `source`, a tsconfig `extends`) are removed. They
+  path filter, so no route or socket sees them. What refers to one (an import, a
+  `source`, a tsconfig `extends`, a comment, heading or manifest key that spells
+  its name) is removed (`withheld.rs`). A reference is judged by how its source
+  line writes it: a path to configuration goes, whether or not the file is on
+  this disk; a package that a manifest declares or code imports by name stays,
+  though a withheld file has the same name. The names on disk are read with the
+  tree and then follow file events, so an edit walks nothing. The files
   are counted (`coverage.configuration`, additive); while they are withheld the
   unmapped summary names only well-known extensions. Configuration whose name
   looks like it holds keys, `.tfvars` among them, is never listed. Manifests are
@@ -74,9 +79,11 @@ Configuration: the first start with the setting off re-reads the repositories an
 serves none of the withheld names; `timeline.jsonl` is written but never read
 back, and it, `ids.bin` and the parse cache keep old names on disk. Ids are
 unchanged, so the setting can be turned on again. A reference is matched by
-name, so an outside package called like a withheld file (`serde` beside
-`serde.json`) loses its node. Source text, and agent text where shared, can
-still mention a file.
+its source line; where that cannot be read, by name, and then an undeclared
+package called like a withheld file is lost. References dropped for a file that
+has since gone return at the next rebuild. A comment is known only by the names
+of files on disk outside ignored and hidden folders. Source text, and agent text
+where shared, can still mention a file.
 
 ## Verification
 `cargo test --workspace --locked` (`codescape-ingest` `tests.rs`, `origin.rs`,
