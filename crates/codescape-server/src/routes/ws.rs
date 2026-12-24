@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 
-use super::{is_plain_command, run_command, verify};
+use super::{is_plain_command, is_view_command, run_command, verify};
 use crate::engine::{focus_event, Here, RepoEngine};
 use crate::frames::PositionStream;
 use crate::queries::{CommandCtx, Effect};
@@ -121,7 +121,7 @@ pub fn source_ip(st: &AppState, req: &HttpRequest) -> Option<std::net::IpAddr> {
 pub const MAX_RENAMES: u32 = 4;
 /// Commands one `/ws/events` connection may send at once, and then in a second. Far more
 /// than somebody types or presses, and few enough that many pages leave agents' reports
-/// their time.
+/// their time. Those that only change the view ([`is_view_command`]) are not counted.
 pub const COMMANDS: (u32, u32) = (20, 2);
 /// Marks a connection's command slot free when dropped (also on panic or cancellation).
 pub struct InFlight(Arc<std::sync::atomic::AtomicBool>);
@@ -714,7 +714,7 @@ async fn events_loop(
                         if !send_event(&mut session, &you(me.member.who())).await { break }
                     }
                     ClientEvent::Command { text } => {
-                        if !pace.try_acquire() {
+                        if !is_view_command(&text) && !pace.try_acquire() {
                             // The page takes `busy` as the refusal of what it sent last.
                             if !send_event(&mut session, &ServerEvent::Error { message: "busy: too many questions, wait a second".into() }).await { break }
                             continue;
