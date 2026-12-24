@@ -1,5 +1,6 @@
 /** Bottom caption strip: the latest line per speaker (speech bubbles live in the scene). */
 import { useEffect, useState } from 'react';
+import { shownName } from '../presence';
 import { actorCss } from '../scene/Presence';
 import { useCs } from '../store';
 
@@ -23,7 +24,7 @@ export function Captions() {
       {live.map((c) => (
         <div key={c.actor} className={`cs-caption${c.partial ? ' partial' : ''}`}>
           <span className="cs-speaker" style={{ color: actorCss(c.actor) }}>
-            {actors[c.actor]?.label ?? `#${c.actor}`}
+            {shownName(actors[c.actor]?.label ?? `#${c.actor}`)}
           </span>
           {c.text}
         </div>

@@ -12,7 +12,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { doingOf, familyId, shortName, TAG_LIFT } from '../agents';
 import { hslToRgb } from '../graph';
-import { TRAIL_LEN, whoIsHere, type Present } from '../presence';
+import { shownName, TRAIL_LEN, whoIsHere, type Present } from '../presence';
 import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
 import { useScene } from './context';
@@ -99,7 +99,7 @@ function TagLine({ who, colour, now }: { who: Present; colour: number; now: numb
       {recent && <div className={`cs-bubble${recent.partial ? ' partial' : ''}`}>{recent.text}</div>}
       <div className="cs-actor-tag" style={{ borderColor: actorCss(colour), opacity }}>
         <span className="cs-actor-dot" style={{ background: actorCss(colour) }} />
-        <bdi className="cs-actor-name">{actor.agent?.parent ? shortName(actor.label) : actor.label}</bdi>
+        <bdi className="cs-actor-name">{actor.agent?.parent ? shortName(actor.label) : shownName(actor.label)}</bdi>
         {fresh && (
           <span className="cs-actor-doing">
             {doing}

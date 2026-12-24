@@ -162,7 +162,9 @@ code, .cs-mono { font-family: var(--mono); font-size: 12.5px; }
 .cs-agent { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 4px; width: 100%; text-align: left; padding: 2px 6px; background: transparent; border-color: transparent; font-size: 13px; }
 .cs-agent:hover { border-color: var(--panel-border); }
 .cs-agent.cs-sub { padding-left: 20px; }
-.cs-agent.cs-quiet { opacity: 0.55; }
+/* Quiet, but still read: --dim on a panel is 5.9:1, and no opacity on top of it. */
+.cs-agent.cs-quiet .cs-agent-name { color: var(--dim); }
+.cs-agent.cs-quiet .cs-actor-dot { opacity: 0.45; }
 .cs-agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .cs-agent-age { font-size: 11px; font-family: var(--mono); }
 .cs-agent-doing { grid-column: 2 / -1; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

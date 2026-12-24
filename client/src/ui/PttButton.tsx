@@ -58,12 +58,15 @@ export function PttButton({ session }: { session: Session }) {
     };
   });
 
-  // The voice socket carries the name, so a new name needs a new one.
+  // The voice socket carries the name, so a new name needs a new one, and a press
+  // that is under way ends with the old.
   const name = useCs((s) => s.self);
   useEffect(
     () => () => {
       client.current?.dispose();
       client.current = null;
+      setTalking(false);
+      setLevel(0);
     },
     [name],
   );

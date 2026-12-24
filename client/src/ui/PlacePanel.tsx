@@ -6,7 +6,7 @@ import { crumbs, mapLinks, mapOf, placeIndex, type MapLink } from '../map/estate
 import { ancestry, type EstateMap } from '../map/estateMap';
 import { placeStats } from '../scene/mapLabels';
 import { actorCss } from '../scene/Presence';
-import { whoIsHere } from '../presence';
+import { shownName, whoIsHere } from '../presence';
 import { dispatch, useCs } from '../store';
 import { LangBar } from './LangBar';
 
@@ -125,7 +125,7 @@ export function PlacePanel() {
               <li key={w.actor.id}>
                 <button onClick={() => dispatch({ type: 'select', id: w.focus, fly: true })}>
                   <span className="cs-actor-dot" style={{ background: actorCss(familyId(w.actor, actors)) }} />
-                  <span>{w.actor.label}</span>
+                  <span>{shownName(w.actor.label)}</span>
                   <span className="cs-dim">
                     <bdi>{model.snapshot.nodes[model.index.get(w.focus)!].label}</bdi>
                   </span>

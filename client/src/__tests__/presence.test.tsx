@@ -7,7 +7,7 @@ import type { PresenceEvent } from '../protocol';
 import { initialState, reduce, type CsState } from '../store';
 import { People } from '../ui/People';
 import { smallSnapshot } from './fixtures';
-import { hello, live } from './live';
+import { hello, live, type Live } from './live';
 
 const ev = (label: string, ids: number[], ts: number, kind: PresenceEvent['kind'] = 'focus'): PresenceEvent => ({
   actor: label.length, actor_label: label, actor_kind: 'human', kind, node_ids: ids, paths: [], text: null, ts_ms: ts,
@@ -55,6 +55,34 @@ describe('who is here', () => {
     const s = after(ev('ann', [10], 0), ev('ann', [11], 60_000), ev('bobby', [12], 20 * 60_000));
     expect(whoIsHere(s, 30_000, 0).map((w) => w.focus)).toEqual([10]);
     expect(names(s, 20 * 60_000, 0)).toEqual(['bobby']);
+  });
+});
+
+describe('the People panel', () => {
+  const panel = (l: Live) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const box = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(box);
+    act(() => root.render(<People session={l.session} />));
+    return { box, close: () => act(() => root.unmount()) };
+  };
+
+  it('shows an XR member by a short form of the key, and nobody else once the server is out of reach', () => {
+    vi.useFakeTimers();
+    const l = live('?name=ann');
+    l.events().open();
+    const key = 'ab'.repeat(32);
+    l.events().message({ type: 'people', people: [ev('ann', [], 1), ev('bobby', [], 1), ev(key, [], 1)] });
+    const p = panel(l);
+    expect(p.box.textContent).toContain('People (3)');
+    expect(p.box.textContent).toContain('XR ababab…abab');
+    expect(p.box.innerHTML).not.toContain(key);
+    act(() => l.events().drop());
+    expect(p.box.querySelectorAll('li')).toHaveLength(0);
+    expect(p.box.textContent).toContain('Not connected');
+    expect(p.box.textContent).toContain('You are ann');
+    p.close();
+    l.session.dispose();
   });
 });
 
@@ -108,6 +136,7 @@ describe('names', () => {
       { type: 'focus', node_id: 100 },
     ]);
     expect(box.querySelector('input')).toBeNull();
+    expect(document.activeElement?.textContent).toBe('change');
     expect(box.textContent).toContain('Ann B');
     expect(localStorage.getItem('codescape.name')).toBe('Ann B');
     expect(new URL(l.session.socketUrl('voice')).searchParams.get('name')).toBe('Ann B');
@@ -119,6 +148,23 @@ describe('names', () => {
     act(() => l.events().message({ type: 'you', actor: 8, name: 'guest-1' }));
     expect(localStorage.getItem('codescape.name')).toBe('Ann');
     act(() => root.unmount());
+    l.session.dispose();
+  });
+
+  it('a guest comes back as a new guest, but a name that only begins like one is kept', () => {
+    vi.useFakeTimers();
+    const l = live();
+    l.events().open();
+    l.events().message({ type: 'you', actor: 7, name: 'guest-of-honour' });
+    expect(localStorage.getItem('codescape.name')).toBe('guest-of-honour');
+    l.events().message({ type: 'you', actor: 8, name: 'guest-12' });
+    expect(localStorage.getItem('codescape.name')).toBe('guest-of-honour');
+    const asked = (kind: 'events' | 'voice') => new URL(l.session.socketUrl(kind)).searchParams.get('name');
+    expect([asked('events'), asked('voice')]).toEqual([null, 'guest-12']);
+    l.events().drop();
+    vi.advanceTimersByTime(60_000);
+    l.events().open();
+    expect(l.events().json('hello')).toEqual([]);
     l.session.dispose();
   });
 

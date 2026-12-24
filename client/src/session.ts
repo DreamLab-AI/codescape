@@ -3,7 +3,7 @@
  * positions pipeline with acks, the events socket, View/Focus requests, and
  * the command path.
  */
-import { agentNodes, browserName, cleanName, keepName } from './presence';
+import { agentNodes, browserName, cleanName, isGuest, keepName } from './presence';
 import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
@@ -108,7 +108,7 @@ export class Session {
     if (e.name === this.name) return;
     this.store.dispatch({ type: 'server', event: e, nowMs: Date.now() });
     // A name from a link is for this visit, and a guest's number for this connection.
-    if (this.chosen && !e.name.startsWith('guest-')) keepName(e.name);
+    if (this.chosen && !isGuest(e.name)) keepName(e.name);
   }
 
   start(): void {
@@ -176,7 +176,8 @@ export class Session {
     return withQuery(this.endpoints[kind], {
       session: this.sessionKey,
       repo: this.repo,
-      name: kind === 'positions' ? null : this.name,
+      // A guest that reconnects is given a new number; its voice goes by the one it has.
+      name: kind === 'positions' || (kind === 'events' && isGuest(this.name)) ? null : this.name,
       tier: kind === 'positions' ? this.currentView().tier : null,
     });
   }
@@ -217,7 +218,8 @@ export class Session {
     this.unanswered = []; // answers to the old connection's commands will not come
     const view = this.currentView();
     this.lastView = `${view.tier}:${view.focus_files.join(',')}`;
-    return [{ type: 'hello', name: this.name, kind: 'human' }, view, { type: 'focus', node_id: s.selection ?? 0 }];
+    const hello: ClientEvent[] = isGuest(this.name) ? [] : [{ type: 'hello', name: this.name, kind: 'human' }];
+    return [...hello, view, { type: 'focus', node_id: s.selection ?? 0 }];
   }
 
   /**

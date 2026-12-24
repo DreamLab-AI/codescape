@@ -71,6 +71,14 @@ export function agentNodes(s: { actors: Record<number, Actor>; presence: readonl
   return out;
 }
 
+/** Whether the server made this name up, for as long as the connection lasts. */
+export const isGuest = (name: string): boolean => /^(guest|voice)-\d+$/.test(name);
+
+/** A label as people read it: an XR member is known by a public key, too long to show whole. */
+export function shownName(label: string): string {
+  return /^[0-9a-f]{64}$/.test(label) ? `XR ${label.slice(0, 6)}…${label.slice(-4)}` : label;
+}
+
 const NAME_KEY = 'codescape.name';
 /** Longest name, in characters; the server cuts to the same. */
 export const NAME_MAX = 40;
