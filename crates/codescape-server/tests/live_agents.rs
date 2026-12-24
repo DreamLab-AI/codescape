@@ -1148,17 +1148,33 @@ async fn a_late_visitor_reads_no_name_that_has_left_the_map() {
     let served = everything_served(&s).await;
     assert!(!served.contains("zzq"), "{served}");
 
-    // What everybody is sent of an agent that is here, its last events, is as it was
-    // before there was a history; the history names nothing more.
+    // The last events of an agent that is here are sent to everybody as they were
+    // before there was a history. No answer names the file once it has gone.
     touch("claude-near", "Read", "src/nearyyq.rs", 0);
+    let doing = |who: &'static str| {
+        let s = &s;
+        async move {
+            let mut c = s.client("?name=bob").await;
+            c.roster().await;
+            let text = format!("what is {who} doing");
+            c.send(json!({"type": "command", "text": text})).await;
+            c.next("query", |_| true).await.to_string()
+        }
+    };
+    let said = doing("claude near").await;
+    assert!(said.contains("read src/nearyyq.rs"), "{said}");
     std::fs::remove_file(src.join("nearyyq.rs")).unwrap();
     wait(&|map| !map.contains("yyq"));
     let mut late = s.client("?name=bob").await;
     assert!(late.roster().await.to_string().contains("src/nearyyq.rs"));
-    late.send(json!({"type": "command", "text": "what is claude near doing"}))
-        .await;
-    let said = late.next("query", |_| true).await.to_string();
-    assert!(said.contains("src/nearyyq.rs"), "{said}");
+    for who in ["claude near", "everyone"] {
+        let said = doing(who).await;
+        assert!(!said.contains("yyq"), "{said}");
+        assert!(
+            said.contains("read a file that is no longer on the map"),
+            "{said}"
+        );
+    }
     assert!(!ask("claude-near".into()).await.contains("yyq"));
     let list = s.get("/api/agents")["agents"].clone();
     let near = list

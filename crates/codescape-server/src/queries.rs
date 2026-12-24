@@ -481,6 +481,9 @@ fn span(ms: u64) -> String {
     }
 }
 
+/// Said in place of the name of a file that has left the map.
+const OFF_MAP: &str = "a file that is no longer on the map";
+
 /// Said of an agent whose oldest actions are not kept.
 const CUT: &str = "; its oldest actions are not counted";
 
@@ -513,11 +516,7 @@ fn told(w: &work::Work, now_ms: u64) -> String {
         said.push_str(CUT);
     }
     let what = if last.changed { "changed" } else { "read" };
-    let path = last
-        .file
-        .map_or("a file that is no longer on the map", |f| {
-            tail(&w.files[f].path)
-        });
+    let path = last.file.map_or(OFF_MAP, |f| tail(&w.files[f].path));
     let ago = span(now_ms.saturating_sub(last.ts_ms));
     let gone = if w.agent.here { "" } else { " and has gone" };
     format!(
@@ -782,10 +781,11 @@ pub fn execute(
                 parts.push(match deed {
                     Some(ev) => {
                         let ago = now_ms.saturating_sub(ev.ts_ms) / 1000;
-                        let what = ev
-                            .paths
-                            .first()
-                            .cloned()
+                        let here = |p: &&String| published.files.contains_key(p.as_str());
+                        let named = ev.paths.iter().find(here).map(String::as_str);
+                        let what = named
+                            .or_else(|| (!ev.paths.is_empty()).then_some(OFF_MAP))
+                            .map(str::to_owned)
                             .or_else(|| ev.node_ids.first().map(|&n| describe(s, idx, n)))
                             .or_else(|| ev.text.clone())
                             .unwrap_or_default();
