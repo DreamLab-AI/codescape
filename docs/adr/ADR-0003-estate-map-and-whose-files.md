@@ -30,9 +30,10 @@ The canvas was redrawn sixty times a second with nothing moving.
   the layout engine and what XR receives do not change.
 - **Whose file it is** is decided at ingest (`origin.rs`), first match wins:
   `.gitattributes` (`linguist-vendored`, `linguist-generated`, also negated);
-  path (`vendor`, `third_party`, `addons`, `node_modules`, `generated`,
-  `*.min.js`, `*_pb2.py` and the like); text (JavaScript or CSS averaging over 400
-  bytes a line is minified; a generator's notice in the first 12 lines).
+  path (`vendor`, `third_party`, `node_modules`, `generated`, `*.min.js`,
+  `*_pb2.py` and the like, and `addons` in a Godot project); text (JavaScript or
+  CSS averaging over 400 bytes a line, embedded data aside, is minified; a
+  generator's notice in the first 12 lines).
   Such files stay mapped, searchable and linked. They are grey, belong to
   community 0 and have no importance.
 - **Files graphicle has no parser for** are nodes when their kind is listed
@@ -40,7 +41,8 @@ The canvas was redrawn sixty times a second with nothing moving.
   `tree-sitter-gdscript` 6.1.0 (MIT). Everything else stays out and is counted.
 - **A link needs to be possible.** Between repositories, and between Rust crates,
   a manifest must declare the dependency; between languages, one must be able
-  to name the other; nothing links into another crate's tests.
+  to name the other; nothing links into another crate's tests. A shell script
+  that runs a program by its path is linked to it regardless.
 - `GET /api/graph/estate` (additive) gives repositories, the dependencies between
   them with package names, and file origins. No file text. A client without it,
   or a server without it, still works.
@@ -52,7 +54,9 @@ Upgrading re-reads the repositories once; ids are append-only and the epoch does
 not change, so saved positions, links and timelines stay valid, and new files get
 new ids. A Python or Go dependency between repositories is not read from its
 manifest, so it is not drawn. A dependency used without being declared is not
-drawn either. The map does not show closeness by use; the graph view does.
+drawn either, which includes a relative import or include that reaches into
+another repository. A folder called `vendor` or `generated` that holds the
+repository's own work needs a `-linguist-vendored` line in `.gitattributes`. The map does not show closeness by use; the graph view does.
 
 ## Verification
 `cargo test --workspace --locked` (`codescape-ingest` `tests.rs`, `origin.rs`,
