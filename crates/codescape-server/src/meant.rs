@@ -27,6 +27,18 @@ fn heard(name: &str) -> String {
     bare.nfkc().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// Whether `want` is the first whole words of `label`: `claude` opens `claude-2e00`, and
+/// `claude 2` does not.
+fn opens(label: &str, want: &str) -> bool {
+    let label: String = normalise_spoken(label).nfkc().collect();
+    let mut words = label.split(|c: char| !c.is_alphanumeric());
+    let mut so_far = String::new();
+    words.any(|word| {
+        so_far.push_str(word);
+        so_far == want
+    })
+}
+
 /// Those of `known` that `asked` means, and only the best kind of match: the
 /// server's number (`ann 2`), the exact name or number 1 for whoever has none, a name
 /// that reads the same, then a name that contains it. Of those, agents go before
@@ -53,9 +65,8 @@ pub fn meant<'a>(asked: &str, known: &'a [Known]) -> Vec<&'a Known> {
     let short = |k: &Known| k.label.rsplit('/').next().filter(|_| k.agent).map(heard);
     let called = |k: &Known| heard(&k.label) == want || short(k).is_some_and(|s| s == want);
     let begins = |k: &Known| {
-        k.agent
-            && (heard(&k.label).starts_with(&want)
-                || short(k).is_some_and(|s| s.starts_with(&want)))
+        let shown = k.label.rsplit('/').next().unwrap_or_default();
+        k.agent && (opens(&k.label, &want) || opens(shown, &want))
     };
     let tests: [&dyn Fn(&Known) -> bool; 4] = [
         // The server's number before a name that somebody typed to look like one.
@@ -71,7 +82,8 @@ pub fn meant<'a>(asked: &str, known: &'a [Known]) -> Vec<&'a Known> {
         .unwrap_or_default();
     if fit.iter().any(|k| k.agent) {
         fit.retain(|k| k.agent);
-    } else if !fit.is_empty() {
+    } else if fit.iter().any(|k| !person_no(k, true)) {
+        // Asked by name: a number names one person, and nobody else is meant.
         fit.extend(known.iter().filter(|k| begins(k)));
     }
     let agents = fit.iter().filter(|k| k.agent);
@@ -164,6 +176,45 @@ mod tests {
             let left: Vec<u32> = meant("claude", &known).iter().map(|k| k.id).collect();
             assert_eq!(left, [20], "{name} alone");
         }
+        // The second of two people, beside an agent whose label goes on with that digit.
+        let mut known = all();
+        for (id, label, number, agent) in [
+            (5, "claude-2e00", None, true),
+            (20, "claude", None, false),
+            (21, "Claude", Some(2), false),
+        ] {
+            known.push(Known {
+                id,
+                label: label.into(),
+                number,
+                agent,
+            });
+        }
+        let ids = |asked: &str| -> Vec<u32> {
+            let mut ids: Vec<u32> = meant(asked, &known).iter().map(|k| k.id).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(ids("claude 2"), [21]);
+        assert_eq!(ids("claude 1"), [20]);
+        assert_eq!(ids("claude 2e00"), [5]);
+        assert_eq!(ids("claude"), [1, 5, 20, 21]);
+        // A name that is only the beginning of a word of the label.
+        known.push(Known {
+            id: 22,
+            label: "clau".into(),
+            number: None,
+            agent: false,
+        });
+        known.push(Known {
+            id: 23,
+            label: "claude2".into(),
+            number: None,
+            agent: false,
+        });
+        let ids = |asked: &str| -> Vec<u32> { meant(asked, &known).iter().map(|k| k.id).collect() };
+        assert_eq!(ids("clau"), [22]);
+        assert_eq!(ids("claude2"), [23]);
         let mut two = all();
         two.push(Known {
             id: 5,

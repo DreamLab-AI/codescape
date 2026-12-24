@@ -8,6 +8,7 @@ import { placeStats } from '../scene/mapLabels';
 import { whoIsHere } from '../presence';
 import { dispatch, useCs } from '../store';
 import { LangBar } from './LangBar';
+import { useNow } from './useNow';
 import { Who } from './Who';
 
 const PARTS = 8;
@@ -81,6 +82,7 @@ export function PlacePanel() {
   const actors = useCs((s) => s.actors);
   const presence = useCs((s) => s.presence);
   const me = useCs((s) => s.me);
+  const now = useNow(5000);
   const map = view === 'map' ? mapOf({ model, estate }) : null;
   const at = map ? placeIndex({ model, estate, place, selection }, map) : -1;
   const links = useMemo(() => (map && model && at >= 0 ? mapLinks(map, model, estate, at) : []), [map, model, estate, at]);
@@ -93,7 +95,7 @@ export function PlacePanel() {
       return { key: n.path!, name: n.label, lines: n.size, colour: estate?.origins[n.id] ? FOREIGN_HEX : langCss(n.lang), go: () => dispatch({ type: 'select', id: n.id, fly: true }) };
     }),
   ].sort((a, b) => b.lines - a.lines);
-  const here = whoIsHere({ actors, presence, me }, null, Date.now()).filter((w) => {
+  const here = whoIsHere({ actors, presence, me }, null, now).filter((w) => {
     const i = model.index.get(w.focus);
     return !w.self && i !== undefined && ancestry(map, map.placeOf[i]).includes(at);
   });

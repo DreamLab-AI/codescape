@@ -1,21 +1,15 @@
 /** Who is working: each session and its subagents, what each is doing, and follow. */
-import { useEffect, useState } from 'react';
 import { agentRows, ago, familyId, feedNotice } from '../agents';
 import { inWords } from '../presence';
 import { dispatch, useCs } from '../store';
+import { useNow } from './useNow';
 import { Who } from './Who';
 
 export function Agents() {
   const actors = useCs((s) => s.actors);
   const feed = useCs((s) => s.feed);
   const follow = useCs((s) => s.follow);
-  // Ages move and the silent leave without any event saying so.
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setTick((k) => k + 1), 2000);
-    return () => clearInterval(timer);
-  }, []);
-  const now = Date.now();
+  const now = useNow(2000);
   const rows = agentRows(actors, now);
   const notice = feedNotice(feed, rows.length, now);
   if (!notice && !rows.length) return null;
