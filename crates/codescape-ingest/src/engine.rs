@@ -39,7 +39,8 @@ const GRAPH_FILE: &str = "graph.json";
 const MANIFEST_FILE: &str = "codescape-manifest.json";
 /// Bumped whenever the cached graph's shape or the manifest changes meaning.
 /// 2: files without an extractor are nodes, and unsupported links are gone.
-const CACHE_FORMAT: u32 = 2;
+/// 3: which links the manifests support was corrected.
+const CACHE_FORMAT: u32 = 3;
 
 /// Relations whose records travel as resolution context into a live patch;
 /// the same set graphicle's own live path passes (`serve_live::context_where`).
