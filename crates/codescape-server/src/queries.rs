@@ -1097,6 +1097,8 @@ mod tests {
             }),
         };
         repo.record_presence(event(1, PresenceKind::Query, 1, true));
+        let revision = |t: u64| repo.collab.lock().timeline.revision_at(t);
+        repo.collab.lock().timeline.push_revision(1, 7);
         let history = || {
             let c = repo.collab.lock();
             let work = c.history.work_of(1, 200_000, &repo.current().files);
@@ -1111,6 +1113,13 @@ mod tests {
         }
         repo.record_departure(event(9, PresenceKind::Focus, room + 10, false));
         assert_eq!(history(), before);
+        // And "rewind" still finds the agent and the graph beside the people.
+        assert_eq!(revision(1), Some(7));
+        let first = {
+            let c = repo.collab.lock();
+            c.timeline.window(0, 1).len()
+        };
+        assert_eq!(first, 2);
     }
 
     #[test]

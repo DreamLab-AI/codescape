@@ -9,6 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use codescape_model::PresenceEvent;
 use serde::{Deserialize, Serialize};
 
+use crate::actors::ActorKind;
 use crate::heat::{self, HeatField};
 
 /// One logged item.
@@ -30,8 +31,9 @@ pub struct TimelineEntry {
     pub entry: Entry,
 }
 
-/// A bounded log of entries, kept sorted by timestamp. When the log is full,
-/// the oldest entry is evicted.
+/// A bounded log of entries, kept sorted by timestamp. What agents and the graph did
+/// is one part, what people did another, each with room of its own: neither can take
+/// the other's. When a part is full, its oldest entry is evicted. Reading joins them.
 ///
 /// ```
 /// use codescape_collab::{TimelineLog, Entry};
@@ -45,28 +47,49 @@ pub struct TimelineEntry {
 #[derive(Debug, Clone)]
 pub struct TimelineLog {
     cap: usize,
-    entries: VecDeque<TimelineEntry>,
+    /// Agents' events and revision markers.
+    work: VecDeque<TimelineEntry>,
+    /// Everybody else's events.
+    people: VecDeque<TimelineEntry>,
+}
+
+/// The entries of `part` with `from <= ts_ms <= to`.
+fn between(
+    part: &VecDeque<TimelineEntry>,
+    from: u64,
+    to: u64,
+) -> impl Iterator<Item = &TimelineEntry> {
+    let start = part.partition_point(|e| e.ts_ms < from);
+    let end = part.partition_point(|e| e.ts_ms <= to);
+    part.range(start..end)
 }
 
 impl TimelineLog {
-    /// An empty log holding at most `cap` entries (at least one).
+    /// An empty log holding at most `cap` entries (at least one) in each part.
     pub fn new(cap: usize) -> Self {
         let cap = cap.max(1);
         Self {
             cap,
-            entries: VecDeque::with_capacity(cap.min(4096)),
+            work: VecDeque::with_capacity(cap.min(4096)),
+            people: VecDeque::new(),
         }
     }
 
     /// Append an entry. An out-of-order timestamp is inserted at its sorted
     /// position, after any entries with the same timestamp. If that pushes
-    /// the log over capacity, the oldest entry is evicted, which can be the
-    /// one just inserted.
+    /// its part over capacity, the oldest entry there is evicted, which can be
+    /// the one just inserted.
     pub fn push(&mut self, ts_ms: u64, entry: Entry) {
-        let at = self.entries.partition_point(|e| e.ts_ms <= ts_ms);
-        self.entries.insert(at, TimelineEntry { ts_ms, entry });
-        while self.entries.len() > self.cap {
-            self.entries.pop_front();
+        let part = match &entry {
+            Entry::Presence(ev) if ActorKind::from_wire(&ev.actor_kind) != ActorKind::Agent => {
+                &mut self.people
+            }
+            _ => &mut self.work,
+        };
+        let at = part.partition_point(|e| e.ts_ms <= ts_ms);
+        part.insert(at, TimelineEntry { ts_ms, entry });
+        while part.len() > self.cap {
+            part.pop_front();
         }
     }
 
@@ -85,9 +108,12 @@ impl TimelineLog {
         if from > to {
             return Vec::new();
         }
-        let start = self.entries.partition_point(|e| e.ts_ms < from);
-        let end = self.entries.partition_point(|e| e.ts_ms <= to);
-        self.entries.range(start..end).collect()
+        let mut all: Vec<_> = between(&self.work, from, to)
+            .chain(between(&self.people, from, to))
+            .collect();
+        // Two sorted runs, which this sort merges.
+        all.sort_by_key(|e| e.ts_ms);
+        all
     }
 
     /// Per-node heat as it was at `t`. This replays every logged presence
@@ -96,8 +122,7 @@ impl TimelineLog {
     /// nodes above [`heat::FLOOR`]. Node `0` is skipped.
     pub fn heat_at(&self, t: u64, half_life_ms: u64) -> HashMap<u32, f32> {
         let mut field = HeatField::new(half_life_ms);
-        let end = self.entries.partition_point(|e| e.ts_ms <= t);
-        for e in self.entries.range(..end) {
+        for e in self.window(0, t) {
             if let Entry::Presence(ev) = &e.entry {
                 let amount = heat::intensity(ev.kind);
                 for &n in ev.node_ids.iter().filter(|&&n| n != 0) {
@@ -110,8 +135,8 @@ impl TimelineLog {
 
     /// The latest revision marker at or before `t`.
     pub fn revision_at(&self, t: u64) -> Option<u64> {
-        let end = self.entries.partition_point(|e| e.ts_ms <= t);
-        self.entries.range(..end).rev().find_map(|e| match e.entry {
+        let end = self.work.partition_point(|e| e.ts_ms <= t);
+        self.work.range(..end).rev().find_map(|e| match e.entry {
             Entry::Revision(r) => Some(r),
             Entry::Presence(_) => None,
         })
@@ -119,25 +144,28 @@ impl TimelineLog {
 
     /// The first and last timestamps, if the log is not empty.
     pub fn span(&self) -> Option<(u64, u64)> {
-        Some((self.entries.front()?.ts_ms, self.entries.back()?.ts_ms))
+        let parts = || [&self.work, &self.people].into_iter();
+        let first = parts().filter_map(|p| p.front()).map(|e| e.ts_ms).min()?;
+        let last = parts().filter_map(|p| p.back()).map(|e| e.ts_ms).max()?;
+        Some((first, last))
     }
 
     /// Every entry, oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &TimelineEntry> {
-        self.entries.iter()
+        self.window(0, u64::MAX).into_iter()
     }
 
     /// Number of entries.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.work.len() + self.people.len()
     }
 
     /// `true` when the log holds nothing.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 
-    /// Maximum number of entries.
+    /// Maximum number of entries in each part.
     pub fn capacity(&self) -> usize {
         self.cap
     }
@@ -215,5 +243,31 @@ mod tests {
         assert_eq!(h[&3], 1.0);
         assert_eq!(log.revision_at(120_000), Some(9));
         assert_eq!(log.revision_at(59_999), None);
+    }
+
+    #[test]
+    fn people_and_agents_each_have_room_of_their_own() {
+        let person = |ts: u64| PresenceEvent {
+            actor: 2,
+            actor_kind: "human".into(),
+            ..ev(PresenceKind::Focus, &[7], ts)
+        };
+        let mut log = TimelineLog::new(3);
+        log.push_presence(person(1));
+        log.push_revision(2, 1);
+        log.push_presence(ev(PresenceKind::Update, &[1], 4));
+        for ts in 3..20 {
+            log.push_presence(person(ts));
+        }
+        let ts = |log: &TimelineLog| log.iter().map(|e| e.ts_ms).collect::<Vec<_>>();
+        assert_eq!(ts(&log), [2, 4, 17, 18, 19]);
+        assert_eq!((log.len(), log.span()), (5, Some((2, 19))));
+        assert_eq!(log.revision_at(19), Some(1));
+        assert_eq!(log.window(4, 17).len(), 2);
+        assert!(log.heat_at(19, heat::HALF_LIFE_MS).contains_key(&1));
+        for r in 30..40 {
+            log.push_revision(r, r);
+        }
+        assert_eq!(ts(&log), [17, 18, 19, 37, 38, 39]);
     }
 }

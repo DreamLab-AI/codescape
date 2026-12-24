@@ -13,7 +13,7 @@ spoken or typed command means.
 | `heat` | exponentially decaying heat with a 60 s half-life |
 | `paths` | `PathMap` prefix rewriting and path-to-node resolution |
 | `fuzzy` | identifier-aware trigram ranking of spoken names against symbol labels |
-| `timeline` | a bounded log of presence and revision markers for rewind and replay |
+| `timeline` | a bounded log for rewind and replay: agents' events and revision markers in one part, people's events in another |
 
 ```rust
 use codescape_collab::{parse_command, Command, Target};
