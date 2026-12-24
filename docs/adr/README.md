@@ -23,4 +23,4 @@ See [`PREAMBLE.md`](PREAMBLE.md) for how to work against this pack. The governin
 | [ADR-0002](ADR-0002-live-agents-from-claude-code-hooks.md) | Claude Code agents appear through an allowlisting hook; access stays open | accepted | complete | inactive | 2026-12-23 |
 | [ADR-0003](ADR-0003-estate-map-and-whose-files.md) | The desktop opens on a map of folders, and files that are not the repository's own are told apart | proposed | complete | inactive | 2026-12-23 |
 | [ADR-0004](ADR-0004-names-and-who-is-here.md) | A name is a stranger's text, and the server says who is connected | proposed | complete | inactive | 2026-12-24 |
-| [ADR-0005](ADR-0005-history-names-only-what-is-on-the-map.md) | The history of agents names only files that are on the map, and visitors cannot push it out | proposed | complete | inactive | 2026-12-24 |
+| [ADR-0005](ADR-0005-history-names-only-what-is-on-the-map.md) | The history of agents names only files that are on the map, and visitors cannot push it out | accepted | complete | inactive | 2026-12-24 |
