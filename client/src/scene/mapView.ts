@@ -18,10 +18,16 @@ export function groundPoint(cam: THREE.PerspectiveCamera, fx: number, fy: number
 /** Where the panels are, relative to the canvas. */
 export function panelRects(canvas: Element): Box[] {
   const o = canvas.getBoundingClientRect();
-  return Array.from(document.querySelectorAll('.cs-panel, .cs-palette input'), (el) => {
+  const side = document.querySelector('.cs-side');
+  // On a small screen the side panels scroll inside one sheet, and only the sheet counts.
+  const sheet = side !== null && side.getBoundingClientRect().width > 0;
+  const boxes: Box[] = [];
+  for (const el of document.querySelectorAll('.cs-side, .cs-panel, .cs-palette input')) {
     const r = el.getBoundingClientRect();
-    return { left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top };
-  });
+    if (r.width <= 0 || (sheet && el !== side && side.contains(el))) continue;
+    boxes.push({ left: r.left - o.left, top: r.top - o.top, right: r.right - o.left, bottom: r.bottom - o.top });
+  }
+  return boxes;
 }
 
 /** The largest upright part of the screen the panels leave free: between the side ones, below the top, above the bottom. */

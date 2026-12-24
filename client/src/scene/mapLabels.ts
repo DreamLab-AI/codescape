@@ -111,7 +111,7 @@ export function mapLabels(f: LabelFrame, pxPerUnit: (x: number, y: number) => nu
     const file = model.tier[i] === 1;
     if (!flags && (r < (file ? NAMED.file : NAMED.symbol) || f.alpha[i] < 0.5 || f.weight[i] < 0.6)) continue;
     const pinned = (flags & (FLAG_SELECTED | FLAG_HOVER)) !== 0;
-    const px = (file ? 12 : 11) + (pinned ? 2 : 0);
+    const px = 12 + (pinned ? 2 : 0);
     let text = clip(nodes[i].label);
     if (flags & FLAG_HOVER && file) text = `${text} · ${lines(nodes[i].size)}`;
     // In its dot when there is room, over the top when symbols are, or else under it.
@@ -119,7 +119,7 @@ export function mapLabels(f: LabelFrame, pxPerUnit: (x: number, y: number) => nu
     // A name far wider than its dot lies over others: pointing at the dot gives it.
     if (!flags && r < 22 && width(text, px) > r * 5) continue;
     const lift = f.open[i] > 0.3 ? r + 8 : fits ? 0 : -(Math.max(r, 5) + 9);
-    out.push({ node: i, text, x, y, z, lift, px, rgb: flags ? CHOSEN : file ? FILE : DIM, alpha: flags ? 1 : f.alpha[i], score: (flags ? 5e3 : 0) + r, pinned, key: `n${model.ids[i]}` });
+    out.push({ node: i, text, x, y, z, lift, px, rgb: flags ? CHOSEN : FILE, alpha: flags ? 1 : Math.max(DIMMEST, f.alpha[i]), score: (flags ? 5e3 : 0) + r, pinned, key: `n${model.ids[i]}` });
   }
   return out;
 }

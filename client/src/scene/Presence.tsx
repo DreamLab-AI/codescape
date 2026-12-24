@@ -144,10 +144,8 @@ function NodeTags({ focus, who, now }: { focus: number; who: Present[]; now: num
     <group ref={group} userData={{ tag: focus }}>
       {known && (
         <Html zIndexRange={[20, 0]} style={{ pointerEvents: 'none', transform: `translate(-50%, calc(-100% - ${TAG_LIFT}px))` }}>
-          <div
-            className="cs-tags"
-            ref={box}
-          >
+          {/* Labels.tsx shows it once it has found it a place. */}
+          <div className="cs-tags" ref={box} style={{ visibility: 'hidden' }}>
             {listed.slice(0, TAG_LINES).map((w) => (
               <TagLine key={w.actor.id} who={w} colour={familyId(w.actor, actors)} now={now} />
             ))}

@@ -6,6 +6,7 @@ import { useCs } from './store';
 import { Captions } from './ui/Captions';
 import { CommandPalette } from './ui/CommandPalette';
 import { Hud } from './ui/Hud';
+import { Nothing } from './ui/Nothing';
 import { People } from './ui/People';
 import { Inspector } from './ui/Inspector';
 import { Legend } from './ui/Legend';
@@ -56,17 +57,20 @@ function Shell({ session }: { session: Session }) {
       {model ? <SceneView session={session} /> : <Connecting session={session} />}
       {model && (
         <>
-          <div className="cs-left">
-            <Hud session={session} />
-            <Agents />
-            <People session={session} />
-            <Repos />
+          <div className="cs-side">
+            <div className="cs-left">
+              <Hud session={session} />
+              <Agents />
+              <People session={session} />
+              <Repos />
+            </div>
+            <div className="cs-right">
+              <Inspector session={session} />
+              <PlacePanel />
+              <Legend />
+            </div>
           </div>
-          <div className="cs-right">
-            <Inspector session={session} />
-            <PlacePanel />
-            <Legend />
-          </div>
+          <Nothing />
           <CommandPalette session={session} />
           <div className="cs-bottom">
             <Captions />

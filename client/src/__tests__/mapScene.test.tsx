@@ -18,6 +18,7 @@ import { fitBox, freeArea, groundPoint, pxPerUnit } from '../scene/mapView';
 import { FrameRate, heatChanged, sceneChanged } from '../scene/redraw';
 import { initialState, reduce, type Action, type CsState } from '../store';
 import { Hud } from '../ui/Hud';
+import { Nothing } from '../ui/Nothing';
 import { Inspector } from '../ui/Inspector';
 import { Legend } from '../ui/Legend';
 import { PlacePanel } from '../ui/PlacePanel';
@@ -330,10 +331,10 @@ describe('panels', () => {
   it('say so when there is nothing to map, rather than showing a blank screen', async () => {
     l = live();
     await l.landSnapshot(estate([], []));
-    await show(<Hud session={l.session} />);
-    expect(host.textContent).toContain('No source files to map');
+    await show(<Nothing />);
+    expect(host.textContent).toContain('Nothing to map');
     await act(async () => l.session.store.dispatch({ type: 'snapshot', snapshot: snapshot() }));
-    expect(host.textContent).not.toContain('No source files to map');
+    expect(host.textContent).not.toContain('Nothing to map');
   });
 
   it('work with a server that does not know of estates', async () => {

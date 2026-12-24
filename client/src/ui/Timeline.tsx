@@ -15,6 +15,7 @@ export function Timeline() {
   const presence = useCs((s) => s.presence);
   const tl = useCs((s) => s.timeline);
   const actors = useCs((s) => s.actors);
+  const online = useCs((s) => s.demo || s.events.status === 'open');
   const range = logRange(presence);
   const raf = useRef(0);
 
@@ -78,7 +79,7 @@ export function Timeline() {
           }}
         />
       </div>
-      <span className="cs-mono cs-dim">{tl.mode === 'live' ? 'LIVE' : fmt(head)}</span>
+      <span className={`cs-clock cs-mono ${online ? 'cs-dim' : 'cs-warn'}`}>{tl.mode !== 'live' ? fmt(head) : online ? 'LIVE' : 'OFFLINE'}</span>
       <button className={tl.mode === 'live' ? 'cs-on' : ''} title="Back to live" onClick={() => dispatch({ type: 'timeline', patch: { mode: 'live' } })}>
         live
       </button>

@@ -52,7 +52,6 @@ export function Hud({ session }: { session: Session }) {
         {estate?.repositories.length ? `${estate.repositories.length} repositories · ` : ''}
         {files.toLocaleString('en-GB')} files · <span className="cs-nowrap">{short(lines)} lines</span>
       </div>
-      {model && !model.tier.includes(1) && <div className="cs-warn cs-small">No source files to map in what this server was given.</div>}
       {(ev !== 'open' || pos !== 'open') && !demo && (
         <div className="cs-warn cs-small" role="status">
           <span className={`cs-led ${ev === 'open' ? pos : ev}`} />
