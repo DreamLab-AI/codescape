@@ -10,7 +10,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use codescape_collab::{fuzzy_rank, Command, Entry, Target};
-use codescape_ingest::Ingestor;
+use codescape_ingest::{IngestError, Ingestor};
 use codescape_model::events::{PresenceKind, QueryResult};
 use codescape_model::{CodeNode, GraphSnapshot, NodeKind, Relation};
 
@@ -144,6 +144,15 @@ impl Resolved {
                 describe(s, idx, self.id)
             )
         })
+    }
+}
+
+/// An error as a viewer may see it: without the path, which says where on the
+/// server the repository is.
+fn reason(e: &IngestError) -> String {
+    match e {
+        IngestError::Io { source, .. } => source.to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -376,7 +385,7 @@ pub fn execute(
             out.node_ids = vec![id];
             let ex = ing
                 .explain(id, 1500)
-                .map_err(|e| format!("I could not read that: {e}"))?;
+                .map_err(|e| format!("I could not read that: {}", reason(&e)))?;
             out.answer = match caveat {
                 Some(c) => format!("{c} {}", ex.summary),
                 None => ex.summary,

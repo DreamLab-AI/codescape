@@ -435,3 +435,22 @@ async fn configuration_names_leave_by_no_route_even_from_an_older_data_directory
     assert!(served.contains("Cargo.toml"));
     assert_eq!(s.health()["coverage"]["configuration"], 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_file_is_reported_without_its_place_on_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = dir.path().display().to_string();
+    std::fs::create_dir_all(dir.path().join("repo/src")).unwrap();
+    std::fs::write(
+        dir.path().join("repo/src/odd.rs"),
+        b"pub fn oddity() {}\n// \xff\n",
+    )
+    .unwrap();
+    let s = start_in(dir, false, &[]);
+    let mut c = s.client("?name=ann").await;
+    c.send(json!({"type": "command", "text": "explain oddity"}))
+        .await;
+    let said = c.next("query", |_| true).await.to_string();
+    assert!(said.contains("could not read"), "{said}");
+    assert!(!said.contains(&place), "{said}");
+}
