@@ -5,6 +5,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 ## [Unreleased]
 
 ### Added
+- A page may ask 20 questions at once and then two a second; more are refused as busy.
 - A People panel (ADR-0004): you, with your name and the way to change it, and everyone connected with where they are; press one to follow. The server sends `you` and `people` on `/ws/events`, so a late browser sees who is here and whoever closes the page leaves the map at once.
 - The map (ADR-0003), now the opening view: every repository as a disc with its name, lines and files, its folders inside it, every file a dot sized by length and coloured by language, arrows for dependencies between repositories, and agents where they are. Going in opens files into their symbols. A click chooses a folder or file, a double click goes there, a drag pans, the wheel zooms to the pointer. The force layout is the Graph view (`?view=graph`).
 - A folder panel: path, size, languages, largest parts, what it depends on and what uses it (with the package names), and who is in it. A file's panel lists the files it depends on and those that use it.

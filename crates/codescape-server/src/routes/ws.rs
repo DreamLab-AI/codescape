@@ -18,6 +18,7 @@ use actix_ws::{AggregatedMessage, Session};
 use codescape_collab::ActorKind;
 use codescape_model::events::{ClientEvent, ServerEvent};
 use codescape_model::{NodeKind, Tier};
+use codescape_server::auth::RateLimiter;
 use codescape_server::names::{self, Refusal};
 use codescape_server::people::{Browser, Member, Who};
 use codescape_server::xr::{classify_text, pong, InboundText};
@@ -118,6 +119,10 @@ pub fn source_ip(st: &AppState, req: &HttpRequest) -> Option<std::net::IpAddr> {
 
 /// Most new names one `/ws/events` connection may take.
 pub const MAX_RENAMES: u32 = 4;
+/// Commands one `/ws/events` connection may send at once, and then in a second. Far more
+/// than somebody types or presses, and few enough that many pages leave agents' reports
+/// their time.
+pub const COMMANDS: (u32, u32) = (20, 2);
 /// Marks a connection's command slot free when dropped (also on panic or cancellation).
 pub struct InFlight(Arc<std::sync::atomic::AtomicBool>);
 
@@ -657,6 +662,7 @@ async fn events_loop(
     let mut renames = 0u32;
     let mut hb = Heartbeat::new();
     let commands = Commands::default();
+    let pace = RateLimiter::new(COMMANDS.0, COMMANDS.1);
     let ctx = Arc::new(Mutex::new(CommandCtx::default()));
     let (res_tx, mut res_rx) = mpsc::channel::<(ServerEvent, Option<u32>)>(16);
     let mut lag_tick = tokio::time::interval(Duration::from_secs(1));
@@ -708,6 +714,11 @@ async fn events_loop(
                         if !send_event(&mut session, &you(me.member.who())).await { break }
                     }
                     ClientEvent::Command { text } => {
+                        if !pace.try_acquire() {
+                            // The page takes `busy` as the refusal of what it sent last.
+                            if !send_event(&mut session, &ServerEvent::Error { message: "busy: too many questions, wait a second".into() }).await { break }
+                            continue;
+                        }
                         let Some(done) = commands.begin(&text) else {
                             if !send_event(&mut session, &ServerEvent::Error { message: "busy: one command at a time".into() }).await { break }
                             continue;

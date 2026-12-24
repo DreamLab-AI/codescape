@@ -1444,3 +1444,32 @@ async fn a_plain_command_goes_beside_a_question_to_the_model() {
     let e = c.next_of(&["query", "error"], |_| true).await;
     assert!(e["message"].as_str().unwrap().starts_with("busy"), "{e}");
 }
+
+/// One page may ask as fast as anybody types, and is then held to a pace; others are not.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_connection_asks_at_a_pace() {
+    let s = start(true);
+    let mut c = s.client("?name=ann").await;
+    c.roster().await;
+    let help = || json!({"type": "command", "text": "help"});
+    let mut refused = 0;
+    for k in 0..60 {
+        c.send(help()).await;
+        let v = c.next_of(&["query", "error"], |_| true).await;
+        if v["type"] == "error" {
+            assert!(v["message"].as_str().unwrap().starts_with("busy"), "{v}");
+            assert!(k >= 20, "refused after {k}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+    let mut other = s.client("?name=bob").await;
+    other.roster().await;
+    other.send(help()).await;
+    let v = other.next_of(&["query", "error"], |_| true).await;
+    assert_eq!(v["type"], "query", "{v}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    c.send(help()).await;
+    let v = c.next_of(&["query", "error"], |_| true).await;
+    assert_eq!(v["type"], "query", "{v}");
+}
