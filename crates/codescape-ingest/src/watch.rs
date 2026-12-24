@@ -209,7 +209,12 @@ pub(crate) fn spawn(
                         }
                         // Filtered before the debounce: an ignored, excluded or
                         // unsupported path never opens or extends a batch.
-                        if filter.admits(&path) || (structural && filter.admits_dir(&path)) {
+                        // A withheld one does only when it is new: what refers to it
+                        // has to go.
+                        if filter.note(&path)
+                            || filter.admits(&path)
+                            || (structural && filter.admits_dir(&path))
+                        {
                             pending.push(path, Instant::now());
                         }
                     }

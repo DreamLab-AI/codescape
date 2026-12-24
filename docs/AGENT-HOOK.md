@@ -151,7 +151,8 @@ A session whose working directory and files are all outside the map sends only
 To weigh: **file names** inside mapped repositories are shown to everyone who
 can see the map, and `label` and, if you turn it on, `custom_agent_types` show
 words someone chose. The server additionally names to browsers only files that
-are in its graph.
+are in its graph, so a configuration file is not named unless the server was
+started with `CODESCAPE_SHOW_CONFIG_FILES` (the hook still sends the path).
 
 ## What you see
 

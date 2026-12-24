@@ -165,6 +165,12 @@ pub struct Config {
     #[arg(long, env = "CODESCAPE_INCLUDE_DOCS", default_value_t = false, action = ArgAction::Set, value_parser = BoolishValueParser::new())]
     pub include_docs: bool,
 
+    /// List configuration files by name, path and line count. Off, they are only
+    /// counted: a name can say what a machine or a customer is called. Build
+    /// manifests are listed either way.
+    #[arg(long, env = "CODESCAPE_SHOW_CONFIG_FILES", default_value_t = false, action = ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub show_config_files: bool,
+
     /// Extra glob excludes on top of `.gitignore`. Repeatable; in the environment, comma-separated.
     #[arg(long = "exclude", env = "CODESCAPE_EXCLUDES", value_delimiter = ',')]
     pub excludes: Vec<String>,
@@ -379,6 +385,10 @@ mod tests {
         assert!(c.prefer_cuda);
         assert!(!c.require_auth);
         assert!(!c.share_agent_text);
+        assert!(
+            !c.show_config_files,
+            "configuration names stay private by default"
+        );
         assert!(c.allowed_origins.is_empty());
         assert!(!c.trust_proxy, "proxy headers are ignored by default");
         assert_eq!(c.public_path_prefix, "");

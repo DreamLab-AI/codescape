@@ -130,6 +130,11 @@ export function Legend() {
         <input type="checkbox" checked={filter.hideTests} onChange={(e) => dispatch({ type: 'filter', patch: { hideTests: e.target.checked } })} /> hide tests
       </label>
       {coverage && coverage.unsupported > 0 && <Unmapped coverage={coverage} />}
+      {!!coverage?.configuration && (
+        <div className="cs-small cs-unmapped" title="Their names can say what a machine or a customer is called. The server's CODESCAPE_SHOW_CONFIG_FILES setting lists them.">
+          {coverage.configuration.toLocaleString('en-GB')} configuration {coverage.configuration === 1 ? 'file' : 'files'} not listed
+        </div>
+      )}
       <div className="cs-section">
         <button className="cs-link cs-section-fold" aria-expanded={listed} disabled={listed && !open} onClick={() => setOpen(!open)}>
           Communities ({[...communitiesOf(model).keys()].filter((c) => c !== 0).length.toLocaleString('en-GB')})

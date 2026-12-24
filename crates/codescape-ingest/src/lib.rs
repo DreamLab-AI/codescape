@@ -52,6 +52,7 @@ mod packages;
 mod plain;
 mod view;
 mod watch;
+mod withheld;
 
 #[cfg(test)]
 mod tests;
@@ -82,6 +83,12 @@ pub struct IngestConfig {
     pub out_dir: PathBuf,
     /// Include prose (Markdown, reStructuredText, PDFs…) as well as code.
     pub include_docs: bool,
+    /// List configuration files (by name, path and line count). Off, they are
+    /// only counted ([`Coverage::configuration`]); build manifests are listed
+    /// either way, and a configuration file whose name looks like it holds keys
+    /// is listed neither way.
+    #[serde(default)]
+    pub show_config_files: bool,
     /// Extra gitignore-style exclude patterns, relative to `root`.
     pub excludes: Vec<String>,
     /// Extraction worker cap (graphicle's default when `None`).
@@ -105,6 +112,7 @@ impl IngestConfig {
             root: root.into(),
             out_dir: out_dir.into(),
             include_docs: false,
+            show_config_files: false,
             excludes: Vec::new(),
             max_workers: None,
             leiden_resolution: 1.0,
@@ -124,7 +132,12 @@ pub struct Coverage {
     /// images, recordings and (unless docs are included) prose are not counted.
     pub unsupported: usize,
     /// `unsupported` by lower-cased extension with its dot, or by name for files without one.
+    /// While configuration files are withheld, only well-known extensions are
+    /// said; the rest are `other` and `no extension`.
     pub by_extension: BTreeMap<String, usize>,
+    /// Configuration files left out because they were not asked for.
+    #[serde(default)]
+    pub configuration: usize,
 }
 
 /// What [`Ingestor::open`] did.
@@ -372,6 +385,7 @@ impl Ingestor {
             &out,
             &graphicle_out,
             cfg.include_docs,
+            cfg.show_config_files,
             &cfg.excludes,
         )?);
         let files = filter.collect()?;
@@ -380,10 +394,20 @@ impl Ingestor {
             .filter_map(|f| engine::rel_of(&root, f))
             .collect();
         let tree = estate::Tree::read(&root, &rels);
-        let mut manifest = engine::Manifest::of(&root, &files, cfg.include_docs, &cfg.excludes)?;
+        let mut manifest = engine::Manifest::of(
+            &root,
+            &files,
+            cfg.include_docs,
+            cfg.show_config_files,
+            &cfg.excludes,
+        )?;
         let (graph, unsupported, from_cache) = match engine::load_cached(&graphicle_out, &manifest)
         {
-            Some((graph, unsupported)) => (graph, unsupported, true),
+            Some((mut graph, unsupported)) => {
+                // A configuration file may have appeared since it was stored.
+                withheld::scrub(&mut graph, &filter, &tree.packages, None)?;
+                (graph, unsupported, true)
+            }
             None => {
                 let (graph, unsupported) = engine::extract_full(
                     &root,
@@ -398,6 +422,8 @@ impl Ingestor {
                 (graph, unsupported, false)
             }
         };
+        // Every name found so far is accounted for.
+        filter.withheld_names().take_new();
         let loc = engine::line_counts(&root, rels.iter().map(String::as_str));
         let mut languages: HashMap<Lang, usize> = HashMap::new();
         for r in &rels {
@@ -439,7 +465,7 @@ impl Ingestor {
         me.view = view::View::build(&snapshot);
         me.snapshot = snapshot;
 
-        let by_extension = me.filter.unmapped();
+        let (by_extension, configuration) = me.filter.unmapped();
         let report = IngestReport {
             files: rels.len(),
             unsupported,
@@ -447,6 +473,7 @@ impl Ingestor {
                 indexed: rels.len(),
                 unsupported: by_extension.values().sum(),
                 by_extension,
+                configuration,
             },
             nodes: me.snapshot.nodes.len(),
             edges: me.snapshot.edges.len(),
@@ -532,11 +559,14 @@ impl Ingestor {
     /// deleted file removes its nodes; a directory stands for every code file
     /// below it (moved in) or every indexed file that was below it (moved out). Communities and importance of existing
     /// nodes are kept (see [`Ingestor::recompute_analytics`]); new nodes join
-    /// the most common community of their neighbours. Revision + 1.
+    /// the most common community of their neighbours. A withheld configuration
+    /// file that is new takes the references to it away. Revision + 1.
     pub fn apply_changed(&mut self, paths: &[PathBuf]) -> Result<Option<GraphDelta>, IngestError> {
         let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
         for path in paths {
             let abs = self.normalise(path);
+            self.filter.note(&self.root.join(path));
+            self.filter.note(&abs);
             if abs.is_dir() {
                 // A directory moved in (or created whole): every code file below it.
                 if self.filter.admits_dir(&abs) {
@@ -558,7 +588,15 @@ impl Ingestor {
                 }
             }
         }
-        if changed.is_empty() {
+        // A withheld file that is new: what already refers to it has to go.
+        let new = self.filter.withheld_names().take_new();
+        let scrubbed = !new.is_empty()
+            && withheld::concerns(&self.graph, &new)
+            && withheld::scrub(&mut self.graph, &self.filter, &self.tree.packages, None)?;
+        if scrubbed {
+            self.context.forget();
+        }
+        if changed.is_empty() && !scrubbed {
             return Ok(None);
         }
         self.generation += 1;
@@ -587,17 +625,18 @@ impl Ingestor {
         } else {
             self.tree.rejudge(&self.root, &changed);
         }
-        let Some(touched) = engine::patch(
+        let patched = engine::patch(
             &mut self.graph,
             &mut self.context,
             &self.filter,
             &self.tree.packages,
             &changed,
             self.cfg.max_workers,
-        )?
-        else {
+        )?;
+        if patched.is_none() && !scrubbed {
             return Ok(None);
-        };
+        }
+        let touched = patched.unwrap_or_default();
         self.unsettled.extend(touched.iter().cloned());
         for rel in &touched {
             self.loc.remove(rel);
@@ -770,6 +809,7 @@ impl Ingestor {
             &self.root,
             &files,
             self.cfg.include_docs,
+            self.cfg.show_config_files,
             &self.cfg.excludes,
         )?;
         let (graph, unsupported) = engine::extract_full(

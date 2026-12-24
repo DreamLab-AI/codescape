@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::packages::Packages;
+use crate::withheld::{scrub, Names};
 use crate::{godot, plain, IngestError};
 
 /// The resident graphicle graph type.
@@ -40,7 +41,9 @@ const MANIFEST_FILE: &str = "codescape-manifest.json";
 /// Bumped whenever the cached graph's shape or the manifest changes meaning.
 /// 2: files without an extractor are nodes, and unsupported links are gone.
 /// 3: which links the manifests support was corrected.
-const CACHE_FORMAT: u32 = 3;
+/// 4: configuration files and references to them are left out unless asked for.
+/// 5: packages called like such a file stay, more spellings of one go.
+const CACHE_FORMAT: u32 = 5;
 
 /// Relations whose records travel as resolution context into a live patch;
 /// the same set graphicle's own live path passes (`serve_live::context_where`).
@@ -73,7 +76,7 @@ const CONTEXT_METADATA: [&str; 11] = [
     "arity",
 ];
 
-fn engine_err(e: impl std::fmt::Display) -> IngestError {
+pub(crate) fn engine_err(e: impl std::fmt::Display) -> IngestError {
     IngestError::Engine(e.to_string())
 }
 
@@ -310,8 +313,14 @@ pub(crate) struct PathFilter {
     root: PathBuf,
     out: PathBuf,
     include_docs: bool,
+    show_config: bool,
     ignore: Mutex<graphicle::detect::IgnoreState>,
     local: LocalExcludes,
+    /// The withheld files: read by [`Self::collect`], then kept current by
+    /// [`Self::note`], so that an edit need not walk the tree.
+    names: Names,
+    #[cfg(test)]
+    walks: std::sync::atomic::AtomicUsize,
 }
 
 impl PathFilter {
@@ -323,6 +332,7 @@ impl PathFilter {
         out: &Path,
         graphicle_out: &Path,
         include_docs: bool,
+        show_config: bool,
         excludes: &[String],
     ) -> Result<Self, IngestError> {
         std::fs::create_dir_all(graphicle_out).map_err(|e| io_err(graphicle_out, e))?;
@@ -340,8 +350,12 @@ impl PathFilter {
             root: root.to_path_buf(),
             out: out.to_path_buf(),
             include_docs,
+            show_config,
             ignore: Mutex::new(state),
             local: LocalExcludes::default(),
+            names: Names::default(),
+            #[cfg(test)]
+            walks: Default::default(),
         })
     }
 
@@ -380,6 +394,27 @@ impl PathFilter {
             && !path.is_symlink()
     }
 
+    /// Whether `path` is kept out for being a configuration file: every one of
+    /// them unless they were asked for, and one that looks like it holds keys
+    /// either way.
+    pub(crate) fn withheld(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.root)
+            .is_ok_and(|rel| self.withholds(rel))
+    }
+
+    /// The withheld files on disk, for judging what refers to one.
+    pub(crate) fn withheld_names(&self) -> &Names {
+        &self.names
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn show_config(&self) -> bool {
+        self.show_config
+    }
+
     /// Whether an absolute path under the root is part of the code graph.
     /// Deleted paths are judged lexically, so a removal still gets through.
     pub(crate) fn admits(&self, path: &Path) -> bool {
@@ -396,7 +431,7 @@ impl PathFilter {
         if (path.exists() && !path.is_file()) || !(self.supported(path) || self.plain(path)) {
             return false;
         }
-        !self.ignored(path)
+        !self.withheld(path) && !self.ignored(path)
     }
 
     /// Whether the ignore rules, git's local excludes or the configured
@@ -443,12 +478,25 @@ impl PathFilter {
         self.collect_under(&self.root)
     }
 
-    /// The code-graph files under `dir` (inside the root).
+    /// The code-graph files under `dir` (inside the root). The names of the
+    /// withheld files there are read in the same pass.
     pub(crate) fn collect_under(&self, dir: &Path) -> Result<Vec<PathBuf>, IngestError> {
         let files =
             graphicle::extract::collect_files(dir, false, Some(&self.root)).map_err(engine_err)?;
         let mut out: Vec<PathBuf> = files.into_iter().filter(|p| self.admits(p)).collect();
-        self.walk(dir, |path| {
+        let mut withheld = Vec::new();
+        if dir == self.root {
+            self.names.begin();
+        }
+        self.walk(dir, |path, link| {
+            if self.withheld(&path) {
+                withheld.extend(rel_of(&self.root, &path));
+                return;
+            }
+            // Links are not followed, but one may be called like configuration.
+            if link {
+                return;
+            }
             // Scripts known only by their `#!` line: the corpus walk goes by extension.
             let script = path.extension().is_none()
                 && !path
@@ -459,12 +507,17 @@ impl PathFilter {
                 out.push(path);
             }
         });
+        let dir = rel_of(&self.root, dir).unwrap_or_default();
+        self.names.replace(&dir, withheld);
         Ok(out)
     }
 
-    /// Call `f` with every visible file below `dir`, ignored files included.
-    /// Links are not followed, as the corpus walk does not.
-    fn walk(&self, dir: &Path, mut f: impl FnMut(PathBuf)) {
+    /// Call `f` with every visible file below `dir`, ignored files included, and
+    /// whether it is a link. Links are not followed, as the corpus walk does not.
+    fn walk(&self, dir: &Path, mut f: impl FnMut(PathBuf, bool)) {
+        #[cfg(test)]
+        self.walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut dirs = vec![dir.to_path_buf()];
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -479,24 +532,43 @@ impl PathFilter {
                     if self.admits_dir(&path) {
                         dirs.push(path);
                     }
-                } else if kind.is_file() && path.strip_prefix(&self.root).is_ok_and(visible) {
-                    f(path);
+                } else if (kind.is_file() || kind.is_symlink())
+                    && path.strip_prefix(&self.root).is_ok_and(visible)
+                {
+                    f(path, kind.is_symlink());
                 }
             }
         }
+    }
+
+    /// How often the tree, or a part of it, was read.
+    #[cfg(test)]
+    pub(crate) fn walks(&self) -> usize {
+        self.walks.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Count the visible, non-ignored files the graph leaves out, by extension: source
     /// graphicle cannot parse, and anything else that is not prose, an image or a
     /// recording (prose is counted only when docs were asked for). [`Self::collect`]
     /// cannot tell, because graphicle's walk drops these files before they are seen.
-    pub(crate) fn unmapped(&self) -> BTreeMap<String, usize> {
+    ///
+    /// The second number is the configuration files left out, which are counted
+    /// and not broken down; the extensions then say no more than [`plain::unmapped_kind`].
+    pub(crate) fn unmapped(&self) -> (BTreeMap<String, usize>, usize) {
         use graphicle::detect::FileType;
         let mut out = BTreeMap::new();
-        self.walk(&self.root, |path| {
-            if self.supported(&path)
+        let mut configuration = 0;
+        self.walk(&self.root, |path, link| {
+            if link {
+                return;
+            }
+            if !self.show_config && self.withheld(&path) {
+                configuration += usize::from(!self.ignored(&path));
+                return;
+            }
+            let secret = self.withheld(&path);
+            if (!secret && (self.supported(&path) || self.plain(&path)))
                 || is_licence(&path)
-                || self.plain(&path)
                 || self.ignored(&path)
             {
                 return;
@@ -506,9 +578,14 @@ impl PathFilter {
                 Some(FileType::Document) if self.include_docs => {}
                 Some(_) => return,
             }
-            *out.entry(extension(&path)).or_default() += 1;
+            let kind = if self.show_config {
+                extension(&path)
+            } else {
+                plain::unmapped_kind(&path)
+            };
+            *out.entry(kind).or_default() += 1;
         });
-        out
+        (out, configuration)
     }
 }
 
@@ -548,6 +625,8 @@ pub(crate) struct Manifest {
     format: u32,
     engine: String,
     include_docs: bool,
+    #[serde(default)]
+    show_config: bool,
     excludes: Vec<String>,
     /// Inputs graphicle had no extractor for.
     pub(crate) unsupported: usize,
@@ -560,6 +639,7 @@ impl Manifest {
         root: &Path,
         files: &[PathBuf],
         include_docs: bool,
+        show_config: bool,
         excludes: &[String],
     ) -> Result<Self, IngestError> {
         let mut stamps = Vec::with_capacity(files.len());
@@ -588,6 +668,7 @@ impl Manifest {
                 graphicle::cache::grammar_fingerprint()
             ),
             include_docs,
+            show_config,
             excludes,
             unsupported: 0,
             files: stamps,
@@ -599,6 +680,7 @@ impl Manifest {
         self.format == other.format
             && self.engine == other.engine
             && self.include_docs == other.include_docs
+            && self.show_config == other.show_config
             && self.excludes == other.excludes
             && self.files == other.files
     }
@@ -681,6 +763,7 @@ pub(crate) fn extract_full(
     graph.remove_edges_from(&guesses);
     tracing::debug!(dropped = guesses.len(), "links no manifest supports");
     add_plain(&mut graph, root, &plain)?;
+    scrub(&mut graph, filter, packages, None)?;
     Ok((graph, report.unsupported))
 }
 
@@ -805,6 +888,11 @@ pub(crate) struct ContextCache {
 }
 
 impl ContextCache {
+    /// The graph changed otherwise than by [`patch`]: read it again when needed.
+    pub(crate) fn forget(&mut self) {
+        self.valid = false;
+    }
+
     /// Build the records from `g` unless they are current.
     pub(crate) fn ensure(&mut self, g: &Graph) {
         if !self.valid {
@@ -982,9 +1070,10 @@ pub(crate) fn patch(
             graph.add_edge(u, v, None, attrs).map_err(engine_err)?;
         }
     }
+    let scrubbed = scrub(graph, filter, packages, Some(&touched))?;
     // Follow the graph: unchanged files' edges into nodes that are gone go,
     // the re-extracted files' records come in.
-    if !removed_ids.is_empty() {
+    if scrubbed || !removed_ids.is_empty() {
         let exists = |v: &Value, k: &str| v.get(k).is_some_and(|id| graph.node_index(id).is_some());
         context
             .edges

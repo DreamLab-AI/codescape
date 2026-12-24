@@ -82,6 +82,122 @@ pub(crate) fn is_plain_source(rel: &Path) -> bool {
     known && !has_private_name(rel)
 }
 
+/// Well-known build manifests: listed although their kind is configuration,
+/// because the map is about code and these names say nothing. Whole names,
+/// compared without regard to case; a variant (`Dockerfile.acme`,
+/// `tsconfig.acme.json`) is configuration.
+const MANIFESTS: [&str; 26] = [
+    "cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "pom.xml",
+    "apm.yml",
+    "composer.json",
+    "deno.json",
+    "deno.jsonc",
+    "tsconfig.json",
+    "tsconfig.app.json",
+    "tsconfig.base.json",
+    "tsconfig.build.json",
+    "tsconfig.node.json",
+    "tsconfig.spec.json",
+    "tsconfig.test.json",
+    "jsconfig.json",
+    "project.godot",
+    "cmakelists.txt",
+    "dockerfile",
+    "containerfile",
+    "makefile",
+    "justfile",
+    "gemfile",
+    "rakefile",
+    "procfile",
+];
+
+/// Extensions of configuration files. Their names can say what a machine or a
+/// customer is called, so they are listed only on request.
+const CONFIG_EXTENSIONS: [&str; 30] = [
+    "toml",
+    "conf",
+    "cfg",
+    "cnf",
+    "ini",
+    "json",
+    "jsonc",
+    "json5",
+    "jsonnet",
+    "yaml",
+    "yml",
+    "xml",
+    "plist",
+    "properties",
+    "env",
+    "tf",
+    "tfvars",
+    "tfstate",
+    "hcl",
+    "cue",
+    "dhall",
+    "rego",
+    "service",
+    "timer",
+    "socket",
+    "desktop",
+    "ovpn",
+    "godot",
+    "gdextension",
+    "dockerfile",
+];
+
+/// Endings that say a file is a copy or a template of what comes before them.
+const COPY_ENDINGS: [&str; 10] = [
+    "bak", "dist", "example", "in", "j2", "jinja", "orig", "sample", "template", "tmpl",
+];
+
+/// Whether the file is configuration, to be listed only on request. Build
+/// manifests, shaders, stylesheets, Godot scenes and build scripts are not.
+pub(crate) fn is_config(rel: &Path) -> bool {
+    let Some(name) = rel.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+        return false;
+    };
+    if MANIFESTS.contains(&name.as_str()) {
+        return false;
+    }
+    // `dockerfile.acme`, `caddyfile`: what follows the known name is free text.
+    let variant = |n: &str| name.strip_prefix(n).is_some_and(|r| r.starts_with('.'));
+    if name == "caddyfile" || variant("caddyfile") || NAMES.iter().any(|n| variant(n)) {
+        return true;
+    }
+    let mut rest = name.as_str();
+    while let Some((stem, ext)) = rest.rsplit_once('.') {
+        if !COPY_ENDINGS.contains(&ext) {
+            return CONFIG_EXTENSIONS.contains(&ext);
+        }
+        rest = stem;
+    }
+    false
+}
+
+/// What the unmapped summary may call a file while configuration is withheld: a
+/// well-known extension, else nothing of its name.
+pub(crate) fn unmapped_kind(path: &Path) -> String {
+    const KINDS: &str = "adb ads asc avsc bat bin blend bz2 capnp class clj cljs cmd cr crt csv d \
+        dat db der dll elm erb exe fbs fbx fs fsx glb gltf gleam gpg gz haml hbs hs hx img import \
+        iso jar jsonl key lean liquid lock log map mustache ndjson nim npy npz o obj odin onnx otf \
+        p12 parquet patch pem pfx pl pm prisma pt ptx pub pug purs pyc raku res rkt safetensors sc \
+        scm snap so sqlite spv tar tcl thrift tsv ttf twig uid vhd vhdl wasm woff woff2 xz zip zst";
+    let Some(ext) = path.extension() else {
+        return "no extension".into();
+    };
+    let ext = ext.to_string_lossy().to_lowercase();
+    if KINDS.split_whitespace().any(|k| k == ext) {
+        format!(".{ext}")
+    } else {
+        "other".into()
+    }
+}
+
 /// Package manifests graphicle can read but never collects.
 pub(crate) fn is_manifest_outside_the_walk(path: &Path) -> bool {
     path.file_name().is_some_and(|n| {
@@ -168,6 +284,52 @@ mod tests {
             "a/kernel.ptx",
         ] {
             assert!(!is_plain_source(Path::new(no)), "{no}");
+        }
+    }
+
+    #[test]
+    fn build_manifests_are_listed_by_their_whole_name_and_configuration_is_not() {
+        for listed in [
+            "Cargo.toml",
+            "a/package.json",
+            "pyproject.toml",
+            "tsconfig.json",
+            "tsconfig.base.json",
+            "xr/project.godot",
+            "CMakeLists.txt",
+            "Dockerfile",
+            "go.mod",
+            "Makefile",
+            "s/glow.gdshader",
+            "s/site.scss",
+            "s/main.tscn",
+            "s/skin.tres",
+            "src/user.service.ts",
+            "vite.config.ts",
+            "flake.nix",
+            "a/x.proto",
+        ] {
+            assert!(!is_config(Path::new(listed)), "{listed}");
+        }
+        for withheld in [
+            "netrc.conf",
+            "wg0.conf",
+            "env.prod.toml",
+            "acme.service",
+            "acme.timer",
+            "prod.tfvars",
+            "main.tf",
+            "a/acme.json",
+            "values.yaml",
+            "tsconfig.acme.json",
+            "Dockerfile.acme",
+            "acme.dockerfile",
+            "Caddyfile",
+            "acme.godot",
+            "nginx.conf.j2",
+            "app.toml.example",
+        ] {
+            assert!(is_config(Path::new(withheld)), "{withheld}");
         }
     }
 

@@ -263,6 +263,7 @@ Every flag has a `CODESCAPE_*` environment variable. The main ones:
 | `CODESCAPE_BIND` | `0.0.0.0` | Bind address for both listeners; use `127.0.0.1` outside a container |
 | `CODESCAPE_REPO` | required | `label=path`, comma separated |
 | `CODESCAPE_EXCLUDES` | none | Extra glob excludes on top of `.gitignore`, comma separated |
+| `CODESCAPE_SHOW_CONFIG_FILES` | `false` | List configuration files by name, path and line count (default: counted only; see [Configuration files](#configuration-files)) |
 | `CODESCAPE_DATA_DIR` | `/data/codescape` | Interner, graphicle cache, positions, timeline |
 | `CODESCAPE_STATIC_DIR` | none | Built desktop client served at `/` |
 | `CODESCAPE_INGEST_TOKEN_FILE` | none | Bearer token for `:4101`; unset disables the ingest listener |
@@ -287,6 +288,39 @@ P6 auth flags).
 ---
 
 </details>
+
+### Configuration files
+
+Viewing needs no sign-in, and a file name can say what a machine or a customer
+is called (`wg0.conf`, `env.prod.toml`, a service file named for a client). So
+configuration files are not listed unless `CODESCAPE_SHOW_CONFIG_FILES=true`
+(or `--show-config-files true`); the legend says how many were left out.
+
+- **Configuration** is `toml`, `conf`, `cfg`, `cnf`, `ini`, `json`, `jsonc`,
+  `json5`, `jsonnet`, `yaml`, `yml`, `xml`, `plist`, `properties`, `env`, `tf`,
+  `tfvars`, `tfstate`, `hcl`, `cue`, `dhall`, `rego`, `service`, `timer`,
+  `socket`, `desktop`, `ovpn`, `godot`, `gdextension`, `dockerfile`, a
+  `Caddyfile`, a suffixed `Dockerfile.*`, `Makefile.*` and the like, and copies
+  or templates of these (`.example`, `.j2`, `.bak`).
+- **Build manifests stay listed**, by whole name: `Cargo.toml`, `package.json`,
+  `pyproject.toml`, `go.mod`, `pom.xml`, `apm.yml`, `composer.json`,
+  `deno.json(c)`, `tsconfig.json` and its `app`, `base`, `build`, `node`, `spec`
+  and `test` forms, `jsconfig.json`, `project.godot`, `CMakeLists.txt`,
+  `Dockerfile`, `Containerfile`, `Makefile`, `justfile`, `Gemfile`, `Rakefile`,
+  `Procfile`. The list is in `crates/codescape-ingest/src/plain.rs`.
+- A configuration file whose name looks like it holds keys (`*.tfvars`, `*.env`,
+  `secrets.json`) is not listed whatever the setting.
+- Directory names are still shown where a directory holds listed files. Source
+  code, shaders, stylesheets, Godot scenes, Nix files and build scripts
+  (`.cmake`, `.mk`, `.just`, `.bzl`) are not configuration. Text that agents
+  write, shared only with `CODESCAPE_SHARE_AGENT_TEXT`, is not filtered.
+- What refers to a withheld file is hidden with it: an import, a `source`, a
+  tsconfig `extends`, a comment or heading that spells its name out. A package
+  that happens to have the same name (`redis` beside `redis.yaml`) stays.
+- On an existing data directory the first start without the setting reads the
+  repositories again and serves none of the names. `ids.bin`, `timeline.jsonl`
+  and graphicle's parse cache on disk still hold them; nothing serves those, and
+  ids are kept so the setting can be turned on again.
 
 ### Jev option
 

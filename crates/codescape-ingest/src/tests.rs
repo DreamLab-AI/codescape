@@ -885,7 +885,9 @@ fn what_git_excludes_locally_is_not_mapped() {
     write(&root, "b/.git/HEAD", "ref: refs/heads/main\n");
     write(&root, "b/local.toml", "x = 1\n");
 
-    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let mut cfg = config(&root, &out);
+    cfg.show_config_files = true;
+    let (mut ing, _) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
     let paths = |ing: &Ingestor| -> BTreeSet<String> {
         ing.snapshot()
             .nodes
@@ -1821,4 +1823,596 @@ fn analytics_from_before_an_edit_nobody_can_see_are_not_adopted() {
     assert!(ing.adopt(early).is_none(), "an older graph's answer");
     assert_eq!(ing.estate().links.len(), 1, "the edit is kept");
     assert!(ing.links_stale(), "and still due");
+}
+
+// ------------------------------------------------------- configuration files
+
+/// A repository whose configuration files all have `zzq` in their names, and
+/// whose code refers to them in the ways graphicle follows.
+fn configured_repo(root: &Path) {
+    for name in [
+        "netrc-zzq.conf",
+        "wg-zzq.conf",
+        "env.zzq.toml",
+        "services/zzq-acme.service",
+        "services/zzq-acme.timer",
+        "customers-zzq/app.toml",
+        "infra/zzq.tfvars",
+        "infra/zzq.tf",
+        "infra/zzq.hcl",
+        "web/zzq.json",
+        "web/zzq.jsonc",
+        "tsconfig.zzq.json",
+        "Dockerfile.zzq",
+        "zzq.dockerfile",
+        "zzq.gdextension",
+        "zzq.godot",
+        "conf/zzq.yaml",
+        "conf/zzq.conf.j2",
+        "zzq.ini",
+        "zzq-hosts",
+        "netrc.zzqcorp",
+    ] {
+        // Keys a JSON reader turns into symbols.
+        write(
+            root,
+            name,
+            "{\"extends\": \"zzqbase\", \"dependencies\": {\"zzqdep\": \"1\"}}\n",
+        );
+    }
+    write(
+        root,
+        "web/app.ts",
+        "import data from './zzq.json';\nimport './zzq.jsonc';\nimport more from '../tsconfig.zzq';\nexport function boot() { return [data, more]; }\n",
+    );
+    write(root, "web/lib.js", "const c = require('./zzq.json');\n");
+    write(
+        root,
+        "run.sh",
+        "#!/bin/bash\nsource ./netrc-zzq.conf\n./wg-zzq.conf\nbash services/zzq-acme.service\n",
+    );
+    write(
+        root,
+        "tsconfig.json",
+        "{\"extends\": \"./tsconfig.zzq.json\"}\n",
+    );
+    write(
+        root,
+        "package.json",
+        "{\"name\": \"app\", \"dependencies\": {\"shared\": \"1\"}}\n",
+    );
+    write(root, "shared/package.json", "{\"name\": \"shared\"}\n");
+    write(root, "Cargo.toml", "[workspace]\n");
+    write(root, "project.godot", "[application]\n");
+    write(root, "CMakeLists.txt", "project(x)\n");
+    write(root, "Dockerfile", "FROM scratch\n");
+    write(root, "pyproject.toml", "[project]\nname = 'x'\n");
+    write(root, "s/glow.gdshader", "shader_type spatial;\n");
+    write(root, "s/site.css", "a {}\n");
+    write(root, "s/main.tscn", "[gd_scene]\n");
+    write(root, "README.md", "[the settings](netrc-zzq.conf)\n");
+}
+
+/// Everything a client can be told about a graph, as text.
+fn everything_said(ing: &Ingestor, coverage: &Coverage) -> String {
+    let hits: Vec<u32> = ing.search("zzq", 200).into_iter().map(|h| h.0).collect();
+    let about: Vec<String> = ing
+        .snapshot()
+        .nodes
+        .iter()
+        .map(|n| ing.explain(n.id, 0).unwrap().summary)
+        .collect();
+    assert!(hits.len() <= ing.snapshot().nodes.len());
+    format!(
+        "{}{}{}{about:?}",
+        serde_json::to_string(ing.snapshot()).unwrap(),
+        serde_json::to_string(&ing.estate()).unwrap(),
+        serde_json::to_string(coverage).unwrap(),
+    )
+}
+
+/// Where `zzq` shows up, for a readable failure.
+fn leaks(said: &str) -> BTreeSet<String> {
+    let low = said.to_lowercase();
+    low.match_indices("zzq")
+        .map(|(i, _)| low[i.saturating_sub(40)..(i + 20).min(low.len())].to_string())
+        .collect()
+}
+
+#[test]
+fn configuration_files_are_counted_but_not_named() {
+    for include_docs in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+        configured_repo(&root);
+        let mut cfg = config(&root, &out);
+        cfg.include_docs = include_docs;
+        let (mut ing, report) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+        assert_eq!(
+            leaks(&everything_said(&ing, &report.coverage)),
+            BTreeSet::new()
+        );
+        // Live edits say no more.
+        write(&root, "services/zzq-new.service", "x\n");
+        write(
+            &root,
+            "web/app.ts",
+            "import d from './zzq.json';\nexport function boot() {}\n",
+        );
+        let delta = ing
+            .apply_changed(&[
+                root.join("services/zzq-new.service"),
+                root.join("web/zzq.json"),
+                root.join("web/app.ts"),
+            ])
+            .unwrap();
+        ing.recompute_analytics().unwrap();
+        let said = format!(
+            "{}{}",
+            serde_json::to_string(&delta).unwrap(),
+            everything_said(&ing, &report.coverage)
+        );
+        assert_eq!(leaks(&said), BTreeSet::new());
+        for listed in [
+            "package.json",
+            "shared/package.json",
+            "Cargo.toml",
+            "tsconfig.json",
+            "project.godot",
+            "CMakeLists.txt",
+            "Dockerfile",
+            "pyproject.toml",
+            "s/glow.gdshader",
+            "s/site.css",
+            "s/main.tscn",
+            "run.sh",
+        ] {
+            // graphicle collects CMakeLists.txt only as a document.
+            if listed != "CMakeLists.txt" {
+                assert!(ing.file_id(listed).is_some(), "{listed}");
+            }
+        }
+    }
+}
+
+/// Turning the setting on lists them, turning it off stops at once, and no file
+/// ever gets another id for it, so saved positions and timelines stay good.
+#[test]
+fn the_setting_lists_configuration_and_ids_survive_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+    configured_repo(&root);
+    // Not listed either way: it looks like it holds keys.
+    write(&root, "secrets/app.toml", "x = 1\n");
+    write(&root, "listed/app.toml", "x = 1\n");
+    write(&root, "api-token.json", "{}\n");
+    let mut shown = config(&root, &out);
+    shown.show_config_files = true;
+    let hidden = config(&root, &out);
+    let files = |ing: &Ingestor| -> BTreeMap<String, u32> {
+        ing.snapshot()
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::File)
+            .map(|n| (n.path.as_deref().unwrap().to_string(), n.id))
+            .collect()
+    };
+
+    // As an earlier version left the directory: everything listed.
+    let (first, report) = Ingestor::open(shown.clone(), IdInterner::new(1)).unwrap();
+    assert_eq!(report.coverage.configuration, 0);
+    let all = files(&first);
+    for name in [
+        "netrc-zzq.conf",
+        "services/zzq-acme.service",
+        "tsconfig.zzq.json",
+        "web/zzq.json",
+        "Dockerfile.zzq",
+        "listed/app.toml",
+    ] {
+        assert!(all.contains_key(name), "{name}");
+    }
+    for name in ["infra/zzq.tfvars", "secrets/app.toml", "api-token.json"] {
+        assert!(!all.contains_key(name), "{name}");
+    }
+
+    let (second, report) = Ingestor::open(hidden, first.interner().clone()).unwrap();
+    assert!(!report.from_cache, "the cached graph holds the names");
+    assert_eq!(report.coverage.configuration, 22);
+    assert_eq!(
+        leaks(&everything_said(&second, &report.coverage)),
+        BTreeSet::new()
+    );
+    for (path, id) in files(&second) {
+        assert_eq!(all[&path], id, "{path}");
+    }
+    assert!(!std::fs::read_to_string(out.join(".graphicle/graph.json"))
+        .unwrap()
+        .contains("netrc-zzq"));
+
+    let (third, _) = Ingestor::open(shown, second.interner().clone()).unwrap();
+    assert_eq!(files(&third), all);
+    let links = edge_keys(&first);
+    assert_eq!(edge_keys(&third), links, "every link is back");
+    let kept = edge_keys(&second);
+    assert!(!kept.is_empty() && kept.is_subset(&links));
+}
+
+/// Keys of the packages and files outside the graph, and the files that import each.
+fn outside(ing: &Ingestor) -> BTreeMap<String, BTreeSet<String>> {
+    let s = ing.snapshot();
+    let idx = s.index();
+    s.nodes
+        .iter()
+        .filter(|n| n.path.is_none() || n.key.starts_with("ref_"))
+        .map(|n| {
+            let by = s
+                .edges
+                .iter()
+                .filter(|e| e.target == n.id)
+                .filter_map(|e| Some(s.nodes[idx[&e.source]].path.as_deref()?.to_string()))
+                .collect();
+            (n.key.to_string(), by)
+        })
+        .collect()
+}
+
+/// The names of withheld files follow the tree: one that is created, renamed or
+/// removed while running, alone or with its directory.
+#[test]
+fn a_configuration_file_that_appears_while_running_takes_its_references_along() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+    write(
+        &root,
+        "web/app.ts",
+        "import a from './zzq';\nimport b from '../deep/er/zzr';\nexport function boot() { return [a, b]; }\n",
+    );
+    write(&root, "web/other.ts", "export function other() {}\n");
+    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let said = |ing: &Ingestor| serde_json::to_string(ing.snapshot()).unwrap();
+    assert!(said(&ing).contains("zzq") && said(&ing).contains("zzr"));
+
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let watch = ing.watch(tx).unwrap();
+    let follow = |ing: &mut Ingestor, gone: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while said(ing).contains(gone) && Instant::now() < end {
+            if let Ok(batch) = rx.recv_timeout(Duration::from_millis(200)) {
+                if let Some(delta) = ing.apply_changed(&batch).unwrap() {
+                    let named = delta.changed_paths.iter().any(|p| p.contains("zz"));
+                    assert!(!named, "{:?}", delta.changed_paths);
+                }
+            }
+        }
+        assert!(!said(ing).contains(gone), "{gone} is still named");
+    };
+    // Under another name first, as an editor or a deployment writes it.
+    write(&root, "web/part.tmp", "{}\n");
+    std::fs::rename(root.join("web/part.tmp"), root.join("web/zzq.json")).unwrap();
+    follow(&mut ing, "zzq");
+    write(&tmp.path().join("aside"), "er/zzr.json", "{}\n");
+    std::fs::rename(tmp.path().join("aside"), root.join("deep")).unwrap();
+    follow(&mut ing, "zzr");
+    drop(watch);
+
+    // Told by path instead (the agent hook), and gone again: a name that no
+    // file has is only a name.
+    std::fs::remove_file(root.join("web/zzq.json")).unwrap();
+    std::fs::remove_dir_all(root.join("deep")).unwrap();
+    ing.apply_changed(&[root.join("web/zzq.json"), root.join("deep")])
+        .unwrap();
+    write(&root, "web/app.ts", "import a from './zzq';\nimport b from '../deep/er/zzr';\nexport function boot() { return [a, b, 1]; }\n");
+    ing.apply_changed(&["web/app.ts".into()]).unwrap();
+    assert!(said(&ing).contains("zzq") && said(&ing).contains("zzr"));
+    write(&root, "web/zzq.json", "{}\n");
+    ing.apply_changed(&["web/zzq.json".into()])
+        .unwrap()
+        .expect("the reference goes");
+    assert!(!said(&ing).contains("zzq"));
+}
+
+/// An edit does not read the tree again to know the names.
+#[test]
+fn an_edit_does_not_walk_the_tree_for_withheld_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, out) = (tmp.path().join("repo"), tmp.path().join("out"));
+    write(&root, "a.ts", "export function a() {}\n");
+    write(&root, "conf/zzq.json", "{}\n");
+    let (mut ing, _) = Ingestor::open(config(&root, &out), IdInterner::new(1)).unwrap();
+    let before = ing.filter.walks();
+    write(
+        &root,
+        "a.ts",
+        "export function a() {}\nexport function b() {}\n",
+    );
+    ing.apply_changed(&["a.ts".into()]).unwrap().unwrap();
+    assert_eq!(ing.filter.walks(), before);
+}
+
+/// What code or a manifest calls by a package's name says nothing about a
+/// withheld file that happens to have the same one.
+#[test]
+fn a_package_called_like_a_withheld_file_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("estate");
+    for repo in ["app", "loom", "other"] {
+        std::fs::create_dir_all(root.join(repo).join(".git")).unwrap();
+    }
+    write(
+        &root,
+        "app/package.json",
+        "{\"name\": \"app\", \"dependencies\": {\"loom\": \"1\", \"redis\": \"5\", \"@types/loom\": \"1\"}}\n",
+    );
+    write(
+        &root,
+        "app/web/app.ts",
+        "import { weave } from 'loom';\nimport {\n  createClient,\n} from 'redis';\nimport type { T } from '@types/loom';\nimport left from 'left-pad';\nexport function boot() { return weave(createClient(left)); }\n",
+    );
+    write(&root, "app/web/bad.ts", "import acme from './acme.json';\nimport other from './acme';\nimport redis from './redis.json';\nexport const x = [acme, other, redis];\n");
+    write(
+        &root,
+        "app/tool.py",
+        "import redis\nfrom serde import x\ndef go():\n    redis.go()\n",
+    );
+    write(
+        &root,
+        "app/run.sh",
+        "#!/bin/bash\nsource ./redis.conf\nsource conf/acme.conf\n",
+    );
+    write(
+        &root,
+        "app/tsconfig.json",
+        "{\"extends\": \"./tsconfig.acme.json\"}\n",
+    );
+    write(
+        &root,
+        "app/Cargo.toml",
+        "[package]\nname='app'\n[dependencies]\nloom='1'\nserde='1'\n",
+    );
+    write(
+        &root,
+        "app/src/main.rs",
+        "use loom::weave;\nuse redis::{\n    Client,\n};\nfn main(c: Client) { weave(); }\n",
+    );
+    write(
+        &root,
+        "loom/package.json",
+        "{\"name\": \"loom\", \"main\": \"index.js\"}\n",
+    );
+    write(&root, "loom/index.js", "export function weave() {}\n");
+    write(&root, "loom/Cargo.toml", "[package]\nname='loom'\n");
+    write(&root, "loom/src/lib.rs", "pub fn weave() {}\n");
+    write(&root, "other/lib.js", "export const o = 1;\n");
+    let cfg = config(&root, &tmp.path().join("out"));
+    let (plain, _) = Ingestor::open(cfg.clone(), IdInterner::new(1)).unwrap();
+
+    for hidden in [
+        // The same repository, another one, and the project's own.
+        "app/redis.yaml",
+        "app/left-pad.toml",
+        "app/client.yaml",
+        "other/serde.json",
+        "loom/loom.toml",
+        "other/types/loom.json",
+        "app/web/acme.json",
+        "app/web/redis.json",
+        "app/conf/acme.conf",
+        "app/redis.conf",
+        "app/tsconfig.acme.json",
+    ] {
+        write(&root, hidden, "{}\n");
+    }
+    let bare = [
+        "ref_loom",
+        "ref_redis",
+        "ref_types_loom",
+        "ref_left_pad",
+        "redis",
+        "serde",
+        "client",
+    ];
+    let check = |ing: &Ingestor, when: &str| {
+        let out = outside(ing);
+        for name in bare {
+            assert!(
+                out.contains_key(name),
+                "{when}: {name} is gone from {out:?}"
+            );
+        }
+        assert!(out.keys().all(|k| !k.contains("acme")), "{when}: {out:?}");
+        for by in out.values() {
+            assert!(!by.contains("app/web/bad.ts"), "{when}: {out:?}");
+            assert!(!by.contains("app/run.sh"), "{when}: {out:?}");
+            assert!(!by.contains("app/tsconfig.json"), "{when}: {out:?}");
+        }
+        let estate = ing.estate();
+        assert_eq!(estate.links, plain.estate().links, "{when}");
+        assert!(!estate.links.is_empty());
+        let across = |ing: &Ingestor| -> BTreeSet<(String, String)> {
+            crossings(ing)
+                .into_iter()
+                .filter(|(a, _)| a.starts_with("app/"))
+                .collect()
+        };
+        assert_eq!(across(ing), across(&plain), "{when}");
+        assert!(!across(ing).is_empty(), "{when}");
+    };
+    let (mut ing, _) = Ingestor::open(cfg.clone(), IdInterner::new(1)).unwrap();
+    check(&ing, "cold");
+    for file in ["app/web/app.ts", "app/web/bad.ts", "app/tool.py"] {
+        let mut text = std::fs::read_to_string(root.join(file)).unwrap();
+        text.push('\n');
+        write(&root, file, &text);
+    }
+    ing.apply_changed(&[
+        "app/web/app.ts".into(),
+        "app/web/bad.ts".into(),
+        "app/tool.py".into(),
+    ])
+    .unwrap();
+    check(&ing, "after an edit");
+    ing.recompute_analytics().unwrap();
+    check(&ing, "after a rebuild");
+    let (again, report) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    assert!(report.from_cache);
+    check(&again, "from the cache");
+}
+
+/// The ways of naming a withheld file that do not look like its name on disk.
+#[test]
+fn a_reference_to_a_withheld_file_is_known_however_it_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    write(&root, ".gitignore", "local/\n");
+    write(
+        &root,
+        "web/app.ts",
+        "import {\n  zzqa,\n  other,\n} from './zzqmulti.json';\n\
+         import b from './zzqraw.json?raw';\n\
+         import c from 'raw-loader!./zzqbang.json';\n\
+         import d from './zzqabsent.json';\n\
+         import e from '../local/zzqignored.json';\n\
+         import e2 from '../local/zzqignoredtoo';\n\
+         import f from './zzqlink.json';\n\
+         import f2 from './zzqlink';\n\
+         import g from '../.config/zzqdir.json';\n\
+         import h from './.zzqrc';\n\
+         import i from './ZZQCAPS.JSON';\n\
+         import j from './zzqcaf\u{e9}.json';\n\
+         import j2 from './zzqcaf\u{e9}';\n\
+         import k from './zzqdot.toml.';\n\
+         import l from '@/zzqalias';\n\
+         import m from '~/web/zzqalias';\n\
+         import n from 'web/zzqalias';\n\
+         import type { T } from './zzqtyped.json';\n\
+         export { q1 } from './zzqnamed.json';\n\
+         export function boot() { return import('./zzqlazy.json'); }\n",
+    );
+    write(
+        &root,
+        "web/pass.ts",
+        "import x from './zzqpassed';\nexport const y = x;\nimport pad from 'left-pad';\nexport const z = pad;\n",
+    );
+    write(
+        &root,
+        "web/lib.js",
+        "const a = require('./zzqreq'), b = require('left-pad');\n",
+    );
+    write(
+        &root,
+        "run.sh",
+        "#!/bin/bash\nsource \"$DIR/zzqvar.conf\"\nsource ./.env.zzq\nsource ./zzqabsent.conf\n",
+    );
+    write(
+        &root,
+        "py/a.py",
+        "from . import b\nfrom .zzqpy import (x,\n  y)\n",
+    );
+    write(&root, "c/a.c", "#include \"zzqc.conf\"\nint main() {}\n");
+    write(
+        &root,
+        "tsconfig.json",
+        "{\"extends\": [\"./zzqts.json\", \"base\"]}\n",
+    );
+    write(
+        &root,
+        "package.json",
+        "{\"name\": \"app\", \"exports\": {\"./web/zzqreq\": \"./web/zzqreq.json\"}}\n",
+    );
+    for name in [
+        "web/zzqmulti.json",
+        "web/zzqraw.json",
+        "web/zzqbang.json",
+        "local/zzqignored.json",
+        "local/zzqignoredtoo.json",
+        "aside/zzqlink.json",
+        ".config/zzqdir.json",
+        "web/.zzqrc",
+        "web/ZZQCAPS.JSON",
+        // As macOS writes it: the accent on its own.
+        "web/zzqcafe\u{301}.json",
+        "web/zzqdot.toml.",
+        "web/zzqalias.json",
+        "web/zzqtyped.json",
+        "web/zzqnamed.json",
+        "web/zzqlazy.json",
+        "web/zzqreq.json",
+        "web/zzqpassed.json",
+        "zzqvar.conf",
+        ".env.zzq",
+        "py/zzqpy.json",
+        "c/zzqc.conf",
+        "zzqts.json",
+    ] {
+        write(&root, name, "{}\n");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../aside/zzqlink.json", root.join("web/zzqlink.json")).unwrap();
+    let cfg = config(&root, &tmp.path().join("out"));
+    let (mut ing, report) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    assert_eq!(
+        leaks(&everything_said(&ing, &report.coverage)),
+        BTreeSet::new()
+    );
+    let files = [
+        "web/pass.ts",
+        "web/app.ts",
+        "web/lib.js",
+        "run.sh",
+        "py/a.py",
+        "c/a.c",
+        "package.json",
+        "tsconfig.json",
+    ];
+    for f in files {
+        let text = std::fs::read_to_string(root.join(f)).unwrap();
+        write(&root, f, &format!("{text}\n"));
+    }
+    let delta = ing.apply_changed(&files.map(PathBuf::from)).unwrap();
+    assert_eq!(
+        leaks(&serde_json::to_string(&delta).unwrap()),
+        BTreeSet::new()
+    );
+    assert_eq!(
+        leaks(&everything_said(&ing, &report.coverage)),
+        BTreeSet::new()
+    );
+    assert!(outside(&ing).contains_key("ref_left_pad"));
+}
+
+/// Comments, headings and the keys of a listed manifest become nodes with their
+/// text as the label.
+#[test]
+fn a_label_that_mentions_a_withheld_file_is_not_shown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    write(&root, "wg-zzq.conf", "x\n");
+    write(&root, "a b zzq.toml", "x\n");
+    write(
+        &root,
+        "py/a.py",
+        "\"\"\"Loads (wg-zzq.conf), then goes.\"\"\"\n# NOTE: uses WG-zzq.conf: for hosts\n# NOTE: see \"a b zzq.toml\"\n# NOTE: kept\ndef f():\n    \"\"\"Reads conf/wg-zzq.conf.\"\"\"\n",
+    );
+    write(
+        &root,
+        "web/a.ts",
+        "// NOTE: reads wg-zzq.conf first\nexport function a() {}\n",
+    );
+    write(
+        &root,
+        "README.md",
+        "# Edit wg-zzq.conf now\n\n## Kept heading\n",
+    );
+    write(
+        &root,
+        "package.json",
+        "{\"name\": \"x\", \"wg-zzq.conf\": {\"y\": 1}}\n",
+    );
+    let mut cfg = config(&root, &tmp.path().join("out"));
+    cfg.include_docs = true;
+    let (ing, report) = Ingestor::open(cfg, IdInterner::new(1)).unwrap();
+    let said = everything_said(&ing, &report.coverage);
+    assert_eq!(leaks(&said), BTreeSet::new());
+    assert!(said.contains("NOTE: kept") && said.contains("Kept heading"));
 }
