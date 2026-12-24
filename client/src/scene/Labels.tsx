@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { placeTags, tagRect, type Shift, type TagBox } from '../agents';
 import { whoIsHere } from '../presence';
 import { useCs } from '../store';
+import { workRows } from '../work';
 import { useScene } from './context';
 import { FLAG_HIGHLIGHT, FLAG_HOVER, FLAG_SELECTED } from './frameState';
 import { labelScore, selectLabels, topK, type Box, type LabelCandidate, type Placed, type SelectOptions } from './labelSelect';
@@ -22,6 +23,8 @@ const MAX_LABELS = 300;
 const PANELS_MS = 500;
 /** In the graph view, frames from one choice among all the nodes to the next. */
 const CHOOSE_EVERY = 3;
+/** Numbers along an agent's path give way to the names of repositories and their first folders. */
+const NUMBER_SCORE = 4900;
 /** What labels use beyond ASCII. */
 const EXTRA = '·…–×→';
 const FIRST = 32;
@@ -139,6 +142,9 @@ export function Labels() {
   const { session, frame, tags } = useScene();
   const model = useCs((s) => s.model);
   const actors = useCs((s) => s.actors);
+  const work = useCs((s) => s.work?.data ?? null);
+  const until = useCs((s) => (s.timeline.mode === 'live' ? null : s.timeline.t));
+  const steps = useMemo(() => (work ? workRows(work, until) : []), [work, until]);
   const { size, camera, invalidate } = useThree();
   const atlas = useMemo(() => buildGlyphAtlas(), []);
   const capacity = MAX_LABELS * MAX_CHARS + 64 * MAX_CHARS;
@@ -240,7 +246,7 @@ export function Labels() {
     } else {
       lastCam.current.copy(camera.matrixWorld);
       lastFrame.current = now;
-      items = frame.map ? onMap() : inGraph();
+      items = [...(frame.map ? onMap() : inGraph()), ...numbers()];
     }
     drawnFor.current = m;
     arrange(items, boxes);
@@ -289,6 +295,19 @@ export function Labels() {
 
   function onMap(): LabelItem[] {
     return mapLabels({ ...frame, model: frame.model!, map: frame.map! } as Parameters<typeof mapLabels>[0], mapScale(camera as THREE.PerspectiveCamera, size.height), (t, px) => textWidth(atlas, t, px));
+  }
+
+  /** The numbers of the files an agent worked on, over their marks; the latest are placed first. */
+  function numbers(): LabelItem[] {
+    const m = frame.model!;
+    const out: LabelItem[] = [];
+    for (const r of steps) {
+      const i = m.index.get(r.node);
+      if (i === undefined || !frame.visible[i]) continue;
+      const late = r.times[r.times.length - 1].ts / (work!.to_ms || 1);
+      out.push({ node: i, text: String(r.n), ...at(i), lift: 15, px: 12.5, rgb: [1, 1, 1], alpha: 1, score: NUMBER_SCORE + late, key: `w${r.node}` });
+    }
+    return out;
   }
 
   /** Where each would be on screen. */

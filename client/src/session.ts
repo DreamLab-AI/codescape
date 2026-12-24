@@ -4,7 +4,7 @@
  * the command path.
  */
 import { agentNodes, browserName, browserToken, cleanName, inWords, keepName, NAMELESS } from './presence';
-import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, viewCommandOf, type LocalCommand } from './commands';
+import { CLIENT_ONLY, HELP_TEXT, parseLocalCommand, serverPhrase, tellsWork, viewCommandOf, type LocalCommand } from './commands';
 import { buildDemoWorld, DemoFeed, demoQuery } from './demo/demoGraph';
 import { Api } from './net/api';
 import { resolveEndpoints, backoffDelay, isDemo, newSessionKey, withQuery, type Endpoints } from './net/config';
@@ -411,6 +411,10 @@ export class Session {
         // The server knows whom a name means; when it is not one, its answer says so.
         if (e.actors?.length === 1) this.store.dispatch({ type: 'follow', actor: e.actors[0] });
       } else if (view) this.applyLocal(view);
+      if (tellsWork(e.command) && e.actors?.length) {
+        // One is shown; of several the list is, to choose from.
+        this.store.dispatch(e.actors.length === 1 ? { type: 'work', actor: e.actors[0] } : { type: 'earlier', open: true });
+      }
       return;
     }
     // This page's history also has clicks and followed actors the server's does not:

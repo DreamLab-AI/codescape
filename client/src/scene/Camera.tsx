@@ -125,6 +125,25 @@ export function CameraRig() {
     return { target: at, position: c.position.clone().sub(c.target).normalize().multiplyScalar(distance).add(at) };
   };
 
+  /** All the files of the agent whose work is shown. */
+  const path = (c: View): View => {
+    const { map, model: m } = frame;
+    if (!map || !m) return overview(c);
+    const b = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    for (const f of session.store.getState().work?.data?.files ?? []) {
+      const i = m.index.get(f.node);
+      if (i === undefined || !map.radius[i]) continue;
+      // Room round a file, so that one alone is seen where it is.
+      const r = Math.max(map.radius[i] * 6, map.bounds.r * 0.03);
+      const [x, y] = [map.pos[i * 3], map.pos[i * 3 + 1]];
+      b.left = Math.min(b.left, x - r);
+      b.right = Math.max(b.right, x + r);
+      b.top = Math.min(b.top, y - r);
+      b.bottom = Math.max(b.bottom, y + r);
+    }
+    return Number.isFinite(b.left) ? lookDown(fitBox(b, fov, screen, free())) : overview(c);
+  };
+
   useFrame((_, delta) => {
     const c = controls.current;
     if (!c || !frame.model) return;
@@ -163,6 +182,7 @@ export function CameraRig() {
         to = overview(now);
         fitted.current = subject();
       } else if (cameraCue.kind === 'focus') to = focus(now);
+      else if (cameraCue.kind === 'work') to = path(now);
       else {
         const by = cameraCue.kind === 'zoom_in' ? 0.55 : 1.8;
         to = { target: c.target.clone(), position: cam.position.clone().sub(c.target).multiplyScalar(by).add(c.target) };

@@ -7,9 +7,6 @@ import { Html } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
-import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { doingOf, familyId, shortName, TAG_LIFT } from '../agents';
 import { actorCss, actorHue } from '../colours';
 import { hslToRgb } from '../graph';
@@ -18,7 +15,7 @@ import { useCs, type Actor } from '../store';
 import { trailOf } from '../timeline';
 import { Who } from '../ui/Who';
 import { useScene } from './context';
-import { BG } from './Nodes';
+import { FatLines } from './fatLines';
 import { springFactor, still } from './lod';
 
 function haloTexture(): THREE.CanvasTexture {
@@ -160,71 +157,30 @@ function Trails({ actors, t }: { actors: Actor[]; t: number | null }) {
     const now = t ?? Date.now();
     return actors.slice(0, 32).map((a) => ({ actor: a, nodes: trailOf(presence, a.id, now, TRAIL_LEN) }));
   }, [actors, presence, t]);
-  const lines = useMemo(() => {
-    const material = new LineMaterial({ vertexColors: true, linewidth: 3.5, transparent: true, opacity: 0.85, depthWrite: false, depthTest: false });
-    const object = new LineSegments2(new LineSegmentsGeometry(), material);
-    object.frustumCulled = false;
-    object.renderOrder = 5;
-    object.raycast = () => undefined;
-    return object;
-  }, []);
-  useEffect(() => () => {
-    lines.geometry.dispose();
-    lines.material.dispose();
-  }, [lines]);
-  const count = useRef(0);
-  const buffers = useMemo(() => ({ pos: new Float32Array(32 * TRAIL_LEN * 6), col: new Float32Array(32 * TRAIL_LEN * 6) }), []);
+  const lines = useMemo(() => new FatLines(3.5, 5), []);
+  useEffect(() => () => lines.dispose(), [lines]);
 
   useFrame(({ size }) => {
     const m = frame.model;
     if (!m) return;
-    lines.material.resolution.set(size.width, size.height);
-    const { pos, col } = buffers;
-    let v = 0;
+    lines.begin(32 * TRAIL_LEN);
     const now = t ?? Date.now();
     for (const { actor, nodes } of trails) {
-      const [r, g, b] = hslToRgb(actorHue(familyId(actor, everyone)), 0.85, 0.62);
+      const rgb = hslToRgb(actorHue(familyId(actor, everyone)), 0.85, 0.62);
       for (let k = 1; k < nodes.length; k++) {
         const a = m.index.get(nodes[k - 1].id);
         const c = m.index.get(nodes[k].id);
         if (a === undefined || c === undefined) continue;
         const age = Math.max(0, now - nodes[k].ts) / 120_000;
         const fade = (k / nodes.length) * Math.max(0, 1 - age);
-        for (const [idx, f] of [
-          [a, fade * 0.5],
-          [c, fade],
-        ] as const) {
-          pos.set(frame.display.subarray(idx * 3, idx * 3 + 3), v * 3);
-          col[v * 3] = BG.r + (r - BG.r) * f;
-          col[v * 3 + 1] = BG.g + (g - BG.g) * f;
-          col[v * 3 + 2] = BG.b + (b - BG.b) * f;
-          v++;
-        }
+        lines.end(frame.display, a, rgb, fade * 0.5);
+        lines.end(frame.display, c, rgb, fade);
       }
     }
-    lines.visible = v > 0;
-    if (!v) return;
-    // A new geometry only when the segment count changes; otherwise rewrite in place.
-    if (count.current !== v) {
-      count.current = v;
-      lines.geometry.dispose();
-      const geometry = new LineSegmentsGeometry();
-      geometry.setPositions(pos.slice(0, v * 3));
-      geometry.setColors(col.slice(0, v * 3));
-      lines.geometry = geometry;
-    } else {
-      for (const [name, data] of [
-        ['instanceStart', pos],
-        ['instanceColorStart', col],
-      ] as const) {
-        const attribute = lines.geometry.getAttribute(name) as THREE.InterleavedBufferAttribute;
-        (attribute.data.array as Float32Array).set(data.subarray(0, v * 3));
-        attribute.data.needsUpdate = true;
-      }
-    }
+    lines.draw(size);
   });
 
-  return <primitive object={lines} />;
+  return <primitive object={lines.object} />;
 }
 
 export function Presence() {

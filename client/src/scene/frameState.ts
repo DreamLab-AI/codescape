@@ -124,14 +124,14 @@ export class FrameState {
   private heatOverrideAt = -1;
   /** Where agents are and have been, refreshed when the store's events change or every second. */
   private agents = new Set<number>();
-  private agentsFrom: [unknown, unknown, unknown, number] = [null, null, null, 0];
+  private agentsFrom: [unknown, unknown, unknown, unknown, number] = [null, null, null, null, 0];
   private agentsKey = '';
 
   private refreshAgents(s: CsState): void {
     const second = Math.floor(Date.now() / 1000);
-    const [actors, presence, timeline, at] = this.agentsFrom;
-    if (actors === s.actors && presence === s.presence && timeline === s.timeline && at === second) return;
-    this.agentsFrom = [s.actors, s.presence, s.timeline, second];
+    const [actors, presence, timeline, work, at] = this.agentsFrom;
+    if (actors === s.actors && presence === s.presence && timeline === s.timeline && work === s.work && at === second) return;
+    this.agentsFrom = [s.actors, s.presence, s.timeline, s.work, second];
     this.agents = agentNodes(s, Date.now());
     this.agentsKey = [...this.agents].join(',');
   }
@@ -306,7 +306,8 @@ export class FrameState {
     const hov = s.hover !== null ? (model.index.get(s.hover) ?? -1) : -1;
     const timelineT = s.timeline.mode === 'live' ? null : s.timeline.t;
     this.refreshAgents(s);
-    const stateKey = `${this.agentsKey}|${s.tierMode}|${s.currentTier}|${s.modelVersion}|${sel}|${hov}|${s.focusHops}|${map ? s.place : ''}|${s.highlight ? s.highlight.ids.length + ':' + s.highlight.command : ''}|${s.filter.langs.join(',')}|${s.filter.community}|${s.filter.hideTests}|${s.filter.hideForeign}|${s.filter.hiddenRoots.join(',')}|${timelineT === null ? 'live' : Math.round(timelineT / 250)}`;
+    const work = s.work?.data ?? null;
+    const stateKey = `${this.agentsKey}|${work ? `${work.id}:${work.steps.length}` : ''}|${s.tierMode}|${s.currentTier}|${s.modelVersion}|${sel}|${hov}|${s.focusHops}|${map ? s.place : ''}|${s.highlight ? s.highlight.ids.length + ':' + s.highlight.command : ''}|${s.filter.langs.join(',')}|${s.filter.community}|${s.filter.hideTests}|${s.filter.hideForeign}|${s.filter.hiddenRoots.join(',')}|${timelineT === null ? 'live' : Math.round(timelineT / 250)}`;
     if (stateKey !== this.lastStateKey) {
       this.lastStateKey = stateKey;
       this.selectedIndex = sel;
@@ -331,6 +332,13 @@ export class FrameState {
             if (!this.hop.has(i)) this.hop.set(i, 0);
           }
         }
+      }
+      // The files an agent worked on stay lit, whole, and the rest steps back.
+      for (const f of work?.files ?? []) {
+        const i = model.index.get(f.node);
+        if (i === undefined) continue;
+        this.hop.set(i, 0);
+        if (map) for (let k = map.symStart[i]; k < map.symStart[i + 1]; k++) this.hop.set(map.symList[k], 0);
       }
       this.hasFocus = this.hop.size > 0;
       const langs = s.filter.langs;

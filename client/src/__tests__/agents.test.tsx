@@ -119,12 +119,13 @@ describe('agents', () => {
   it('the panel follows on a press', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const now = Date.now();
+    const { session } = live();
     const store = createStore(start());
     installStore(store);
     store.dispatch({ type: 'server', event: { type: 'presence', ...ev('claude-aaaa', 'edit', now, 10, 'src/a.rs') }, nowMs: now });
     const box = document.body.appendChild(document.createElement('div'));
     const root = createRoot(box);
-    act(() => root.render(<Agents />));
+    act(() => root.render(<Agents session={session} />));
     expect(box.textContent).toContain('claude-aaaa');
     expect(box.textContent).toContain('editing a.rs');
     const row = () => box.querySelector<HTMLButtonElement>('button.cs-agent')!;
@@ -133,6 +134,7 @@ describe('agents', () => {
     expect(row().getAttribute('aria-pressed')).toBe('true');
     act(() => row().click());
     expect(store.getState().follow).toBeNull();
+    session.dispose();
     act(() => root.unmount());
   });
 });

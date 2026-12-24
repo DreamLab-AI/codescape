@@ -15,6 +15,7 @@ import { PlacePanel } from './ui/PlacePanel';
 import { PttButton } from './ui/PttButton';
 import { SpacePilotButton } from './ui/SpacePilotButton';
 import { Timeline } from './ui/Timeline';
+import { Work } from './ui/Work';
 
 function Connecting({ session }: { session: Session }) {
   const ev = useCs((s) => s.events);
@@ -60,11 +61,12 @@ function Shell({ session }: { session: Session }) {
           <div className="cs-side">
             <div className="cs-left">
               <Hud session={session} />
-              <Agents />
+              <Agents session={session} />
               <People session={session} />
               <Repos />
             </div>
             <div className="cs-right">
+              <Work session={session} />
               <Inspector session={session} />
               <PlacePanel />
               <Legend />

@@ -8,7 +8,7 @@ import { panelRects } from '../scene/mapView';
 const rig = vi.hoisted(() => ({ frameCb: null as null | ((s: unknown) => void), three: null as unknown, scene: null as unknown, model: null as unknown }));
 vi.mock('@react-three/fiber', () => ({ useFrame: (cb: (s: unknown) => void) => (rig.frameCb = cb), useThree: () => rig.three }));
 vi.mock('../scene/context', () => ({ useScene: () => rig.scene }));
-vi.mock('../store', async (load) => ({ ...(await load<typeof import('../store')>()), useCs: (f: (s: unknown) => unknown) => f({ model: rig.model, actors: {} }) }));
+vi.mock('../store', async (load) => ({ ...(await load<typeof import('../store')>()), useCs: (f: (s: unknown) => unknown) => f({ model: rig.model, actors: {}, work: null, timeline: { mode: 'live', t: null } }) }));
 
 const { Labels } = await import('../scene/Labels');
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

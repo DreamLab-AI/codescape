@@ -2,6 +2,7 @@
 import type { PresenceEvent } from './protocol';
 import type { Actor } from './store';
 import { trailOf } from './timeline';
+import type { AgentWork } from './work';
 
 /** Nodes of trail drawn behind each actor. */
 export const TRAIL_LEN = 12;
@@ -56,13 +57,13 @@ export function whoIsHere(s: { actors: Record<number, Actor>; presence: readonly
 }
 
 /**
- * The nodes agents are at or have just left (at `t`, or now when null). The
- * scene keeps them open at any zoom, or an overview would fold every agent into
+ * The nodes agents are at or have just left (at `t`, or now when null), and those
+ * of the agent whose work is shown. The scene keeps them open at any zoom, or an overview would fold every agent into
  * its top directory.
  */
-export function agentNodes(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; me: number | null; timeline: { t: number | null; mode: string } }, now: number): Set<number> {
+export function agentNodes(s: { actors: Record<number, Actor>; presence: readonly PresenceEvent[]; me: number | null; timeline: { t: number | null; mode: string }; work?: { data: AgentWork | null } | null }, now: number): Set<number> {
   const t = s.timeline.mode === 'live' ? null : s.timeline.t;
-  const out = new Set<number>();
+  const out = new Set<number>(s.work?.data?.files.map((f) => f.node));
   for (const { actor, focus } of whoIsHere(s, t, now)) {
     if (actor.kind !== 'agent') continue;
     out.add(focus);
