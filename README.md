@@ -44,6 +44,8 @@ tested property (see [Security posture](#security-posture)).
 
 ---
 
+**Follow a change across repositories.** Select a repository in the desktop panel, orient the group with voice or typed commands and trace the relevant symbols together. The XR stream carries `@ontology` annotations so reviewers can connect a code symbol to the domain concept it implements.
+
 ## See it
 The screenshots below were captured for the 19 October 2026 README update from the desktop client at 1920×1080 through browser automation, against the Codescape service running on the CUDA engine. The scene is the real VisionClaw and agentbox checkouts, not a demo dataset.
 
