@@ -46,6 +46,12 @@ tested property (see [Security posture](#security-posture)).
 
 **Follow a change across repositories.** Select a repository in the desktop panel, orient the group with voice or typed commands and trace the relevant symbols together. The XR stream carries `@ontology` annotations so reviewers can connect a code symbol to the domain concept it implements.
 
+## Trace a change with a colleague
+
+Open the [blast radius example](#blast-radius-and-the-timeline) and try the same investigation on a symbol in your checkout. Start at L0 to agree on the directory, switch to L1 for files and L2 for callers. Ask `what is affected by whelk_blocker` on the example graph. Pick a caller and check the file and line span in the inspector.
+
+Use `rewind 5 minutes` to compare recent activity with that neighbourhood, then `live` to return. A nearby edit gives you a lead. Follow the call in source and run a focused test before attributing a failure to it. For a Rust review, [Sealmap](https://github.com/DreamLab-AI/sealmap) can tie the files you inspected to the evidence you hand over.
+
 ## See it
 The screenshots below were captured for the 19 October 2026 README update from the desktop client at 1920×1080 through browser automation, against the Codescape service running on the CUDA engine. The scene is the real VisionClaw and agentbox checkouts, not a demo dataset.
 
@@ -103,7 +109,7 @@ Codescape is one section of the [VisionFlow](https://github.com/DreamLab-AI/Visi
 |---|---|
 | [VisionFlow](https://github.com/DreamLab-AI/VisionFlow) | The canon: ecosystem map, compatibility matrix and honest status ledger. Codescape's citation-verified diagrams are its [`docs/diagrams/codescape/`](https://github.com/DreamLab-AI/VisionFlow/tree/main/docs/diagrams/codescape) area (CS-NN). |
 | [VisionClaw](https://github.com/DreamLab-AI/VisionClaw) | The host deployment. It mounts this repository as the `codescape/` submodule, owns the compose service and nginx route, builds the CUDA PTX, and publishes [`visionclaw-wire`](https://crates.io/crates/visionclaw-wire), the frozen position wire. Its Godot XR client connects through `/wss`. |
-| [agentbox](https://github.com/DreamLab-AI/agentbox) | The agent container. The activity-sink hook ([ADR-2146](https://github.com/DreamLab-AI/agentbox/blob/main/docs/adr/ADR-2146-activity-sink-hook.md); merged, default-off) posts agent activity to `:4101`. |
+| Historical Agentbox integration | The optional activity hook posted events to `:4101`. Check for a configured event producer before interpreting a quiet scene. |
 | [loom](https://github.com/DreamLab-AI/loom) | Optional out-of-grammar command parse (`CODESCAPE_LOOM_URL`); voice runs without it. |
 | [graphicle](https://github.com/Graphicle-AI/graphicle) | The code-graph extraction engine, used unmodified as a pinned git dependency. |
 
@@ -442,7 +448,7 @@ Corpus and data terms do not apply: Codescape reads source trees only.
 
 <div align="center">
 
-**Part of [VisionFlow](https://github.com/DreamLab-AI/VisionFlow)**: Codescape shows the code; [VisionClaw](https://github.com/DreamLab-AI/VisionClaw) hosts it and reasons over the knowledge corpus; [agentbox](https://github.com/DreamLab-AI/agentbox) runs the agents whose activity appears in the scene; [loom](https://github.com/DreamLab-AI/loom) grounds the model behind the door; [solid-pod-rs](https://github.com/DreamLab-AI/solid-pod-rs) stores sovereignly; the [forum](https://github.com/DreamLab-AI/nostr-rust-forum) and [website](https://github.com/DreamLab-AI/dreamlab-ai-website) provide governance and operator surfaces.
+**Part of [VisionFlow](https://github.com/DreamLab-AI/VisionFlow)**: Codescape shows the code; [VisionClaw](https://github.com/DreamLab-AI/VisionClaw) hosts it and reasons over the knowledge corpus; the configured activity producer supplies session events; [loom](https://github.com/DreamLab-AI/loom) grounds the model behind the door; [solid-pod-rs](https://github.com/DreamLab-AI/solid-pod-rs) stores sovereignly; the [forum](https://github.com/DreamLab-AI/nostr-rust-forum) and [website](https://github.com/DreamLab-AI/dreamlab-ai-website) provide governance and operator surfaces.
 
 [Documentation](docs/README.md) · [Issues](https://github.com/DreamLab-AI/codescape/issues) · [Evidence](docs/evidence/README.md)
 
