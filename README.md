@@ -13,7 +13,7 @@
 
 **Maintainer**: [John O'Hare](https://github.com/jjohare)
 
-[Architecture](#architecture) · [Crates](#crates) · [Quick start](#quick-start) · [Ecosystem](#where-codescape-sits) · [Status](#status--honesty) · [Docs](docs/README.md)
+[See it](#see-it) · [Architecture](#architecture) · [Crates](#crates) · [Quick start](#quick-start) · [Ecosystem](#where-codescape-sits) · [Status](#status--honesty) · [Docs](docs/README.md)
 
 </div>
 
@@ -44,31 +44,13 @@ tested property (see [Security posture](#security-posture)).
 
 ---
 
-**Follow a change across repositories.** Select a repository in the desktop panel, orient the group with voice or typed commands and trace the relevant symbols together. The XR stream carries `@ontology` annotations so reviewers can connect a code symbol to the domain concept it implements.
-
-## Trace a change with a colleague
-
-Open the [blast radius example](#blast-radius-and-the-timeline) and try the same investigation on a symbol in your checkout. Start at L0 to agree on the directory, switch to L1 for files and L2 for callers. Ask `what is affected by whelk_blocker` on the example graph. Pick a caller and check the file and line span in the inspector.
-
-Use `rewind 5 minutes` to compare recent activity with that neighbourhood, then `live` to return. A nearby edit gives you a lead. Follow the call in source and run a focused test before attributing a failure to it. For a Rust review, [Sealmap](https://github.com/DreamLab-AI/sealmap) can tie the files you inspected to the evidence you hand over.
-
 ## See it
-The screenshots below were captured for the 19 October 2026 README update from the desktop client at 1920×1080 through browser automation, against the Codescape service running on the CUDA engine. The scene is the real VisionClaw and agentbox checkouts, not a demo dataset.
 
-### Repository scenes and input
-
-A local 21 October development commit adds a collapsible repository panel, estate-scene links and revised SpaceMouse axes. That commit (`ffb98c2`) was not on the published main branch when this documentation update was prepared. These controls remain pending publication; the screenshots below predate them. See [deployment configuration](deploy/README.md) for the published scene and input contract.
-
-<details>
-<summary><strong>Captured gallery: tiers, filters, queries and timeline</strong></summary>
-
-### The map
-
-The page opens on a map of everything the server serves: each repository a disc with its size, folders inside it, files as dots by length and language, arrows for what depends on what, and agents where they are working. Click a folder or file for its panel, double-click to go there, drag to pan, scroll to zoom to the pointer. The screenshots below predate the map and show the **Graph** view, which is one press away in the legend.
+Captures from the desktop client at 1920×1080 running on the CUDA engine against real VisionClaw and Agentbox source trees. The XR stream also carries `@ontology` annotations so reviewers can connect code symbols to the domain concepts they implement.
 
 ### Three levels of detail
 
-In the Graph view the client shows one tier at a time: leave it on `auto` or pin L0, L1 or L2 from the tier panel. L0 shows directories, L1 files, L2 symbols.
+In **Graph** view, leave detail on `auto` or pin **L0** (directories), **L1** (files) or **L2** (symbols).
 
 | L0, directories | L1, files |
 |---|---|
@@ -76,26 +58,34 @@ In the Graph view the client shows one tier at a time: leave it on `auto` or pin
 
 ![L2: every function, type and constant as a point, clustered and coloured by community](docs/screenshots/03-l2-symbols.png)
 
+### Blast radius and the timeline
+
+`what is affected by whelk_blocker` highlights the 22 nodes within three hops, opens the node inspector (file, line span, callers, callees, imports) and `rewind 5 minutes` drives the activity timeline.
+
+![Blast radius of whelk_blocker at L2 with the node inspector and the rewound timeline](docs/screenshots/08-blast-radius-timeline.png)
+
+<details>
+<summary><strong>More captures: filters, Leiden communities, typed commands &amp; repository map</strong></summary>
+
+### The repository map
+
+The page opens on a map of everything the server serves: each repository a disc with its size, folders inside it, files as dots by length and language, arrows for dependencies, and agents where they are working. Click a folder or file for its panel, double-click to enter, drag to pan, scroll to zoom to the pointer.
+
 ### Filters and communities
-Language buttons, `hide tests` and the community list work on the live scene. Communities are named after the directory or files they are made of (these screenshots predate that, and the hulls at L0, which are no longer drawn). Below, Rust only with tests hidden removes the TypeScript client entirely, and community 72 isolates to one cluster of WebSocket and frame-dispatch code.
+
+Language buttons, `hide tests` and the Leiden community list work live on the scene.
 
 | Rust only, tests hidden | Community 72 isolated |
 |---|---|
 | ![Language and test filters applied at L2](docs/screenshots/04-filter-rust-no-tests.png) | ![One Leiden community isolated](docs/screenshots/06-community-isolate.png) |
 
 ### Typed commands
-The command box takes the same grammar as push-to-talk ([Voice and typed commands](#voice-and-typed-commands)). Names are resolved fuzzily and the ranked candidates are shown, so a near miss is visible rather than silently wrong; without an exact match, `callers`, `callees` and `affected` ask which one you meant.
+
+The command box uses the same deterministic grammar as push-to-talk ([Voice and typed commands](#voice-and-typed-commands)), with fuzzy ranked candidates so near misses stay visible.
 
 | `focus on whelk` | `callers of apply_delta` |
 |---|---|
 | ![focus resolves to whelk_blocker with ranked alternatives](docs/screenshots/05-command-focus.png) | ![callers query resolves to apply_decision and draws the call edges](docs/screenshots/07-command-callers.png) |
-
-### Blast radius and the timeline
-`what is affected by whelk_blocker` highlights the 22 nodes within three hops. The inspector (top right) shows the symbol, its file and line span, its community, and its callers, callees and imports to click through, and `rewind 5 minutes` drives the timeline bar and summarises the window.
-
-![Blast radius of whelk_blocker at L2 with the node inspector and the rewound timeline](docs/screenshots/08-blast-radius-timeline.png)
-
-Not shown: agent presence (an actor appearing at the node it touches), voice and the XR client. Those need the hook token, the speech services and a headset respectively, and are described in [Status & honesty](#status--honesty).
 
 </details>
 
@@ -109,7 +99,8 @@ Codescape is one section of the [VisionFlow](https://github.com/DreamLab-AI/Visi
 |---|---|
 | [VisionFlow](https://github.com/DreamLab-AI/VisionFlow) | The canon: ecosystem map, compatibility matrix and honest status ledger. Codescape's citation-verified diagrams are its [`docs/diagrams/codescape/`](https://github.com/DreamLab-AI/VisionFlow/tree/main/docs/diagrams/codescape) area (CS-NN). |
 | [VisionClaw](https://github.com/DreamLab-AI/VisionClaw) | The host deployment. It mounts this repository as the `codescape/` submodule, owns the compose service and nginx route, builds the CUDA PTX, and publishes [`visionclaw-wire`](https://crates.io/crates/visionclaw-wire), the frozen position wire. Its Godot XR client connects through `/wss`. |
-| Historical Agentbox integration | The optional activity hook posted events to `:4101`. Check for a configured event producer before interpreting a quiet scene. |
+| [Stratum](https://github.com/DreamLab-AI/stratum) (`0.1.0-alpha.31`) | Sovereign agent workspace runtime (replaced retired `agentbox`). Coding workspaces can emit activity events via `codescape-hook` to `:4101` and mount read-only `stratum-extensions` scenes. |
+| [Sealmap](https://github.com/DreamLab-AI/sealmap) (`0.4.0`) & [SystemScape](https://github.com/DreamLab-AI/systemscape) (`0.5.1`) | Complementary code-review evidence receipts and terminal session-city replays. |
 | [loom](https://github.com/DreamLab-AI/loom) | Optional out-of-grammar command parse (`CODESCAPE_LOOM_URL`); voice runs without it. |
 | [graphicle](https://github.com/Graphicle-AI/graphicle) | The code-graph extraction engine, used unmodified as a pinned git dependency. |
 
@@ -225,7 +216,7 @@ Run from the **VisionClaw** checkout, in its authorised host shell:
 
 ```bash
 git submodule update --init codescape
-CODESCAPE=1 ./scripts/launch.sh up dev
+./scripts/launch.sh up dev --sidecars=codescape
 # then browse http://<host>:3001/codescape/
 ```
 
