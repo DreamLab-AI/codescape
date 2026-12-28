@@ -16,6 +16,70 @@ repo: codescape
 
 # ADR-0001: Codescape is extracted from VisionClaw into its own repository with a per-crate licence split
 
+## Scoped external-review note, 2026-12-28
+
+An external review of the estate, passed on by the owner, made four statements
+about this product. They were read against the source at
+`9c4881087cc5d1cedc519ce9b43c02235f9fce94` (`main`). Nothing was built, run or
+deployed for this note, and nothing is changed by it but documents. The review
+cites its points under identifiers of another repository's form (`VC-nn.n`);
+none of them names anything in this repository.
+
+| Statement | Verdict | Evidence at the commit read |
+|---|---|---|
+| The server runs with access open | confirmed, and there is no other mode | `crates/codescape-server/src/auth.rs:120-143` |
+| `/ws/presence` does not check the signature, and a claimed DID is a label | confirmed | `crates/codescape-server/src/routes/presence.rs:89-91`, `:126`; `src/xr_presence.rs:20-21`, `:182-184` |
+| An explicit `CODESCAPE_JEV_ENDPOINT` is used before the local-only check | confirmed | `crates/codescape-server/src/voice/jev.rs:187-202` |
+| VisionClaw pins this repository at `e3b76f6`, without the presence repair | stale | below |
+
+**Access.** `build_verifier` returns `OpenAccess` or, with `--require-auth`, an error, and
+`--require-auth` is a refusal to start, not a switch (`auth.rs:136-143`). So
+there is no configuration of this server in which a client is asked who it is.
+What a client that can reach `:4100` may do is everything the port offers
+(`routes/mod.rs:558-573`): read the map of every mounted repository; read which
+agents worked and which files on the map they read and changed (within I16);
+search and query; and open the events, positions, voice and presence sockets.
+Voice spends the recogniser, the speech service and the question path. This is
+the posture BASELINE and the README already state, said in full: the only
+control is who can reach the port. Under VisionClaw it is published on host
+loopback unless the operator sets `CODESCAPE_PUBLISH_ADDR` or `VISIONCLAW_BIND`
+(VisionClaw `80f8448`, `docker-compose.unified.yml:232`, `:649`), and only the
+dev nginx carries `/codescape/`. Severity: high on a port published to a
+network of people who should not see the estate's file tree and agent activity;
+none on loopback. Closing it is P6 and needs the owner's decision on who is let
+in.
+
+**Presence.** The handshake issues a challenge and reads the answer's DID and
+room, and discards its signature (`routes/presence.rs:90`). Who a room member
+says they are is therefore unproven, to the other members and to desktops, which
+list the claimed key. Presence identity is not something to rely on wherever
+the port is reachable by anyone but its operator. The same P6 verifier closes
+it, with one addition: the socket must check the signature over its own
+challenge.
+
+**The typed-decision endpoint.** `resolve` returns an explicit
+`CODESCAPE_JEV_ENDPOINT` at `voice/jev.rs:190-199`, before the test at `:200`
+that refuses when nothing has declared the endpoint local. The module's own
+documentation says a non-local endpoint needs `CODESCAPE_JEV_ALLOW_CLOUD=1`
+(`:11-12`, `:169-170`); for an explicit endpoint that is not so, and no test of
+the host is made. The resolved URL is then added to the egress allowlist
+(`src/config.rs:288`), so the allowlist does not refuse it either. What goes to
+that endpoint is the utterance (`jev.rs:236-255`). The value in the deployment
+contract (`deploy/README.md`) is a local one. Severity: medium, and only by an operator's own setting of a non-local
+URL. A fix that fits: test the host of an explicit endpoint as the Loom does,
+ahead of the return, with a test for each case; about thirty lines and no
+decision.
+
+**The pin.** Stale. VisionClaw pinned `e3b76f6` from 30 October (VisionClaw
+`2c8e39d83`) to 24 December, when `fcded15e1` pinned `631d2aa`, which contains
+the presence repair `d2c3c3b`; since `45593c02e` (28 December) it pins
+`9c48810`, this repository's `main`. The fifteen commits from `e3b76f6` to
+`a9c407a` do hold what the review says they hold: the repair recorded in the
+next section, a gate on the client's `?server=` override, and a bound on the
+spoken answer.
+
+Proposed fixes above are suggestions. No decision is taken by this note.
+
 ## Presence repair, 2026-11-03
 
 Implementation `d2c3c3b4e65b39788b3489b52badbc92488b2f6b` fences relay calls to

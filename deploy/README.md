@@ -209,7 +209,7 @@ Server side, the service sets:
 
 Trust is narrowed to that peer: a sibling container sending the same headers is treated as trust off. Rate limiting reads the last `X-Forwarded-For` hop, the one nginx appends.
 
-`:3001` is LAN-published in VisionClaw's dev profile, so `/codescape/` there is a deliberate dev-only exposure of an open-auth service (owner waiver, ADR-2143 A4). Production nginx carries no Codescape location until P6.
+VisionClaw's dev profile publishes `:3001` on host loopback unless the operator sets `VISIONCLAW_BIND` (read at VisionClaw `80f8448`, `docker-compose.unified.yml:232`; it was LAN-published when the waiver was given). With `VISIONCLAW_BIND=0.0.0.0`, `/codescape/` there is a deliberate dev-only exposure of an open-auth service (owner waiver, ADR-2143 A4). Production nginx carries no Codescape location until P6.
 
 ## Voice and LLM egress
 
@@ -221,6 +221,9 @@ The host Compose deployment now opts the existing Jev command classifier in.
 Its endpoint is the local System One façade on `visionclaw_network`, not the
 agentbox loopback proxy (loopback would resolve inside Codescape itself).
 The existing egress allowlist derives the judge URL from this configuration.
+An explicit `CODESCAPE_JEV_ENDPOINT` is used whatever its host: the local-only
+test and `CODESCAPE_JEV_ALLOW_CLOUD` do not apply to it (BASELINE, *Open items*),
+so the value set here is the only control on where utterances go.
 Grammar matches still bypass the model, every accepted command still passes
 `Command::validate`, and failures retain the existing Loom fallback.
 
