@@ -1,5 +1,12 @@
 # BASELINE: Codescape
 
+The [2026-12-28 scoped review](adr/ADR-0001-extraction-from-visionclaw.md#scoped-external-review-note-2026-12-28)
+reads four statements of an external review against the source: access is open
+with no other mode, presence does not verify who joins, an explicit
+typed-decision endpoint is not tested for being local, and the VisionClaw pin it
+reports is no longer the pin. Source reading only; the items are under
+*Open items*.
+
 The [2026-11-03 presence repair](adr/ADR-0001-extraction-from-visionclaw.md#presence-repair-2026-11-03)
 enforces current membership before relaying and separates roster control from
 lossy poses, closing a peer explicitly if its control queue cannot keep up.
@@ -145,7 +152,8 @@ flowchart LR
 - **XR writes** (P4): `/wss` ignores `nodePin`, `nodeUnpin` and `nodeDrag`, and there is no physics write, so the XR client greys those controls (VisionClaw ADR-2143 A6). Whether Codescape should honour drag and pin is undecided.
 - **XR actor labels**: XR actors show the 64-character pubkey; they should carry a short display label, as the desktop halo label does.
 - **Initial camera framing**: closed for the map, which fits the free part of the window (ADR-0003). In the graph view an untouched overview follows the layout as it spreads.
-- **P6 Publish and dispatch**: TLS and NIP-98 on every route, pubkey allowlist, published `:4100`, the kind-31402 relay to `/v1/voice-intent`. Until then auth is open and `:4100` stays on loopback (dev nginx waiver aside).
+- **P6 Publish and dispatch**: TLS and NIP-98 on every route, pubkey allowlist, published `:4100`, the kind-31402 relay to `/v1/voice-intent`. Until then auth is open and `:4100` stays on loopback (dev nginx waiver aside). There is no other mode to choose: `build_verifier` returns `OpenAccess` and `--require-auth` refuses to start (`crates/codescape-server/src/auth.rs:136-143`), and `/ws/presence` reads a claimed DID without checking its signature (`routes/presence.rs:89-91`), so a name in an XR room is unproven. Whoever can reach the port can do all it offers (ADR-0001, note of 2026-12-28).
+- **Typed-decision endpoint is not held to local**: an explicit `CODESCAPE_JEV_ENDPOINT` is returned before the local-only test and joins the egress allowlist, so `CODESCAPE_JEV_ALLOW_CLOUD=0` does not refuse a non-local one (`crates/codescape-server/src/voice/jev.rs:190-200`, `src/config.rs:288`). The module documentation says the opposite. Open; the endpoint in the deployment contract is local (ADR-0001, note of 2026-12-28).
 - **Audit gaps** (ADR-2143 A2.5): bearer scheme match is case-sensitive beyond `Bearer`/`bearer`; the rate limiter is one shared bucket with no constructor validation.
 - **Import couplings**: closed at import (ADR-0001). `visionclaw-wire` 0.1.0 comes from crates.io, the PTX from `CODESCAPE_PTX_DIR`, the I1 negative control is an in-repo fixture, the client's wire cross-check is a committed byte fixture, and I1a, I10 and I11 are tested.
 
