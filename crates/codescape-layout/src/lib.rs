@@ -181,6 +181,10 @@ pub struct LayoutParams {
     /// Mean squared body speed below which a step counts as calm.
     /// [`LayoutEngine::settled`] needs [`SETTLE_STEPS`] calm steps in a row.
     pub settle_energy: f32,
+    /// Steps in a window over which the energy is averaged to tell whether it
+    /// still falls. A layout that has levelled off above `settle_energy` is
+    /// settled too: see [`LayoutEngine::settled`]. 0 turns this off.
+    pub level_window: u32,
     /// Radius of the shell that [`hierarchical_seed`] places top-level directories on.
     pub shell_radius: f32,
     /// Seed for every random draw (seed placement, jitter for new nodes).
@@ -204,6 +208,7 @@ impl Default for LayoutParams {
             max_velocity: 40.0,
             theta: 0.5,
             settle_energy: 0.05,
+            level_window: 2000,
             shell_radius: 600.0,
             seed: 0x00C0_DE5C_A9E0,
         }
@@ -345,12 +350,20 @@ pub trait LayoutEngine: Send {
     fn positions(&self) -> &PositionSet;
 
     /// `true` once the mean squared speed has stayed below `settle_energy`
-    /// for [`SETTLE_STEPS`] consecutive steps.
+    /// for [`SETTLE_STEPS`] consecutive steps, or once it has stopped falling:
+    /// [`LEVEL_WINDOWS`] windows of `level_window` steps in a row, none with a
+    /// lower mean than the lowest before them. Without the second rule a graph
+    /// whose movement levels off just above the limit is stepped for ever.
+    /// A load, a delta or a change of focus starts both counts again.
     fn settled(&self) -> bool;
 }
 
 /// Number of consecutive calm steps after which an engine reports [`LayoutEngine::settled`].
 pub const SETTLE_STEPS: u32 = 5;
+
+/// Number of windows in a row without a new lowest mean energy after which an
+/// engine reports [`LayoutEngine::settled`]. One such window can be chance.
+pub const LEVEL_WINDOWS: u32 = 3;
 
 /// Choose an engine. CUDA is used when `prefer_cuda` is set, the crate was
 /// built with the `cuda` feature, a device exists and the PTX passes the ABI
