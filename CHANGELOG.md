@@ -62,6 +62,7 @@ All notable changes to this repository are recorded here. The format follows [Ke
 - Communities are named after the directory most of their files share, or their two most central files; the number stays as the handle for commands. Hulls wrap open files at their own positions without the farthest tenth, and are not drawn at L0.
 
 ### Fixed
+- A graph whose movement levels off just above the limit comes to rest (ADR-0006). It was stepped for ever, at the cost of four processor cores and much of a graphics card with nobody connected.
 - A small or settled repository opens fitted to the window, and the graph view is measured where its layout stops. A scene at rest is redrawn for a lost and restored WebGL context, a change of device pixel ratio, new community colours and the ageing of agents and their trails.
 - Pressing Map (or Graph) again, or Escape with nothing chosen, returns to the whole map. A scene with no source files says so.
 - A failed analytics pass is tried again.

@@ -11,7 +11,9 @@ use rayon::prelude::*;
 use crate::model::Model;
 use crate::octree::{Octree, Repulsion};
 use crate::seed::place;
-use crate::{LayoutEngine, LayoutError, LayoutParams, PositionSet, StepStats, SETTLE_STEPS};
+use crate::{
+    LayoutEngine, LayoutError, LayoutParams, PositionSet, StepStats, LEVEL_WINDOWS, SETTLE_STEPS,
+};
 
 /// Softening `ε` in `repulsion / (d² + ε)`, in squared world units.
 pub(crate) const REPULSION_SOFTENING: f32 = 1.0;
@@ -34,6 +36,42 @@ pub struct CpuEngine {
     cache: OnceCell<PositionSet>,
 }
 
+/// Whether the energy still falls, from window to window.
+#[derive(Debug, Default)]
+struct Level {
+    /// Of the window under way: mean squared speeds added up, and steps.
+    sum: f64,
+    steps: u32,
+    /// The lowest mean of a finished window; `None` before the first.
+    lowest: Option<f64>,
+    /// Windows finished since the lowest.
+    since: u32,
+}
+
+impl Level {
+    fn record(&mut self, mean_sq_speed: f64, window: u32) {
+        if window == 0 {
+            return;
+        }
+        self.sum += mean_sq_speed;
+        self.steps += 1;
+        if self.steps < window {
+            return;
+        }
+        let mean = self.sum / f64::from(self.steps);
+        (self.sum, self.steps) = (0.0, 0);
+        if self.lowest.is_none_or(|low| mean < low) {
+            (self.lowest, self.since) = (Some(mean), 0);
+        } else {
+            self.since = self.since.saturating_add(1);
+        }
+    }
+
+    fn reached(&self) -> bool {
+        self.since >= LEVEL_WINDOWS
+    }
+}
+
 /// Simulation state, shared in shape with the CUDA engine's host mirror.
 #[derive(Debug, Default)]
 pub(crate) struct State {
@@ -47,6 +85,7 @@ pub(crate) struct State {
     /// Bodies being integrated, or `None` for all.
     pub active: Option<Vec<u32>>,
     pub calm: u32,
+    level: Level,
     pub host: Vec<[f32; 3]>,
     /// `true` once a snapshot has been loaded.
     pub loaded: bool,
@@ -119,6 +158,7 @@ impl State {
             .as_ref()
             .map(|ids| self.model.focus_bodies(ids));
         self.calm = 0;
+        self.level = Level::default();
     }
 
     /// The public view.
@@ -146,10 +186,12 @@ impl State {
         } else {
             self.calm = 0;
         }
+        self.level
+            .record(f64::from(energy) / n as f64, params.level_window);
     }
 
     pub fn settled(&self) -> bool {
-        self.calm >= SETTLE_STEPS
+        self.calm >= SETTLE_STEPS || self.level.reached()
     }
 }
 
@@ -605,6 +647,68 @@ mod tests {
         assert!(moved, "the focused bodies integrate");
         e.set_focus_mask(None);
         assert!(e.state.active.is_none());
+    }
+
+    /// A state fed `energy(step)` as the mean squared speed; the step it settled at.
+    fn settles_at(steps: u32, params: &LayoutParams, energy: impl Fn(u32) -> f32) -> Option<u32> {
+        let mut s = State::default();
+        (1..=steps).find(|&i| {
+            s.record_energy(energy(i), params);
+            s.settled()
+        })
+    }
+
+    /// The shape seen on 2026-12-29: a graph of 27,246 nodes was stepped for a day,
+    /// 21 million steps, its mean squared speed level at 0.058 against a limit of 0.05.
+    #[test]
+    fn a_layout_that_levels_off_above_the_limit_settles() {
+        let p = LayoutParams::default();
+        let level =
+            |i: u32| 0.058 + 0.002 * (i as f32 * 0.37).sin() + 2.0 * (-(i as f32) / 300.0).exp();
+        let at = settles_at(100_000, &p, level).expect("stepped for ever");
+        assert!(
+            at >= p.level_window * (LEVEL_WINDOWS + 1),
+            "after {at} steps: too soon to tell"
+        );
+        let off = LayoutParams {
+            level_window: 0,
+            ..p
+        };
+        assert_eq!(settles_at(100_000, &off, level), None);
+    }
+
+    #[test]
+    fn a_layout_whose_energy_still_falls_goes_on() {
+        let slow = |i: u32| 0.2 - 1.0e-6 * i as f32 + 0.002 * (i as f32 * 0.37).sin();
+        assert_eq!(settles_at(100_000, &LayoutParams::default(), slow), None);
+    }
+
+    /// One bad window, as when a whole file finds a new place, is not the end of it.
+    #[test]
+    fn a_window_or_two_without_a_new_low_do_not_settle() {
+        let p = LayoutParams::default();
+        let bump = |i: u32| {
+            let window = i.saturating_sub(1) / p.level_window;
+            if window % 3 == 2 {
+                0.4
+            } else {
+                0.3 - 0.01 * window as f32
+            }
+        };
+        assert_eq!(settles_at(p.level_window * 15, &p, bump), None);
+    }
+
+    #[test]
+    fn a_change_of_focus_starts_the_count_again() {
+        let p = LayoutParams::default();
+        let mut s = State::default();
+        while !s.settled() {
+            s.record_energy(0.06, &p);
+        }
+        s.refocus();
+        assert!(!s.settled());
+        s.record_energy(0.06, &p);
+        assert!(!s.settled());
     }
 
     #[test]
